@@ -1,0 +1,1 @@
+Open-source benchmark for AI-agent deception: measures how often canaries catch attacker and hijacked agents, how often legitimate agents trip them by mistake, and whether they keep working across model releases.
