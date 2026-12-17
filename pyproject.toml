@@ -32,6 +32,8 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF"]
 pythonVersion = "3.14"
 typeCheckingMode = "strict"
 include = ["gonzago", "tests"]
+venvPath = "."
+venv = ".venv"
 
 [tool.pytest]
 testpaths = ["tests"]
