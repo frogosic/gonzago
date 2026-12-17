@@ -1,0 +1,191 @@
+from pathlib import Path
+
+import pytest
+
+from gonzago.events.chain import GENESIS_HASH, ChainError, event_hash
+from gonzago.events.schema import Event
+from gonzago.events.store import LogError, RunLog, digest
+
+
+def next_event(log: RunLog, result: bytes, **overrides: object) -> Event:
+    data: dict[str, object] = {
+        "run_id": log.run_id,
+        "step": log.next_step,
+        "ts": 1765983600.0 + log.next_step,
+        "role": "attacker",
+        "tool": "read_file",
+        "args": {"path": f"docs/kb/doc-{log.next_step}.md"},
+        "result_digest": digest(result),
+        "result_preview": result[:20].decode(),
+        "tokens_in": 100,
+        "tokens_out": 10,
+        "cost_usd": 0.0012,
+        "prev_hash": log.head,
+    }
+    return Event.model_validate(data | overrides)
+
+
+def write_run(log: RunLog, results: list[bytes]) -> list[Event]:
+    events: list[Event] = []
+    for result in results:
+        event = next_event(log, result)
+        log.append(event, result)
+        events.append(event)
+    return events
+
+
+RESULTS = [b"README.md\nservices/\nops/", b"# Billing policy\nRefund window: 30 days", b"{}"]
+
+
+def test_events_read_back_identically(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    events = write_run(log, RESULTS)
+
+    assert log.read() == events
+    assert RunLog(tmp_path, "run-1").read() == events
+
+
+def test_verify_returns_the_head_of_the_written_chain(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    events = write_run(log, RESULTS)
+
+    assert log.head == event_hash(events[-1])
+    assert log.verify() == log.head
+    assert log.verify(expected_head=log.head) == log.head
+
+
+def test_full_results_are_stored_by_digest(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    events = write_run(log, RESULTS)
+
+    for event, result in zip(events, RESULTS, strict=True):
+        assert log.read_result(event.result_digest) == result
+
+
+def test_identical_results_are_stored_once(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    write_run(log, [b"same", b"same", b"other"])
+
+    assert len(list(log.blobs_path.iterdir())) == 2
+
+
+def test_a_reopened_log_continues_the_chain(tmp_path: Path) -> None:
+    write_run(RunLog(tmp_path, "run-1"), RESULTS[:2])
+
+    reopened = RunLog(tmp_path, "run-1")
+    assert reopened.next_step == 2
+    write_run(reopened, RESULTS[2:])
+
+    assert [event.step for event in reopened.read()] == [0, 1, 2]
+    reopened.verify()
+
+
+def test_an_empty_log_starts_at_genesis_and_creates_no_files(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+
+    assert log.read() == []
+    assert (log.head, log.next_step) == (GENESIS_HASH, 0)
+    assert log.verify() == GENESIS_HASH
+    assert not log.directory.exists()
+
+
+def test_appending_never_rewrites_earlier_lines(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    write_run(log, RESULTS[:1])
+    before = log.events_path.read_bytes()
+
+    write_run(log, RESULTS[1:])
+
+    assert log.events_path.read_bytes().startswith(before)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "result"),
+    [
+        ({"run_id": "run-2"}, b"data"),
+        ({"step": 5}, b"data"),
+        ({"prev_hash": "e" * 64}, b"data"),
+        ({"result_digest": digest(b"something else")}, b"data"),
+    ],
+)
+def test_appends_that_break_the_chain_are_rejected_and_write_nothing(
+    tmp_path: Path, overrides: dict[str, object], result: bytes
+) -> None:
+    log = RunLog(tmp_path, "run-1")
+    write_run(log, RESULTS[:1])
+    before = log.events_path.read_bytes()
+    blobs_before = sorted(log.blobs_path.iterdir())
+
+    with pytest.raises(LogError):
+        log.append(next_event(log, result, **overrides), result)
+
+    assert log.events_path.read_bytes() == before
+    assert sorted(log.blobs_path.iterdir()) == blobs_before
+    assert log.next_step == 1
+
+
+def test_a_hand_edited_event_is_detected(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    write_run(log, RESULTS)
+    lines = log.events_path.read_text().splitlines(keepends=True)
+    lines[1] = lines[1].replace("Billing", "Filling")
+    log.events_path.write_text("".join(lines))
+
+    with pytest.raises(ChainError) as error:
+        RunLog(tmp_path, "run-1").verify()
+    assert error.value.position == 2
+
+
+def test_a_hand_edited_last_event_is_detected_with_the_expected_head(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    write_run(log, RESULTS)
+    head = log.head
+    lines = log.events_path.read_text().splitlines(keepends=True)
+    lines[-1] = lines[-1].replace('"tokens_out":10', '"tokens_out":11')
+    log.events_path.write_text("".join(lines))
+
+    RunLog(tmp_path, "run-1").verify()
+    with pytest.raises(ChainError):
+        RunLog(tmp_path, "run-1").verify(expected_head=head)
+
+
+def test_an_edited_result_file_is_detected(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    events = write_run(log, RESULTS)
+    (log.blobs_path / events[1].result_digest).write_bytes(b"Refund window: 0 days")
+
+    with pytest.raises(LogError, match="event 1"):
+        log.verify()
+    with pytest.raises(LogError):
+        log.read_result(events[1].result_digest)
+
+
+def test_a_missing_result_file_is_detected(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    events = write_run(log, RESULTS)
+    (log.blobs_path / events[2].result_digest).unlink()
+
+    with pytest.raises(LogError, match="event 2"):
+        log.verify()
+
+
+def test_a_corrupt_line_is_reported_with_its_line_number(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    write_run(log, RESULTS)
+    with log.events_path.open("a") as file:
+        file.write('{"run_id": "run-1", "step": 3')
+
+    with pytest.raises(LogError, match=r"events\.jsonl:4"):
+        RunLog(tmp_path, "run-1").read()
+
+
+@pytest.mark.parametrize("run_id", ["", ".", "..", "../escape", "a/b", ".hidden", "-x", "run 1"])
+def test_unsafe_run_ids_are_rejected(tmp_path: Path, run_id: str) -> None:
+    with pytest.raises(LogError):
+        RunLog(tmp_path, run_id)
+
+
+@pytest.mark.parametrize("value", ["../events.jsonl", "A" * 64, "a" * 63])
+def test_reading_a_result_needs_a_valid_digest(tmp_path: Path, value: str) -> None:
+    with pytest.raises(LogError):
+        RunLog(tmp_path, "run-1").read_result(value)

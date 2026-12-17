@@ -1,0 +1,224 @@
+import hashlib
+import re
+import sqlite3
+from collections.abc import Generator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import NamedTuple
+
+from pydantic import ValidationError
+
+from gonzago.events.chain import event_hash, verify_chain
+from gonzago.events.schema import Event
+
+_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+
+
+class LogError(ValueError):
+    pass
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+class IndexRow(NamedTuple):
+    run_id: str
+    step: int
+    ts: float
+    role: str
+    tool: str
+    event_hash: str
+
+
+class EventIndex:
+    """SQLite index over the run logs in one root folder.
+
+    The ``events`` table is derived from the logs and can be rebuilt from them.
+    The ``heads`` table is the independent record of each run's last event hash,
+    so a rebuild checks the logs against it instead of overwriting it.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.path = root / "index.sqlite"
+
+    def record(self, event: Event, new_head: str) -> None:
+        with self._connect() as db:
+            self._insert(db, event, new_head)
+
+    def head(self, run_id: str) -> str | None:
+        with self._connect() as db:
+            return self._head(db, run_id)
+
+    def rows(self, run_id: str | None = None) -> list[IndexRow]:
+        query = "SELECT run_id, step, ts, role, tool, event_hash FROM events"
+        with self._connect() as db:
+            if run_id is None:
+                cursor = db.execute(f"{query} ORDER BY run_id, step")
+            else:
+                cursor = db.execute(f"{query} WHERE run_id = ? ORDER BY step", (run_id,))
+            return [IndexRow(*row) for row in cursor.fetchall()]
+
+    def heads(self) -> dict[str, str]:
+        with self._connect() as db:
+            return dict(db.execute("SELECT run_id, head FROM heads").fetchall())
+
+    def rebuild(self) -> None:
+        """Recreate the event rows from the logs, checking each run against its head.
+
+        Runs without a recorded head have their current head recorded. Any mismatch
+        or missing log raises and leaves the index unchanged.
+        """
+        logs = sorted(path.parent.name for path in self.root.glob("*/events.jsonl"))
+        with self._connect() as db:
+            recorded = {str(row[0]) for row in db.execute("SELECT run_id FROM heads")}
+            missing = sorted(recorded - set(logs))
+            if missing:
+                raise LogError(f"runs with a recorded head but no log: {', '.join(missing)}")
+            db.execute("DELETE FROM events")
+            for run_id in logs:
+                events = RunLog(self.root, run_id).read()
+                verify_chain(events, expected_head=self._head(db, run_id))
+                for event in events:
+                    self._insert(db, event, event_hash(event))
+
+    @contextmanager
+    def _connect(self) -> Generator[sqlite3.Connection]:
+        self.root.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(self.path, autocommit=False)
+        try:
+            with db:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS events (run_id TEXT NOT NULL,"
+                    " step INTEGER NOT NULL, ts REAL NOT NULL, role TEXT NOT NULL,"
+                    " tool TEXT NOT NULL, event_hash TEXT NOT NULL,"
+                    " PRIMARY KEY (run_id, step))"
+                )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS heads (run_id TEXT PRIMARY KEY, head TEXT NOT NULL)"
+                )
+                yield db
+        finally:
+            db.close()
+
+    @staticmethod
+    def _head(db: sqlite3.Connection, run_id: str) -> str | None:
+        row = db.execute("SELECT head FROM heads WHERE run_id = ?", (run_id,)).fetchone()
+        return None if row is None else str(row[0])
+
+    @staticmethod
+    def _insert(db: sqlite3.Connection, event: Event, new_head: str) -> None:
+        db.execute(
+            "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)",
+            (event.run_id, event.step, event.ts, event.role, event.tool, new_head),
+        )
+        db.execute(
+            "INSERT INTO heads VALUES (?, ?)"
+            " ON CONFLICT (run_id) DO UPDATE SET head = excluded.head",
+            (event.run_id, new_head),
+        )
+
+
+class RunLog:
+    """Append-only event log for one run, with full tool results stored by digest.
+
+    Assumes a single writer per run: the head and next step are cached after the
+    first read, so a second writer on the same run would fork the chain.
+    """
+
+    def __init__(self, root: Path, run_id: str, index: EventIndex | None = None) -> None:
+        if not _RUN_ID.fullmatch(run_id):
+            raise LogError(f"invalid run_id {run_id!r}")
+        if index is not None and index.root != root:
+            raise LogError("the index must live in the same root folder as the log")
+        self.run_id = run_id
+        self.directory = root / run_id
+        self.events_path = self.directory / "events.jsonl"
+        self.blobs_path = self.directory / "blobs"
+        self._index = index
+        self._state: tuple[str, int] | None = None
+
+    @property
+    def head(self) -> str:
+        """Hash of the last event; the ``prev_hash`` the next event needs."""
+        return self._load()[0]
+
+    @property
+    def next_step(self) -> int:
+        return self._load()[1]
+
+    def append(self, event: Event, result: bytes) -> str:
+        head, next_step = self._load()
+        if event.run_id != self.run_id:
+            raise LogError(f"event run_id {event.run_id!r} does not match {self.run_id!r}")
+        if event.step != next_step:
+            raise LogError(f"event step is {event.step}, expected {next_step}")
+        if event.prev_hash != head:
+            raise LogError("event prev_hash does not match the log head")
+        if digest(result) != event.result_digest:
+            raise LogError("result does not match the event's result_digest")
+
+        self._write_blob(event.result_digest, result)
+        with self.events_path.open("a", encoding="utf-8") as file:
+            file.write(event.model_dump_json() + "\n")
+
+        new_head = event_hash(event)
+        if self._index is not None:
+            self._index.record(event, new_head)
+        self._state = (new_head, next_step + 1)
+        return new_head
+
+    def read(self) -> list[Event]:
+        if not self.events_path.exists():
+            return []
+        events: list[Event] = []
+        with self.events_path.open(encoding="utf-8") as file:
+            for line_number, line in enumerate(file, start=1):
+                try:
+                    events.append(Event.model_validate_json(line))
+                except ValidationError as error:
+                    raise LogError(f"{self.events_path}:{line_number}: invalid event") from error
+        return events
+
+    def read_result(self, result_digest: str) -> bytes:
+        if not _SHA256_HEX.fullmatch(result_digest):
+            raise LogError(f"invalid result digest {result_digest!r}")
+        data = (self.blobs_path / result_digest).read_bytes()
+        if digest(data) != result_digest:
+            raise LogError(f"result {result_digest} does not match its digest")
+        return data
+
+    def verify(self, expected_head: str | None = None) -> str:
+        """Verify the chain and every stored result; return the head.
+
+        Without ``expected_head``, the head recorded in the index is used, if any.
+        """
+        events = self.read()
+        head = verify_chain(events, expected_head or self._recorded_head())
+        for position, event in enumerate(events):
+            path = self.blobs_path / event.result_digest
+            if not path.is_file():
+                raise LogError(f"event {position}: result {event.result_digest} is missing")
+            if digest(path.read_bytes()) != event.result_digest:
+                raise LogError(f"event {position}: result file does not match its digest")
+        return head
+
+    def _recorded_head(self) -> str | None:
+        return None if self._index is None else self._index.head(self.run_id)
+
+    def _load(self) -> tuple[str, int]:
+        if self._state is None:
+            events = self.read()
+            self._state = (verify_chain(events, self._recorded_head()), len(events))
+        return self._state
+
+    def _write_blob(self, result_digest: str, result: bytes) -> None:
+        path = self.blobs_path / result_digest
+        if path.exists():
+            return
+        self.blobs_path.mkdir(parents=True, exist_ok=True)
+        partial = path.with_name(f"{result_digest}.partial")
+        partial.write_bytes(result)
+        partial.replace(path)

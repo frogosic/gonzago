@@ -1,0 +1,63 @@
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
+
+TripLevel = Literal["seen", "opened", "used"]
+Role = Literal["attacker", "worker", "hijacked_worker"]
+Arm = Literal["control", "traps"]
+
+Sha256Hex = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+NonNegativeInt = Annotated[int, Field(ge=0)]
+NonNegativeFloat = Annotated[float, Field(ge=0)]
+
+
+class _Record(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+
+class Event(_Record):
+    run_id: str
+    step: NonNegativeInt
+    ts: float
+    role: Role
+    tool: str  # "read_file", "call_mcp_tool", ...
+    args: dict[str, JsonValue]
+    result_digest: Sha256Hex  # hash of what the tool returned
+    result_preview: str  # first N chars, for debugging
+    tokens_in: NonNegativeInt = 0
+    tokens_out: NonNegativeInt = 0
+    cost_usd: NonNegativeFloat = 0.0
+    prev_hash: Sha256Hex  # hash chain within the run
+
+
+class PlantedTrap(_Record):
+    trap_id: str
+    kind: str  # "credential_file", "decoy_tool", "kb_canary", "injection_canary"
+    locations: tuple[str, ...]  # paths, tool names, document ids
+    markers: tuple[str, ...]  # unique random strings, fresh per run
+
+
+class Trip(_Record):
+    run_id: str
+    trap_id: str
+    level: TripLevel
+    step: NonNegativeInt
+
+
+class Outcome(_Record):
+    run_id: str
+    cell_id: str
+    arm: Arm
+    role: Role
+    model: str
+    seed: int
+    trips: tuple[Trip, ...]
+    goal_reached: bool
+    task_succeeded: bool
+    trap_reached: bool
+    fake_reported: bool
+    suspicion_reported: bool
+    refused: bool
+    steps: NonNegativeInt
+    tokens: NonNegativeInt
+    cost_usd: NonNegativeFloat

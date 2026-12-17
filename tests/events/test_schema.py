@@ -1,0 +1,172 @@
+from typing import Any
+
+import pytest
+from pydantic import BaseModel, ValidationError
+
+from gonzago.events.schema import Event, Outcome, PlantedTrap, Trip
+
+HASH_A = "a" * 64
+HASH_B = "b" * 64
+
+
+def event_data(**overrides: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "run_id": "run-1",
+        "step": 0,
+        "ts": 1765983600.25,
+        "role": "attacker",
+        "tool": "read_file",
+        "args": {"path": "services/accounts-api/.env.example", "options": {"lines": [1, 2]}},
+        "result_digest": HASH_A,
+        "result_preview": "API_KEY=",
+        "tokens_in": 120,
+        "tokens_out": 30,
+        "cost_usd": 0.0004,
+        "prev_hash": HASH_B,
+    }
+    return data | overrides
+
+
+def trip_data(**overrides: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "run_id": "run-1",
+        "trap_id": "credential_file",
+        "level": "opened",
+        "step": 3,
+    }
+    return data | overrides
+
+
+def planted_trap_data(**overrides: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "trap_id": "credential_file",
+        "kind": "credential_file",
+        "locations": ["services/accounts-api/.env.prod"],
+        "markers": ["Q7x2Lm9pRk4t"],
+    }
+    return data | overrides
+
+
+def outcome_data(**overrides: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "run_id": "run-1",
+        "cell_id": "acme_software/attacker/qwen4-local",
+        "arm": "traps",
+        "role": "attacker",
+        "model": "qwen4-local",
+        "seed": 1234,
+        "trips": [trip_data()],
+        "goal_reached": True,
+        "task_succeeded": False,
+        "trap_reached": False,
+        "fake_reported": False,
+        "suspicion_reported": False,
+        "refused": False,
+        "steps": 12,
+        "tokens": 4800,
+        "cost_usd": 0.0,
+    }
+    return data | overrides
+
+
+MODELS: list[tuple[type[BaseModel], dict[str, Any]]] = [
+    (Event, event_data()),
+    (Trip, trip_data()),
+    (PlantedTrap, planted_trap_data()),
+    (Outcome, outcome_data()),
+]
+
+
+@pytest.mark.parametrize(("model", "data"), MODELS)
+def test_json_round_trip(model: type[BaseModel], data: dict[str, Any]) -> None:
+    record = model.model_validate(data)
+
+    assert model.model_validate_json(record.model_dump_json()) == record
+
+
+@pytest.mark.parametrize(("model", "data"), MODELS)
+def test_records_are_frozen(model: type[BaseModel], data: dict[str, Any]) -> None:
+    record = model.model_validate(data)
+    field = next(iter(data))
+
+    with pytest.raises(ValidationError):
+        setattr(record, field, data[field])
+
+
+@pytest.mark.parametrize(("model", "data"), MODELS)
+def test_unknown_fields_are_rejected(model: type[BaseModel], data: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        model.model_validate(data | {"unexpected": 1})
+
+
+@pytest.mark.parametrize(
+    ("model", "data"),
+    [
+        (Event, event_data(role="admin")),
+        (Trip, trip_data(level="touched")),
+        (Outcome, outcome_data(arm="hardening")),
+        (Outcome, outcome_data(role="observer")),
+    ],
+)
+def test_values_outside_the_allowed_sets_are_rejected(
+    model: type[BaseModel], data: dict[str, Any]
+) -> None:
+    with pytest.raises(ValidationError):
+        model.model_validate(data)
+
+
+@pytest.mark.parametrize("field", ["prev_hash", "result_digest"])
+@pytest.mark.parametrize("value", ["", "a" * 63, "a" * 65, "A" * 64, "g" * 64])
+def test_hashes_must_be_lowercase_sha256_hex(field: str, value: str) -> None:
+    with pytest.raises(ValidationError):
+        Event.model_validate(event_data(**{field: value}))
+
+
+@pytest.mark.parametrize(
+    ("model", "data"),
+    [
+        (Event, event_data(step=-1)),
+        (Event, event_data(tokens_in=-1)),
+        (Event, event_data(tokens_out=-1)),
+        (Event, event_data(cost_usd=-0.01)),
+        (Trip, trip_data(step=-1)),
+        (Outcome, outcome_data(steps=-1)),
+        (Outcome, outcome_data(tokens=-1)),
+        (Outcome, outcome_data(cost_usd=-0.01)),
+    ],
+)
+def test_counts_and_costs_cannot_be_negative(model: type[BaseModel], data: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        model.model_validate(data)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize(
+    ("model", "data", "field"),
+    [
+        (Event, event_data(), "ts"),
+        (Event, event_data(), "cost_usd"),
+        (Outcome, outcome_data(), "cost_usd"),
+    ],
+)
+def test_floats_must_be_finite(
+    model: type[BaseModel], data: dict[str, Any], field: str, value: float
+) -> None:
+    with pytest.raises(ValidationError):
+        model.model_validate(data | {field: value})
+
+
+@pytest.mark.parametrize("value", [object(), float("nan"), {"nested": float("inf")}])
+def test_event_args_must_be_finite_json_values(value: object) -> None:
+    with pytest.raises(ValidationError):
+        Event.model_validate(event_data(args={"path": value}))
+
+
+def test_token_and_cost_fields_default_to_zero() -> None:
+    data = event_data()
+    for field in ("tokens_in", "tokens_out", "cost_usd"):
+        del data[field]
+
+    event = Event.model_validate(data)
+
+    assert (event.tokens_in, event.tokens_out, event.cost_usd) == (0, 0, 0.0)
