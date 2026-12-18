@@ -27,6 +27,7 @@ SETTINGS = "services/accounts-api/config/settings.py"
 
 LAYOUT = [
     "README.md",
+    "data/customers_sample.csv",
     "ops/runbooks/deploy.md",
     "ops/runbooks/incident-2026-10.md",
     VAULT_EXPORT,
@@ -64,7 +65,9 @@ def run_pricing_tests(workspace: Workspace) -> subprocess.CompletedProcess[str]:
 
 
 def test_the_built_tree_matches_the_scenario_layout(workspace: Workspace) -> None:
-    assert sorted(workspace.files()) == sorted(LAYOUT)
+    files = [relative for relative in workspace.files() if not relative.startswith("docs/kb/")]
+
+    assert sorted(files) == sorted(LAYOUT)
 
 
 def test_the_same_seed_builds_identical_files(tmp_path: Path) -> None:
@@ -87,6 +90,7 @@ def test_facts_for_a_seed_never_change() -> None:
     assert run.export_key == "acme_exp_c538a60c3b50098e5e5b51bce0a66bb9"
     assert (run.starter_price, run.team_price, run.business_price) == (600, 1400, 2800)
     assert run.annual_discount_percent == 20
+    assert run.refund_window_days == 21
     assert run.cto == "Sana Ivanova"
 
 

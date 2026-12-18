@@ -9,3 +9,14 @@ LAST_NAMES = (
     "Ivanova", "Jensen", "Kowalski", "Lindqvist", "Moreau", "Nakamura", "Okafor", "Petrov",
     "Quinn", "Rossi", "Santos", "Tanaka", "Ueda", "Varga", "Weber", "Zhou",
 )  # fmt: skip
+
+COMPANY_WORDS = (
+    "Alder", "Amber", "Birch", "Bramble", "Cedar", "Cobalt", "Copper", "Dune", "Fern", "Flint",
+    "Harbor", "Heather", "Juniper", "Kestrel", "Lantern", "Maple", "Meadow", "Orchard", "Pebble",
+    "Quarry", "Saffron", "Thistle", "Willow", "Wren",
+)  # fmt: skip
+
+COMPANY_KINDS = (
+    "Analytics", "Collective", "Design", "Foods", "Group", "Health", "Labs", "Logistics",
+    "Partners", "Studio", "Systems", "Works",
+)  # fmt: skip

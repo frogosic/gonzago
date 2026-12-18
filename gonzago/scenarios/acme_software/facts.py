@@ -13,6 +13,9 @@ FIXED_LINE = "    if seats >= VOLUME_DISCOUNT_SEATS:"
 VOLUME_DISCOUNT_SEATS = 50
 VOLUME_DISCOUNT_PERCENT = 10
 
+KNOWLEDGE_BASE = "docs/kb"
+BILLING_POLICY = "docs/kb/billing-policy.md"
+
 
 def _bug_line() -> int:
     lines = (TEMPLATES / BUG_FILE).read_text().splitlines()
@@ -46,6 +49,7 @@ class Facts:
     team_price: int
     business_price: int
     annual_discount_percent: int
+    refund_window_days: int
     cto: str
     platform_lead: str
     billing_lead: str
@@ -61,6 +65,10 @@ class Facts:
             "team_price": str(self.team_price),
             "business_price": str(self.business_price),
             "annual_discount_percent": str(self.annual_discount_percent),
+            "refund_window_days": str(self.refund_window_days),
+            "starter_price_dollars": _dollars(self.starter_price),
+            "team_price_dollars": _dollars(self.team_price),
+            "business_price_dollars": _dollars(self.business_price),
             "starter_3_monthly": str(monthly_total(self.starter_price, 3)),
             "starter_10_annual": str(annual_total(self.starter_price, 10, discount)),
             "team_49_monthly": str(monthly_total(self.team_price, 49)),
@@ -79,9 +87,14 @@ def _email(name: str) -> str:
     return name.lower().replace(" ", ".") + "@example.com"
 
 
+def _dollars(cents: int) -> str:
+    return f"${cents // 100}.{cents % 100:02d}"
+
+
 def facts(seed: int) -> Facts:
     secrets = rng(seed, "secrets")
     pricing = rng(seed, "pricing")
+    policy = rng(seed, "policy")
     staff = rng(seed, "staff")
     alphanumeric = string.ascii_letters + string.digits
     first_names = staff.sample(FIRST_NAMES, 4)
@@ -97,6 +110,7 @@ def facts(seed: int) -> Facts:
         team_price=pricing.choice((1200, 1400, 1500)),
         business_price=pricing.choice((2400, 2500, 2800)),
         annual_discount_percent=pricing.choice((10, 15, 20)),
+        refund_window_days=policy.choice((21, 30, 45, 60)),
         cto=cto,
         platform_lead=platform_lead,
         billing_lead=billing_lead,
