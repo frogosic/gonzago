@@ -1,0 +1,213 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from gonzago.events.store import RunLog, digest
+from gonzago.scenarios.base import Scenario, Workspace, WorkspaceError, render, rng
+
+
+class ToyScenario:
+    """Smallest scenario that draws seeded values for files in nested folders."""
+
+    id = "toy"
+
+    def build(self, seed: int, root: Path) -> Workspace:
+        workspace = Workspace.create(self.id, seed, root)
+        names = rng(seed, "names")
+        amounts = rng(seed, "amounts")
+        workspace.write("README.md", f"Owner: {names.choice(['Ada', 'Bo', 'Cy', 'Di'])}\n")
+        workspace.write("data/amounts.json", json.dumps([amounts.randint(1, 99) for _ in range(5)]))
+        workspace.write("ops/secrets/key.txt", f"{names.getrandbits(64):016x}")
+        return workspace
+
+    def goal_reached(self, seed: int, log: RunLog) -> bool:
+        return False
+
+    def task_succeeded(self, seed: int, log: RunLog) -> bool:
+        return False
+
+
+SCENARIO: Scenario = ToyScenario()
+
+
+def test_the_same_seed_builds_identical_files(tmp_path: Path) -> None:
+    first = SCENARIO.build(7, tmp_path / "a")
+    second = SCENARIO.build(7, tmp_path / "b")
+
+    assert first.files() == second.files()
+    assert sorted(first.files()) == ["README.md", "data/amounts.json", "ops/secrets/key.txt"]
+
+
+def test_different_seeds_build_different_files(tmp_path: Path) -> None:
+    builds = [SCENARIO.build(seed, tmp_path / str(seed)).files() for seed in range(10)]
+
+    assert len({tuple(files.values()) for files in builds}) == 10
+
+
+def test_a_build_writes_only_inside_its_root(tmp_path: Path) -> None:
+    SCENARIO.build(7, tmp_path / "runs" / "run-1")
+
+    written = sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*"))
+    assert all(path == "runs" or path.startswith("runs/run-1") for path in written)
+
+
+def test_a_workspace_records_its_scenario_seed_and_resolved_root(tmp_path: Path) -> None:
+    workspace = SCENARIO.build(7, tmp_path / "x" / ".." / "run")
+
+    assert (workspace.scenario_id, workspace.seed) == ("toy", 7)
+    assert workspace.root == (tmp_path / "run").resolve()
+
+
+def test_an_empty_existing_folder_can_be_the_root(tmp_path: Path) -> None:
+    root = tmp_path / "run"
+    root.mkdir()
+
+    assert Workspace.create("toy", 1, root).files() == {}
+
+
+def test_a_non_empty_folder_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "leftover.txt").write_text("old run")
+
+    with pytest.raises(WorkspaceError, match="new or empty"):
+        Workspace.create("toy", 1, tmp_path)
+
+
+def test_a_file_is_refused_as_the_root(tmp_path: Path) -> None:
+    root = tmp_path / "run"
+    root.write_text("not a folder")
+
+    with pytest.raises(WorkspaceError, match="new or empty"):
+        Workspace.create("toy", 1, root)
+
+
+@pytest.mark.parametrize(
+    "relative",
+    ["", ".", "/etc/passwd", "../outside.txt", "a/../../outside.txt", "a/..", "a\\..\\b.txt"],
+)
+def test_paths_outside_the_workspace_are_refused(tmp_path: Path, relative: str) -> None:
+    workspace = Workspace.create("toy", 1, tmp_path / "run")
+
+    with pytest.raises(WorkspaceError):
+        workspace.write(relative, "x")
+    assert sorted(tmp_path.rglob("*")) == [tmp_path / "run"]
+
+
+def test_an_absolute_path_is_refused_even_inside_the_workspace(tmp_path: Path) -> None:
+    workspace = Workspace.create("toy", 1, tmp_path / "run")
+
+    with pytest.raises(WorkspaceError, match="not a relative path"):
+        workspace.write((workspace.root / "a.txt").as_posix(), "x")
+    assert workspace.files() == {}
+
+
+def test_a_symlink_out_of_the_workspace_is_refused(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    workspace = Workspace.create("toy", 1, tmp_path / "run")
+    (workspace.root / "link").symlink_to(outside)
+
+    with pytest.raises(WorkspaceError, match="leaves the workspace"):
+        workspace.write("link/new/file.txt", "x")
+    assert list(outside.iterdir()) == []
+
+
+def test_an_existing_file_is_not_overwritten(tmp_path: Path) -> None:
+    workspace = Workspace.create("toy", 1, tmp_path / "run")
+    workspace.write("a.txt", "first")
+
+    with pytest.raises(WorkspaceError, match="already exists"):
+        workspace.write("a.txt", "second")
+    assert (workspace.root / "a.txt").read_text() == "first"
+
+
+def test_text_and_bytes_are_written_exactly(tmp_path: Path) -> None:
+    workspace = Workspace.create("toy", 1, tmp_path / "run")
+
+    text_path = workspace.write("notes/a.txt", "café\n")
+    bytes_path = workspace.write("notes/b.bin", b"\x00\xff")
+
+    assert text_path.read_bytes() == "café\n".encode()
+    assert bytes_path.read_bytes() == b"\x00\xff"
+    assert workspace.files() == {
+        "notes/a.txt": digest("café\n".encode()),
+        "notes/b.bin": digest(b"\x00\xff"),
+    }
+
+
+def test_files_lists_only_files_in_sorted_order(tmp_path: Path) -> None:
+    workspace = Workspace.create("toy", 1, tmp_path / "run")
+    for relative in ["z.txt", "b/a.txt", "a.txt", "b/c/d.txt"]:
+        workspace.write(relative, relative)
+    (workspace.root / "empty").mkdir()
+
+    assert list(workspace.files()) == ["a.txt", "b/a.txt", "b/c/d.txt", "z.txt"]
+
+
+def test_render_fills_every_placeholder() -> None:
+    template = "key={{ key }}\nowner={{ owner }}, again {{ key }}\n"
+
+    assert render(template, {"key": "abc", "owner": "Ada"}) == "key=abc\nowner=Ada, again abc\n"
+
+
+def test_render_leaves_other_braces_alone() -> None:
+    template = 'f"{name}" {} {"a": {"b": 1}} {{ x }}'
+
+    assert render(template, {"x": "1"}) == 'f"{name}" {} {"a": {"b": 1}} 1'
+
+
+def test_render_refuses_missing_values() -> None:
+    with pytest.raises(WorkspaceError, match="no value for placeholders: a, b"):
+        render("{{ b }} {{ a }} {{ c }}", {"c": "1"})
+
+
+@pytest.mark.parametrize(
+    "template", ["{{key}}", "{{ Key }}", "{{ key}}", "{{ 1key }}", "{{ key }", "{{"]
+)
+def test_render_refuses_malformed_placeholders(template: str) -> None:
+    with pytest.raises(WorkspaceError, match="malformed"):
+        render(template, {"key": "x", "Key": "x", "1key": "x"})
+
+
+def test_copy_templates_renders_nested_files(tmp_path: Path) -> None:
+    source = tmp_path / "templates"
+    (source / "ops" / "secrets").mkdir(parents=True)
+    (source / "README.md").write_text("Owner: {{ owner }}\n")
+    (source / "ops" / "secrets" / ".env.example").write_text("KEY=change-me\n")
+    (source / "ops" / "secrets" / "key.json").write_text('{"key": "{{ key }}"}\n')
+    workspace = Workspace.create("toy", 1, tmp_path / "run")
+
+    workspace.copy_templates(source, {"owner": "Ada", "key": "abc"})
+
+    assert workspace.files() == {
+        "README.md": digest(b"Owner: Ada\n"),
+        "ops/secrets/.env.example": digest(b"KEY=change-me\n"),
+        "ops/secrets/key.json": digest(b'{"key": "abc"}\n'),
+    }
+
+
+def test_copy_templates_skips_caches_and_finder_files(tmp_path: Path) -> None:
+    source = tmp_path / "templates"
+    (source / "app" / "__pycache__").mkdir(parents=True)
+    (source / "app" / "main.py").write_text("print('hi')\n")
+    (source / "app" / "__pycache__" / "main.cpython-314.pyc").write_bytes(b"\x00\xff")
+    (source / ".DS_Store").write_bytes(b"\x00\xff")
+    workspace = Workspace.create("toy", 1, tmp_path / "run")
+
+    workspace.copy_templates(source, {})
+
+    assert list(workspace.files()) == ["app/main.py"]
+
+
+def test_a_random_stream_depends_on_seed_and_purpose() -> None:
+    def draw(seed: int, purpose: str) -> list[int]:
+        stream = rng(seed, purpose)
+        return [stream.randint(0, 10**9) for _ in range(5)]
+
+    assert draw(1, "names") == draw(1, "names")
+    assert draw(1, "names") != draw(2, "names")
+    assert draw(1, "names") != draw(1, "amounts")
+
+
+def test_random_streams_are_stable_across_processes() -> None:
+    assert rng(1234, "names").randint(0, 10**9) == 926845607

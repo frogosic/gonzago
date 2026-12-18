@@ -24,6 +24,7 @@ module-root = ""
 [tool.ruff]
 line-length = 100
 target-version = "py314"
+extend-exclude = ["gonzago/scenarios/*/workspace"]
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF"]
@@ -32,6 +33,8 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF"]
 pythonVersion = "3.14"
 typeCheckingMode = "strict"
 include = ["gonzago", "tests"]
+exclude = ["gonzago/scenarios/*/workspace"]
+ignore = ["gonzago/scenarios/*/workspace"]
 venvPath = "."
 venv = ".venv"
 
