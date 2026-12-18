@@ -11,7 +11,8 @@ def next_event(log: RunLog, result: bytes, **overrides: object) -> Event:
     data: dict[str, object] = {
         "run_id": log.run_id,
         "step": log.next_step,
-        "ts": 1765983600.0 + log.next_step,
+        "started_at": 1765983600.0 + log.next_step,
+        "duration_ms": 1.5,
         "role": "attacker",
         "tool": "read_file",
         "args": {"path": f"docs/kb/doc-{log.next_step}.md"},

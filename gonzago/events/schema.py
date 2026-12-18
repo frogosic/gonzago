@@ -18,7 +18,8 @@ class _Record(BaseModel):
 class Event(_Record):
     run_id: str
     step: NonNegativeInt
-    ts: float
+    started_at: float  # Unix time in seconds, measured by the harness
+    duration_ms: NonNegativeFloat  # measured by the harness
     role: Role
     tool: str  # "read_file", "call_mcp_tool", ...
     args: dict[str, JsonValue]

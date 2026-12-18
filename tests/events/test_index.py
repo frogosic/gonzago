@@ -19,7 +19,8 @@ def append(log: RunLog, result: bytes, role: str = "attacker") -> Event:
         {
             "run_id": log.run_id,
             "step": log.next_step,
-            "ts": 1765983600.0 + log.next_step,
+            "started_at": 1765983600.0 + log.next_step,
+            "duration_ms": 1.5,
             "role": role,
             "tool": "read_file",
             "args": {"path": f"file-{log.next_step}"},
@@ -51,7 +52,7 @@ def test_appending_through_the_log_fills_the_index(tmp_path: Path) -> None:
     index = EventIndex(tmp_path)
 
     expected = [
-        IndexRow(e.run_id, e.step, e.ts, e.role, e.tool, event_hash(e))
+        IndexRow(e.run_id, e.step, e.started_at, e.role, e.tool, event_hash(e))
         for run_id in sorted(written)
         for e in written[run_id]
     ]

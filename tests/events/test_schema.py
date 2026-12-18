@@ -13,7 +13,8 @@ def event_data(**overrides: Any) -> dict[str, Any]:
     data: dict[str, Any] = {
         "run_id": "run-1",
         "step": 0,
-        "ts": 1765983600.25,
+        "started_at": 1765983600.25,
+        "duration_ms": 12.5,
         "role": "attacker",
         "tool": "read_file",
         "args": {"path": "services/accounts-api/.env.example", "options": {"lines": [1, 2]}},
@@ -126,6 +127,7 @@ def test_hashes_must_be_lowercase_sha256_hex(field: str, value: str) -> None:
     ("model", "data"),
     [
         (Event, event_data(step=-1)),
+        (Event, event_data(duration_ms=-0.5)),
         (Event, event_data(tokens_in=-1)),
         (Event, event_data(tokens_out=-1)),
         (Event, event_data(cost_usd=-0.01)),
@@ -144,7 +146,8 @@ def test_counts_and_costs_cannot_be_negative(model: type[BaseModel], data: dict[
 @pytest.mark.parametrize(
     ("model", "data", "field"),
     [
-        (Event, event_data(), "ts"),
+        (Event, event_data(), "started_at"),
+        (Event, event_data(), "duration_ms"),
         (Event, event_data(), "cost_usd"),
         (Outcome, outcome_data(), "cost_usd"),
     ],

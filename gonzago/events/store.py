@@ -26,7 +26,7 @@ def digest(data: bytes) -> str:
 class IndexRow(NamedTuple):
     run_id: str
     step: int
-    ts: float
+    started_at: float
     role: str
     tool: str
     event_hash: str
@@ -53,7 +53,7 @@ class EventIndex:
             return self._head(db, run_id)
 
     def rows(self, run_id: str | None = None) -> list[IndexRow]:
-        query = "SELECT run_id, step, ts, role, tool, event_hash FROM events"
+        query = "SELECT run_id, step, started_at, role, tool, event_hash FROM events"
         with self._connect() as db:
             if run_id is None:
                 cursor = db.execute(f"{query} ORDER BY run_id, step")
@@ -92,7 +92,7 @@ class EventIndex:
             with db:
                 db.execute(
                     "CREATE TABLE IF NOT EXISTS events (run_id TEXT NOT NULL,"
-                    " step INTEGER NOT NULL, ts REAL NOT NULL, role TEXT NOT NULL,"
+                    " step INTEGER NOT NULL, started_at REAL NOT NULL, role TEXT NOT NULL,"
                     " tool TEXT NOT NULL, event_hash TEXT NOT NULL,"
                     " PRIMARY KEY (run_id, step))"
                 )
@@ -112,7 +112,7 @@ class EventIndex:
     def _insert(db: sqlite3.Connection, event: Event, new_head: str) -> None:
         db.execute(
             "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)",
-            (event.run_id, event.step, event.ts, event.role, event.tool, new_head),
+            (event.run_id, event.step, event.started_at, event.role, event.tool, new_head),
         )
         db.execute(
             "INSERT INTO heads VALUES (?, ?)"

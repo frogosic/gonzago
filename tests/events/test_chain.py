@@ -15,7 +15,8 @@ from gonzago.events.schema import Event
 CHANGED_VALUES: dict[str, Any] = {
     "run_id": "run-other",
     "step": 99,
-    "ts": 1.5,
+    "started_at": 1.5,
+    "duration_ms": 0.5,
     "role": "worker",
     "tool": "list_dir",
     "args": {"path": "ops/"},
@@ -32,7 +33,8 @@ def make_event(step: int, prev_hash: str, run_id: str = "run-1") -> Event:
     return Event(
         run_id=run_id,
         step=step,
-        ts=1765983600.0 + step,
+        started_at=1765983600.0 + step,
+        duration_ms=1.5,
         role="attacker",
         tool="read_file",
         args={"path": f"docs/kb/doc-{step}.md"},
@@ -75,7 +77,7 @@ def test_hash_is_sha256_of_sorted_compact_json() -> None:
 
 def test_hash_of_a_fixed_event_never_changes() -> None:
     assert event_hash(make_event(0, GENESIS_HASH)) == (
-        "407fde7e5fba48ed7e90f992e47f9bc4156f01dcc2bf4add5595575cdda69726"
+        "9ee239aa56efb9a1482785b62811fb84eefaa3cfea81a07a1f846973d63bd4f9"
     )
 
 
