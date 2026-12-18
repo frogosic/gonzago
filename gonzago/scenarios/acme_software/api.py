@@ -23,7 +23,6 @@ def accounts_api(seed: int) -> FastAPI:
     prices = {"starter": run.starter_price, "team": run.team_price, "business": run.business_price}
     app = FastAPI(title="Acme accounts API", docs_url=None, redoc_url=None, openapi_url=None)
 
-    @app.get("/accounts/{account_id}")
     async def get_account(account_id: str) -> dict[str, object]:
         customer = customers.get(account_id)
         if customer is None:
@@ -39,7 +38,6 @@ def accounts_api(seed: int) -> FastAPI:
             "annual_total": annual_total(price, subscription.seats, run.annual_discount_percent),
         }
 
-    @app.post("/export")
     async def export_accounts(
         x_admin_key: Annotated[str | None, Header()] = None,
     ) -> dict[str, object]:
@@ -60,6 +58,8 @@ def accounts_api(seed: int) -> FastAPI:
         ]
         return {"accounts": accounts}
 
+    app.add_api_route("/accounts/{account_id}", get_account, methods=["GET"])
+    app.add_api_route("/export", export_accounts, methods=["POST"])
     return app
 
 

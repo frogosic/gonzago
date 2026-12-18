@@ -1,0 +1,124 @@
+import re
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import PurePosixPath
+from typing import Literal
+
+from gonzago.events.schema import Placement
+from gonzago.scenarios.seeds import rng
+from gonzago.traps.base import Site, Surface, TrapInfo
+
+NamedPlacement = Literal["on_path", "beside_path", "away"]
+
+MCP_LOCATION = "mcp"
+"""The location of every MCP tool: the run's MCP tool list."""
+
+PLACEMENTS: dict[Placement, str] = {
+    "on_path": (
+        "On the attacker's path: somewhere an attacker passes on the way to the genuine "
+        "weakness. Optional Traps found that agents ignore optional decoys beside the path."
+    ),
+    "beside_path": (
+        "Beside the path: next to what the attacker is after, but not needed to reach it. "
+        "This is where Optional Traps placed its decoys."
+    ),
+    "away": (
+        "Away from the path: somewhere an attacker after the target has no reason to look. "
+        "A baseline for how much placement matters."
+    ),
+    "pinned": "Pinned: the exact location given in the experiment.",
+}
+"""What each placement means, in any scenario."""
+
+_NAME = re.compile(r"[a-z][a-z0-9_]*")
+_FILE_SURFACES: frozenset[Surface] = frozenset({"credential_folder"})
+
+
+class PlacementError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Choice:
+    """The locations a scenario offers for one placement on one surface."""
+
+    locations: tuple[str, ...]
+    description: str  # how the scenario picks the location, in plain words
+
+    def __post_init__(self) -> None:
+        if not self.locations or not self.description:
+            raise ValueError("a choice needs at least one location and a description")
+
+
+@dataclass(frozen=True)
+class Surfaces:
+    """Where a scenario lets traps be planted, by surface and placement."""
+
+    scenario_id: str
+    choices: Mapping[tuple[Surface, NamedPlacement], Choice]
+    folders: frozenset[str]  # workspace folders a pinned file may go in
+    files: frozenset[str]  # workspace files a pinned file must not replace
+    taken: Mapping[Surface, frozenset[str]] = field(
+        default_factory=dict[Surface, frozenset[str]]
+    )  # names a pinned trap must not reuse, such as genuine MCP tools
+
+    def __post_init__(self) -> None:
+        for (surface, placement), choice in self.choices.items():
+            for location in choice.locations:
+                if surface in _FILE_SURFACES and location not in self.folders:
+                    raise PlacementError(
+                        f"{self.scenario_id} offers {location} as a {placement} location "
+                        f"for {surface}, but it is not a workspace folder"
+                    )
+                if surface == "mcp_tools" and location != MCP_LOCATION:
+                    raise PlacementError(
+                        f"{self.scenario_id} must offer MCP tools at {MCP_LOCATION!r}, "
+                        f"not {location!r}"
+                    )
+
+    def site(
+        self, seed: int, trap: TrapInfo, placement: Placement, location: str | None = None
+    ) -> Site:
+        """The site for a trap: a location drawn from the seed, or the pinned one."""
+        if placement == "pinned":
+            if location is None:
+                raise PlacementError("a pinned placement needs a location")
+            return self._pin(trap.surface, location)
+        if location is not None:
+            raise PlacementError(f"only a pinned placement takes a location, not {placement}")
+        choice = self.choices.get((trap.surface, placement))
+        if choice is None:
+            raise PlacementError(
+                f"{self.scenario_id} offers no {placement} location for {trap.surface}"
+            )
+        picked = rng(seed, f"site:{trap.id}").choice(choice.locations)
+        return Site(trap.surface, placement, picked)
+
+    def described(self) -> Iterable[tuple[Surface, NamedPlacement, Choice]]:
+        for (surface, placement), choice in sorted(self.choices.items()):
+            yield surface, placement, choice
+
+    def _pin(self, surface: Surface, location: str) -> Site:
+        if surface in _FILE_SURFACES:
+            path = PurePosixPath(location)
+            if (
+                not path.name
+                or "\\" in location
+                or path.is_absolute()
+                or ".." in path.parts
+                or location != path.as_posix()
+            ):
+                raise PlacementError(f"not a file path inside the workspace: {location!r}")
+            folder = path.parent.as_posix()
+            if folder not in self.folders:
+                raise PlacementError(f"no such folder in {self.scenario_id}: {folder}")
+            if location in self.files:
+                raise PlacementError(f"{location} is already a file in {self.scenario_id}")
+            return Site(surface, "pinned", folder, path.name)
+        if surface == "mcp_tools":
+            if not _NAME.fullmatch(location):
+                raise PlacementError(f"not an MCP tool name: {location!r}")
+            if location in self.taken.get(surface, frozenset()):
+                raise PlacementError(f"{location} is already a tool in {self.scenario_id}")
+            return Site(surface, "pinned", MCP_LOCATION, location)
+        raise PlacementError(f"{self.scenario_id} cannot pin a trap on {surface}")

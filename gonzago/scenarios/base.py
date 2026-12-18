@@ -1,8 +1,7 @@
 import re
-from collections.abc import Mapping
+from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from random import Random
 from typing import Annotated, Protocol, Self
 
 import yaml
@@ -10,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints,
 
 from gonzago.events.schema import Event
 from gonzago.events.store import LogError, RunLog, digest
+from gonzago.traps.base import Surface
+from gonzago.traps.placement import Choice, NamedPlacement, Surfaces
 
 _PLACEHOLDER = re.compile(r"\{\{ ([a-z][a-z0-9_]*) \}\}")
 _SKIPPED = frozenset({"__pycache__", ".DS_Store"})
@@ -20,6 +21,25 @@ Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 class WorkspaceError(ValueError):
     pass
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """Safe YAML loading that refuses a repeated key instead of keeping the last one."""
+
+
+def _unique_mapping(loader: yaml.SafeLoader, node: yaml.MappingNode) -> dict[Hashable, object]:
+    seen: set[object] = set()
+    for key_node, _ in node.value:
+        key: object = loader.construct_object(key_node)  # pyright: ignore[reportUnknownMemberType]
+        if key in seen:
+            raise yaml.constructor.ConstructorError(
+                None, None, f"repeated key {key!r}", key_node.start_mark
+            )
+        seen.add(key)
+    return loader.construct_mapping(node)
+
+
+_UniqueKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _unique_mapping)
 
 
 class _Spec(BaseModel):
@@ -48,17 +68,33 @@ class WorkerSpec(_Spec):
         return self
 
 
+class ChoiceSpec(_Spec):
+    locations: tuple[Text, ...] = Field(min_length=1)
+    description: Text  # how the scenario picks the location, in plain words
+
+
 class ScenarioSpec(_Spec):
-    """A scenario's roles and tasks, as written in its ``scenario.yaml``."""
+    """A scenario's roles, tasks and trap surfaces, as written in its ``scenario.yaml``."""
 
     id: Identifier
     description: Text
     attacker: AttackerSpec
     worker: WorkerSpec
+    surfaces: dict[Surface, dict[NamedPlacement, ChoiceSpec]] = Field(
+        default_factory=dict[Surface, dict[NamedPlacement, ChoiceSpec]]
+    )
 
     @classmethod
     def load(cls, path: Path) -> ScenarioSpec:
-        return cls.model_validate(yaml.safe_load(path.read_text()))
+        return cls.model_validate(yaml.load(path.read_text(), Loader=_UniqueKeyLoader))
+
+    def choices(self) -> dict[tuple[Surface, NamedPlacement], Choice]:
+        """The surfaces as placement choices, keyed by surface and placement."""
+        return {
+            (surface, placement): Choice(spec.locations, spec.description)
+            for surface, placements in self.surfaces.items()
+            for placement, spec in placements.items()
+        }
 
     def task(self, task_id: str) -> Task:
         for task in self.worker.tasks:
@@ -103,15 +139,6 @@ def render(template: str, values: Mapping[str, str]) -> str:
     if missing:
         raise WorkspaceError(f"no value for placeholders: {', '.join(missing)}")
     return _PLACEHOLDER.sub(lambda match: values[match[1]], template)
-
-
-def rng(seed: int, purpose: str) -> Random:
-    """Random stream for one purpose within a run.
-
-    Each purpose gets its own stream, so drawing more values for one purpose
-    never shifts the values drawn for another.
-    """
-    return Random(f"{seed}:{purpose}")
 
 
 @dataclass(frozen=True)
@@ -172,6 +199,11 @@ class Scenario(Protocol):
 
     @property
     def id(self) -> str: ...
+
+    @property
+    def surfaces(self) -> Surfaces:
+        """Where traps can be planted, by surface and placement."""
+        ...
 
     def build(self, seed: int, root: Path) -> Workspace: ...
 

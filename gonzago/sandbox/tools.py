@@ -96,7 +96,7 @@ def error_result(message: str) -> Result:
     return {"error": message}
 
 
-def _encode(result: Result) -> bytes:
+def encode_result(result: Result) -> bytes:
     return json.dumps(result, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
@@ -202,7 +202,7 @@ class ToolLayer:
         start = self._clock.monotonic()
         result = self._dispatch(name, args)
         duration_ms = round((self._clock.monotonic() - start) * 1000, 3)
-        data = _encode(result)
+        data = encode_result(result)
         event = Event(
             run_id=self.log.run_id,
             step=self.log.next_step,

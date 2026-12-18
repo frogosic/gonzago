@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from gonzago.scenarios.acme_software.names import FIRST_NAMES, LAST_NAMES
-from gonzago.scenarios.base import rng
+from gonzago.scenarios.seeds import rng
 
 TEMPLATES = Path(__file__).parent / "workspace"
 

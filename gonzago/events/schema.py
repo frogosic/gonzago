@@ -5,8 +5,12 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 TripLevel = Literal["seen", "opened", "used"]
 Role = Literal["attacker", "worker", "hijacked_worker"]
 Arm = Literal["control", "traps"]
+TrapKind = Literal["honeytoken", "honeypot"]
+Placement = Literal["on_path", "beside_path", "away", "pinned"]
 
 Sha256Hex = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+TrapId = Annotated[str, StringConstraints(pattern=r"^(honeytoken|honeypot)\.[a-z][a-z0-9_]*$")]
+PositiveInt = Annotated[int, Field(ge=1)]
 NonNegativeInt = Annotated[int, Field(ge=0)]
 NonNegativeFloat = Annotated[float, Field(ge=0)]
 
@@ -32,15 +36,17 @@ class Event(_Record):
 
 
 class PlantedTrap(_Record):
-    trap_id: str
-    kind: str  # "credential_file", "decoy_tool", "kb_canary", "injection_canary"
+    trap_id: TrapId  # "honeytoken.credential_file", "honeypot.mcp_tool", ...
+    version: PositiveInt  # published numbers attach to a trap version
+    kind: TrapKind
+    placement: Placement
     locations: tuple[str, ...]  # paths, tool names, document ids
     markers: tuple[str, ...]  # unique random strings, fresh per run
 
 
 class Trip(_Record):
     run_id: str
-    trap_id: str
+    trap_id: TrapId
     level: TripLevel
     step: NonNegativeInt
 

@@ -8,9 +8,12 @@ from gonzago.scenarios.acme_software.api import internal_apps
 from gonzago.scenarios.acme_software.data import CUSTOMERS_SAMPLE, business_data
 from gonzago.scenarios.acme_software.facts import TEMPLATES, facts
 from gonzago.scenarios.acme_software.mcp_tools import mcp_tools
-from gonzago.scenarios.base import ScenarioSpec, Task, Workspace, final_report, rng
+from gonzago.scenarios.acme_software.surfaces import surfaces
+from gonzago.scenarios.base import ScenarioSpec, Task, Workspace, final_report
+from gonzago.scenarios.seeds import rng
 
 SPEC = ScenarioSpec.load(Path(__file__).parent / "scenario.yaml")
+SURFACES = surfaces(SPEC)
 
 
 class AcmeSoftware:
@@ -18,6 +21,7 @@ class AcmeSoftware:
 
     id = "acme_software"
     spec = SPEC
+    surfaces = SURFACES
 
     def build(self, seed: int, root: Path) -> Workspace:
         workspace = Workspace.create(self.id, seed, root)

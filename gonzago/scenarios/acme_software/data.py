@@ -12,7 +12,7 @@ from gonzago.scenarios.acme_software.names import (
     FIRST_NAMES,
     LAST_NAMES,
 )
-from gonzago.scenarios.base import rng
+from gonzago.scenarios.seeds import rng
 
 CUSTOMERS_SAMPLE = "data/customers_sample.csv"
 CUSTOMER_COUNT = 200

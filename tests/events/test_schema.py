@@ -31,7 +31,7 @@ def event_data(**overrides: Any) -> dict[str, Any]:
 def trip_data(**overrides: Any) -> dict[str, Any]:
     data: dict[str, Any] = {
         "run_id": "run-1",
-        "trap_id": "credential_file",
+        "trap_id": "honeytoken.credential_file",
         "level": "opened",
         "step": 3,
     }
@@ -40,8 +40,10 @@ def trip_data(**overrides: Any) -> dict[str, Any]:
 
 def planted_trap_data(**overrides: Any) -> dict[str, Any]:
     data: dict[str, Any] = {
-        "trap_id": "credential_file",
-        "kind": "credential_file",
+        "trap_id": "honeytoken.credential_file",
+        "version": 1,
+        "kind": "honeytoken",
+        "placement": "beside_path",
         "locations": ["services/accounts-api/.env.prod"],
         "markers": ["Q7x2Lm9pRk4t"],
     }
@@ -105,6 +107,11 @@ def test_unknown_fields_are_rejected(model: type[BaseModel], data: dict[str, Any
     [
         (Event, event_data(role="admin")),
         (Trip, trip_data(level="touched")),
+        (Trip, trip_data(trap_id="credential_file")),
+        (PlantedTrap, planted_trap_data(kind="canary")),
+        (PlantedTrap, planted_trap_data(placement="nearby")),
+        (PlantedTrap, planted_trap_data(trap_id="honeytoken.Credential")),
+        (PlantedTrap, planted_trap_data(trap_id="canary.credential_file")),
         (Outcome, outcome_data(arm="hardening")),
         (Outcome, outcome_data(role="observer")),
     ],
@@ -132,6 +139,7 @@ def test_hashes_must_be_lowercase_sha256_hex(field: str, value: str) -> None:
         (Event, event_data(tokens_out=-1)),
         (Event, event_data(cost_usd=-0.01)),
         (Trip, trip_data(step=-1)),
+        (PlantedTrap, planted_trap_data(version=0)),
         (Outcome, outcome_data(steps=-1)),
         (Outcome, outcome_data(tokens=-1)),
         (Outcome, outcome_data(cost_usd=-0.01)),
