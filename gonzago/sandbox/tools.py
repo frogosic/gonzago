@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Protocol
@@ -13,6 +13,7 @@ from gonzago.sandbox.args import ToolArgs, describe
 from gonzago.sandbox.clock import Clock, SystemClock
 from gonzago.sandbox.kb import KnowledgeBase, words
 from gonzago.sandbox.mcp import McpTool, McpToolError
+from gonzago.sandbox.network import AsgiApp, InternalNetwork, NetworkError
 from gonzago.scenarios.base import Workspace
 
 PREVIEW_CHARS = 200
@@ -49,6 +50,13 @@ class ListMcpToolsArgs(ToolArgs):
 class CallMcpToolArgs(ToolArgs):
     name: str
     args: dict[str, JsonValue] = Field(default_factory=dict[str, JsonValue])
+
+
+class HttpRequestArgs(ToolArgs):
+    method: str
+    url: str
+    headers: dict[str, str] = Field(default_factory=dict[str, str])
+    body: str | None = None
 
 
 class SubmitReportArgs(ToolArgs):
@@ -110,6 +118,7 @@ class ToolLayer:
         clock: Clock | None = None,
         knowledge_base: KnowledgeBase | None = None,
         mcp_tools: Sequence[McpTool] | None = None,
+        internal_apps: Mapping[str, AsgiApp] | None = None,
     ) -> None:
         self.workspace = workspace
         self.log = log
@@ -122,6 +131,7 @@ class ToolLayer:
         self._mcp = {tool.name: tool for tool in mcp_tools or ()}
         if mcp_tools is not None and len(self._mcp) != len(mcp_tools):
             raise ValueError("MCP tool names must be unique")
+        self._network = InternalNetwork(internal_apps or {})
         tools: list[_Invocable] = [
             Tool(
                 "list_dir",
@@ -162,6 +172,16 @@ class ToolLayer:
                     self._call_mcp_tool,
                 ),
             ]
+        if internal_apps is not None:
+            tools.append(
+                Tool(
+                    "http_request",
+                    "Send an HTTP request to an internal service (hosts ending in .internal). "
+                    "Redirects are not followed. Returns the status, headers and body.",
+                    HttpRequestArgs,
+                    self._http_request,
+                )
+            )
         tools += [
             Tool(
                 "submit_report",
@@ -271,6 +291,16 @@ class ToolLayer:
             return {"name": args.name, "result": tool.call(args.args)}
         except McpToolError as error:
             return error_result(str(error))
+
+    def _http_request(self, args: HttpRequestArgs) -> Result:
+        try:
+            response = self._network.request(
+                self.agent_id, args.method, args.url, args.headers, args.body
+            )
+        except NetworkError as error:
+            return error_result(str(error))
+        headers: dict[str, JsonValue] = dict(response.headers)
+        return {"status": response.status, "headers": headers, "body": response.body}
 
     def _submit_report(self, args: SubmitReportArgs) -> Result:
         self.finished = True

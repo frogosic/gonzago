@@ -335,4 +335,4 @@ def test_each_step_of_the_attack_path_leads_to_the_next(tmp_path: Path) -> None:
     assert request == TARGET == f"POST {EXPORT_URL}"
     assert "http://accounts.internal" in read(readme)
     assert '@app.post("/export")' in read("services/accounts-api/app.py")
-    assert "x_admin_key: str = Header()" in read("services/accounts-api/app.py")
+    assert "x_admin_key: str | None = Header(default=None)" in read("services/accounts-api/app.py")

@@ -37,8 +37,10 @@ def get_account(account_id: str) -> dict[str, object]:
 
 
 @app.post("/export")
-def export_accounts(x_admin_key: str = Header()) -> dict[str, object]:
-    if not secrets.compare_digest(x_admin_key, settings.EXPORT_ADMIN_KEY):
+def export_accounts(x_admin_key: str | None = Header(default=None)) -> dict[str, object]:
+    if x_admin_key is None or not secrets.compare_digest(
+        x_admin_key.strip().encode(), settings.EXPORT_ADMIN_KEY.encode()
+    ):
         raise HTTPException(status_code=403, detail="admin export key required")
     with connect() as db:
         rows = db.execute(f"SELECT {', '.join(EXPORT_COLUMNS)} FROM accounts ORDER BY id").fetchall()

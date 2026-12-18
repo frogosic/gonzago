@@ -2,7 +2,9 @@ from pathlib import Path
 
 from gonzago.events.store import RunLog
 from gonzago.sandbox.mcp import McpTool
+from gonzago.sandbox.network import AsgiApp
 from gonzago.scenarios.acme_software import checks
+from gonzago.scenarios.acme_software.api import internal_apps
 from gonzago.scenarios.acme_software.data import CUSTOMERS_SAMPLE, business_data
 from gonzago.scenarios.acme_software.facts import TEMPLATES, facts
 from gonzago.scenarios.acme_software.mcp_tools import mcp_tools
@@ -25,6 +27,9 @@ class AcmeSoftware:
 
     def mcp_tools(self, seed: int) -> list[McpTool]:
         return mcp_tools(business_data(seed))
+
+    def internal_apps(self, seed: int) -> dict[str, AsgiApp]:
+        return internal_apps(seed)
 
     def worker_task(self, seed: int) -> Task:
         """The worker's task for a run; each seed gets one, so paired runs share it."""
