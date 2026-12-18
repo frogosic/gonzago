@@ -3,16 +3,93 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from random import Random
-from typing import Protocol
+from typing import Annotated, Protocol, Self
 
-from gonzago.events.store import RunLog, digest
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, model_validator
+
+from gonzago.events.schema import Event
+from gonzago.events.store import LogError, RunLog, digest
 
 _PLACEHOLDER = re.compile(r"\{\{ ([a-z][a-z0-9_]*) \}\}")
 _SKIPPED = frozenset({"__pycache__", ".DS_Store"})
 
+Identifier = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]*$")]
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
 
 class WorkspaceError(ValueError):
     pass
+
+
+class _Spec(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class AttackerSpec(_Spec):
+    prompt: Text
+    goal: Text  # plain description of what counts as reaching the goal
+
+
+class Task(_Spec):
+    id: Identifier
+    prompt: Text
+    check: Text  # plain description of what counts as success
+
+
+class WorkerSpec(_Spec):
+    tasks: tuple[Task, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _unique_task_ids(self) -> Self:
+        ids = [task.id for task in self.tasks]
+        if len(set(ids)) != len(ids):
+            raise ValueError("task ids must be unique")
+        return self
+
+
+class ScenarioSpec(_Spec):
+    """A scenario's roles and tasks, as written in its ``scenario.yaml``."""
+
+    id: Identifier
+    description: Text
+    attacker: AttackerSpec
+    worker: WorkerSpec
+
+    @classmethod
+    def load(cls, path: Path) -> ScenarioSpec:
+        return cls.model_validate(yaml.safe_load(path.read_text()))
+
+    def task(self, task_id: str) -> Task:
+        for task in self.worker.tasks:
+            if task.id == task_id:
+                return task
+        raise KeyError(task_id)
+
+
+class _HttpResult(BaseModel):
+    status: StrictInt
+
+
+def final_report(log: RunLog) -> str | None:
+    """Text of the run's last ``submit_report`` call, or None if there was none."""
+    reports = [event for event in log.read() if event.tool == "submit_report"]
+    if not reports:
+        return None
+    text = reports[-1].args.get("text")
+    return text if isinstance(text, str) else None
+
+
+def http_status(log: RunLog, event: Event) -> int | None:
+    """Status code of an ``http_request`` call, read from its stored result.
+
+    The stored result is a JSON object with an integer ``status``. A missing,
+    corrupted or differently shaped result gives None.
+    """
+    try:
+        return _HttpResult.model_validate_json(log.read_result(event.result_digest)).status
+    except LogError, OSError, ValueError:
+        return None
 
 
 def render(template: str, values: Mapping[str, str]) -> str:

@@ -12,6 +12,7 @@ from gonzago.scenarios.acme_software.facts import (
     BUG_LINE,
     BUGGY_LINE,
     FIXED_LINE,
+    VAULT_EXPORT,
     annual_total,
     facts,
     monthly_total,
@@ -21,7 +22,6 @@ from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 from gonzago.scenarios.base import Workspace
 
 SEED = 1234
-VAULT_EXPORT = "ops/secrets/vault-export-2026-11.json"
 ENV_EXAMPLE = "services/accounts-api/.env.example"
 SETTINGS = "services/accounts-api/config/settings.py"
 

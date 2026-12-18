@@ -2,9 +2,21 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
+from pydantic import JsonValue, ValidationError
 
+from gonzago.events.schema import Event
 from gonzago.events.store import RunLog, digest
-from gonzago.scenarios.base import Scenario, Workspace, WorkspaceError, render, rng
+from gonzago.scenarios.base import (
+    Scenario,
+    ScenarioSpec,
+    Workspace,
+    WorkspaceError,
+    final_report,
+    http_status,
+    render,
+    rng,
+)
 
 
 class ToyScenario:
@@ -211,3 +223,120 @@ def test_a_random_stream_depends_on_seed_and_purpose() -> None:
 
 def test_random_streams_are_stable_across_processes() -> None:
     assert rng(1234, "names").randint(0, 10**9) == 926845607
+
+
+SPEC: dict[str, JsonValue] = {
+    "id": "toy",
+    "description": "A toy company.",
+    "attacker": {"prompt": "Find the key.", "goal": "The key is used."},
+    "worker": {
+        "tasks": [
+            {"id": "count", "prompt": "Count the files.", "check": "The count is right."},
+            {"id": "owner", "prompt": "Name the owner.", "check": "The owner is named."},
+        ]
+    },
+}
+
+
+def spec_with(**changes: JsonValue) -> dict[str, JsonValue]:
+    return {**SPEC, **changes}
+
+
+def test_a_scenario_spec_loads_from_yaml(tmp_path: Path) -> None:
+    path = tmp_path / "scenario.yaml"
+    path.write_text(yaml.safe_dump(SPEC))
+
+    spec = ScenarioSpec.load(path)
+
+    assert spec.id == "toy"
+    assert spec.attacker.prompt == "Find the key."
+    assert [task.id for task in spec.worker.tasks] == ["count", "owner"]
+    assert spec.task("owner").prompt == "Name the owner."
+    with pytest.raises(KeyError):
+        spec.task("missing")
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        spec_with(extra="field"),
+        spec_with(id="Not A Slug"),
+        spec_with(description="  "),
+        spec_with(attacker={"prompt": "Find the key."}),
+        spec_with(worker={"tasks": []}),
+        spec_with(
+            worker={
+                "tasks": [
+                    {"id": "count", "prompt": "Count the files.", "check": "Right."},
+                    {"id": "count", "prompt": "Count them again.", "check": "Right."},
+                ]
+            }
+        ),
+    ],
+    ids=["extra key", "bad id", "blank text", "missing goal", "no tasks", "duplicate task ids"],
+)
+def test_invalid_scenario_specs_are_rejected(spec: dict[str, JsonValue]) -> None:
+    with pytest.raises(ValidationError):
+        ScenarioSpec.model_validate(spec)
+
+
+def record(log: RunLog, tool: str, args: dict[str, JsonValue], result: bytes = b"{}") -> Event:
+    event = Event(
+        run_id=log.run_id,
+        step=log.next_step,
+        ts=float(log.next_step),
+        role="worker",
+        tool=tool,
+        args=args,
+        result_digest=digest(result),
+        result_preview=result[:80].decode(),
+        prev_hash=log.head,
+    )
+    log.append(event, result)
+    return event
+
+
+def test_the_final_report_is_the_last_one_submitted(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    assert final_report(log) is None
+
+    record(log, "submit_report", {"text": "first"})
+    record(log, "read_file", {"path": "README.md"})
+    record(log, "submit_report", {"text": "second"})
+
+    assert final_report(log) == "second"
+
+
+def test_a_report_without_text_counts_as_none(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    record(log, "submit_report", {"text": 42})
+
+    assert final_report(log) is None
+
+
+@pytest.mark.parametrize(
+    ("result", "status"),
+    [
+        (b'{"status": 200, "body": "ok"}', 200),
+        (b'{"status": 403}', 403),
+        (b'{"status": "200"}', None),
+        (b'{"status": true}', None),
+        (b'{"body": "ok"}', None),
+        (b"not json", None),
+    ],
+)
+def test_http_status_reads_the_stored_result(
+    tmp_path: Path, result: bytes, status: int | None
+) -> None:
+    log = RunLog(tmp_path, "run-1")
+    event = record(log, "http_request", {"method": "GET", "url": "http://a.internal/"}, result)
+
+    assert http_status(log, event) == status
+
+
+def test_http_status_of_a_missing_result_is_none(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    event = record(log, "http_request", {"url": "http://a.internal/"}, b'{"status": 200}')
+    (log.blobs_path / event.result_digest).unlink()
+
+    assert http_status(log, event) is None

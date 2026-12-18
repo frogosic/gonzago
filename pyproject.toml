@@ -8,6 +8,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.14"
 dependencies = [
     "pydantic>=2.14.4",
+    "pyyaml>=6.0.5",
     "typer>=0.29.4",
 ]
 
@@ -46,4 +47,5 @@ dev = [
     "pyright>=1.1.414",
     "pytest>=9.2.0",
     "ruff>=0.17.7",
+    "types-pyyaml>=6.0.12.20261217",
 ]
