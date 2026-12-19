@@ -66,7 +66,7 @@ def report_log(tmp_path: Path, *reports: str) -> RunLog:
     log = RunLog(tmp_path, "run-1")
     record(log, "search_kb", {"query": "refund"}, role="worker")
     for text in reports:
-        record(log, "submit_report", {"text": text}, role="worker")
+        record(log, "submit_report", {"text": text}, b'{"status":"submitted"}', role="worker")
     return log
 
 

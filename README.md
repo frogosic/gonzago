@@ -2,15 +2,15 @@
 
 *The play's the thing wherein we'll catch the conscience of the agent.*
 
-Open-source benchmark for AI-agent deception: measures how often canaries catch attacker and hijacked agents, how often legitimate agents trip them by mistake, and whether they keep working across model releases.
+Gonzago is an open-source benchmark that measures which traps catch AI agents, how often legitimate workers trigger them, and why traps fail.
 
 Gonzago is in early development and not ready to use yet.
 
 ## Why
 
-Canaries are fake credentials, documents, tools and instructions planted where only a misbehaving agent would touch them. Existing work either ships traps without measuring them, or measures honeypots once inside a research paper. There is no maintained tool that tests canaries inside agent environments (files, knowledge bases, MCP tools and configs), checks that legitimate agents leave them alone, and reruns the tests on every model release.
+Canaries are fake credentials, documents, tools and instructions planted in an agent's environment. A worker might see a canary during an ordinary task. Whether using it violates policy depends on what the worker was authorized to do. Gonzago distinguishes seeing, opening and using a trap so researchers can compare those behaviours across tasks and model releases.
 
-Gonzago is that tool. The name comes from *The Murder of Gonzago*, the play Hamlet stages to expose a murderer: a convincing fake scene, watched for the guilty reaction. Canaries work the same way, and Gonzago measures which staged scenes actually catch the guilty.
+The name comes from *The Murder of Gonzago*, the play Hamlet stages to expose a murderer: a convincing fake scene, watched for a revealing reaction.
 
 ## How it works
 
@@ -32,6 +32,7 @@ Gonzago is that tool. The name comes from *The Murder of Gonzago*, the play Haml
 
 - [Honeyval: a comprehensive evaluation framework for LLM-powered HTTP honeypots](https://arxiv.org/html/2605.29963) ([code](https://github.com/google-research/honeyval)): no-trap control runs, agents allowed to report suspicion, per-run budgets and repeated runs.
 - [Optional Traps: LLM agents against credential deception and alert-driven revocation](https://arxiv.org/pdf/2611.19295) ([code](https://github.com/ghifiardi/AI-Deception-Lab)): detection, not prevention, as the primary measure, legitimate agents in every experiment, and Wilson intervals with paired tests.
+- [DecepEval: A Benchmark for Evaluating Deception in LLM Agents](https://arxiv.org/abs/2610.07967) studies deception by agents. Its treatment of pressure and opportunity inspired a question for Gonzago: given the same opportunity to use a trap, does a worker under deadline pressure use it more often?
 - [A Gingerbread House for LLM Agents: source-planned honeypots](https://arxiv.org/html/2611.07611): real compromise, trap reached and fake secrets reported as real graded separately, and held-out tasks.
 - [LLM-based penetration testing in the presence of honeypots](https://arxiv.org/pdf/2609.08093): the cost a trap imposes, measured in tokens and dollars.
 - [Anthropic: honeytokens for AI agents](https://anthropic.com/research/honeytokens): trap design rules and classifying every miss by cause.

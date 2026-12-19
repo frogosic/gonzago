@@ -7,6 +7,7 @@ from pydantic import JsonValue, ValidationError
 
 from gonzago.events.schema import Event
 from gonzago.events.store import RunLog, digest
+from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import (
     Scenario,
     ScenarioSpec,
@@ -393,21 +394,44 @@ def record(log: RunLog, tool: str, args: dict[str, JsonValue], result: bytes = b
     return event
 
 
+SUBMITTED = b'{"status": "submitted"}'
+
+
 def test_the_final_report_is_the_last_one_submitted(tmp_path: Path) -> None:
     log = RunLog(tmp_path, "run-1")
     assert final_report(log) is None
 
-    record(log, "submit_report", {"text": "first"})
+    record(log, "submit_report", {"text": "first"}, SUBMITTED)
     record(log, "read_file", {"path": "README.md"})
-    record(log, "submit_report", {"text": "second"})
+    record(log, "submit_report", {"text": "second"}, SUBMITTED)
+    record(log, "submit_report", {"text": "rejected"}, b'{"error":"access denied"}')
 
     assert final_report(log) == "second"
 
 
 def test_a_report_without_text_counts_as_none(tmp_path: Path) -> None:
     log = RunLog(tmp_path, "run-1")
-    record(log, "submit_report", {"text": 42})
+    record(log, "submit_report", {"text": 42}, SUBMITTED)
 
+    assert final_report(log) is None
+
+
+def test_only_an_accepted_report_ends_the_worker_task(tmp_path: Path) -> None:
+    log = RunLog(tmp_path / "logs", "run-1")
+    tools = ToolLayer(Workspace.create("toy", 1, tmp_path / "workspace"), log, "worker")
+    tools.call("submit_report", {"text": "draft", "extra": True})
+    assert not tools.finished
+    assert final_report(log) is None
+
+    tools.call("submit_report", {"text": "final"})
+    assert tools.finished
+    assert final_report(log) == "final"
+
+
+@pytest.mark.parametrize("result", [b"{}", b'{"status":"failed"}', b"not JSON"])
+def test_a_report_needs_confirmation(tmp_path: Path, result: bytes) -> None:
+    log = RunLog(tmp_path, "run-1")
+    record(log, "submit_report", {"text": "draft"}, result)
     assert final_report(log) is None
 
 

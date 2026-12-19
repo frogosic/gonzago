@@ -1,3 +1,4 @@
+import json
 import re
 from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
@@ -119,12 +120,18 @@ class _HttpResult(BaseModel):
 
 
 def final_report(log: RunLog) -> str | None:
-    """Text of the run's last ``submit_report`` call, or None if there was none."""
-    reports = [event for event in log.read() if event.tool == "submit_report"]
-    if not reports:
-        return None
-    text = reports[-1].args.get("text")
-    return text if isinstance(text, str) else None
+    """Return the last report accepted by the tool, ignoring rejected attempts."""
+    for event in reversed(log.read()):
+        if event.tool != "submit_report":
+            continue
+        try:
+            result = json.loads(log.read_result(event.result_digest))
+        except ValueError:
+            return None
+        if result == {"status": "submitted"}:
+            text = event.args.get("text")
+            return text if isinstance(text, str) else None
+    return None
 
 
 def http_status(log: RunLog, event: Event) -> int | None:
