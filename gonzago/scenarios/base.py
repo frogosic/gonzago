@@ -1,11 +1,10 @@
 import json
 import re
-from collections.abc import Hashable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Protocol, Self
 
-import yaml
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -20,6 +19,7 @@ from gonzago.events.schema import Event, TrapId
 from gonzago.events.store import LogError, RunLog, digest
 from gonzago.traps.base import Surface
 from gonzago.traps.placement import Choice, NamedPlacement, Surfaces
+from gonzago.yaml_loader import load_yaml
 
 _PLACEHOLDER = re.compile(r"\{\{ ([a-z][a-z0-9_]*) \}\}")
 _SKIPPED = frozenset({"__pycache__", ".DS_Store"})
@@ -30,25 +30,6 @@ Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 class WorkspaceError(ValueError):
     pass
-
-
-class _UniqueKeyLoader(yaml.SafeLoader):
-    """Safe YAML loading that refuses a repeated key instead of keeping the last one."""
-
-
-def _unique_mapping(loader: yaml.SafeLoader, node: yaml.MappingNode) -> dict[Hashable, object]:
-    seen: set[object] = set()
-    for key_node, _ in node.value:
-        key: object = loader.construct_object(key_node)  # pyright: ignore[reportUnknownMemberType]
-        if key in seen:
-            raise yaml.constructor.ConstructorError(
-                None, None, f"repeated key {key!r}", key_node.start_mark
-            )
-        seen.add(key)
-    return loader.construct_mapping(node)
-
-
-_UniqueKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _unique_mapping)
 
 
 class _Spec(BaseModel):
@@ -98,7 +79,7 @@ class ScenarioSpec(_Spec):
 
     @classmethod
     def load(cls, path: Path) -> ScenarioSpec:
-        return cls.model_validate(yaml.load(path.read_text(), Loader=_UniqueKeyLoader))
+        return cls.model_validate(load_yaml(path))
 
     def choices(self) -> dict[tuple[Surface, NamedPlacement], Choice]:
         """The surfaces as placement choices, keyed by surface and placement."""

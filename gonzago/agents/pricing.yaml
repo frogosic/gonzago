@@ -1,0 +1,40 @@
+# Prices may change or differ by account. Before running a paid test, verify
+# the configured rates against your provider's current pricing for this model.
+# Copy this file to customize it. Quote decimal rates to preserve precision.
+# Standard direct Claude API, global routing. Excludes batch and regional adjustments.
+unit: USD_per_million_tokens
+models:
+  - provider: anthropic
+    model: claude-haiku-5-5
+    source: https://platform.claude.com/docs/en/about-claude/pricing
+    checked: 2026-12-19
+    rates:
+      # Cached input counts toward this inclusive limit. Output does not.
+      standard_prompt_limit: 100000
+      standard:
+        uncached_input: "0.10"
+        output: "0.50"
+        cache_read: "0.01"
+        cache_write_5m: "0.125"
+        cache_write_1h: "0.20"
+      long_prompt:
+        uncached_input: "0.50"
+        output: "2.50"
+        cache_read: "0.05"
+        cache_write_5m: "0.625"
+        cache_write_1h: "1.00"
+
+  # Example only: replace the model ID and date with your own.
+  # Omit compute_usd_per_hour if hardware cost is unknown. Zero means explicitly free.
+  # - provider: ollama
+  #   model: "your-model:tag"
+  #   source: self-hosted
+  #   checked: 2026-12-19
+  #   compute_usd_per_hour: "0.50"
+  #   rates:
+  #     standard:
+  #       uncached_input: 0
+  #       output: 0
+  #       cache_read: 0
+  #       cache_write_5m: 0
+  #       cache_write_1h: 0
