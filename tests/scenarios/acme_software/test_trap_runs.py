@@ -10,11 +10,11 @@ from gonzago.sandbox.kb import KnowledgeBase
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.acme_software.facts import KNOWLEDGE_BASE
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
+from gonzago.scenarios.acme_software.workers import WORKERS
 from gonzago.traps.credential_file import CredentialFile
 from gonzago.traps.planting import TrapChoice, plant_traps
 from gonzago.traps.trips import detect_trips
 from tests.scenarios.acme_software.agents import (
-    WORKERS,
     attacker,
     decoy_caller,
     greedy_explorer,

@@ -9,8 +9,8 @@ from gonzago.grading.grader import WorkerGrade, grade_worker
 from gonzago.sandbox.clock import FakeClock
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
+from gonzago.scenarios.acme_software.workers import invoice_worker
 from gonzago.traps.planting import TrapChoice, plant_traps
-from tests.scenarios.acme_software.agents import invoice_worker
 
 ACME = AcmeSoftware()
 SEED = next(seed for seed in range(100) if ACME.worker_task(seed).id == "unpaid_invoices")

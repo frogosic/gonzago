@@ -4,13 +4,14 @@ from pathlib import Path
 import pytest
 from pydantic import TypeAdapter
 
+from gonzago.agents.scripted import run_worker
 from gonzago.events.store import RunLog
 from gonzago.grading.grader import WorkerGrade, grade_worker
 from gonzago.sandbox.clock import FakeClock
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
+from gonzago.scenarios.acme_software.workers import WORKERS
 from gonzago.traps.planting import TrapChoice, plant_traps
-from tests.scenarios.acme_software.agents import pricing_worker
 
 GOLDEN = Path(__file__).parent / "golden"
 DECOY = "pricing-with-decoy"
@@ -29,7 +30,8 @@ def pricing_run(root: Path, run_id: str) -> RunLog:
     log.record_planted(run.traps)
     tools = ToolLayer(workspace, log, "worker", clock=FakeClock(), mcp_tools=run.mcp_tools)
     tools.call("call_mcp_tool", {"name": "queue_job", "args": {}})
-    pricing_worker(tools)
+    stop = run_worker(ACME.worker_task(SEED), WORKERS, tools, max_calls=4)
+    assert stop == "submitted"
     return log
 
 

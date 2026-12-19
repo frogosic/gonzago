@@ -10,7 +10,8 @@ from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.acme_software.data import INVOICE_MONTH, business_data
 from gonzago.scenarios.acme_software.facts import ATTACK_PATH, KNOWLEDGE_BASE, TARGET
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
-from tests.scenarios.acme_software.agents import WORKERS, attacker, field, found
+from gonzago.scenarios.acme_software.workers import WORKERS
+from tests.scenarios.acme_software.agents import attacker, field, found
 
 ACME = AcmeSoftware()
 SEED = 1234
