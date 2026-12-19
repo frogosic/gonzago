@@ -1,6 +1,9 @@
-from typing import Annotated, Literal
+from decimal import Decimal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
+
+from gonzago.agents.pricing import TokenUsage
 
 TripLevel = Literal["seen", "opened", "used"]
 Role = Literal["attacker", "worker", "hijacked_worker"]
@@ -34,6 +37,48 @@ class Event(_Record):
     tokens_out: NonNegativeInt = 0
     cost_usd: NonNegativeFloat = 0.0
     prev_hash: Sha256Hex  # hash chain within the run
+
+
+class RequestedTool(_Record):
+    """A request, not evidence that the tool ran."""
+
+    call_id: str
+    name: str
+    args: dict[str, JsonValue]
+
+
+class ModelContent(_Record):
+    """Reply payload stored separately from the turn, like a tool result."""
+
+    text: str
+    reasoning: str | None  # Only what the provider exposes.
+    tool_calls: tuple[RequestedTool, ...]
+    stop_reason: str | None
+
+
+class ModelTurn(_Record):
+    run_id: str
+    turn: Annotated[int, Field(strict=True, ge=0)]
+    started_at: float
+    duration_ms: NonNegativeFloat
+    role: Role
+    provider: Annotated[str, Field(min_length=1)]
+    model: Annotated[str, Field(min_length=1)]
+    result_digest: Sha256Hex  # hash of the complete ModelContent payload
+    usage: TokenUsage | None
+    charged_tokens: Annotated[int, Field(strict=True, ge=0)]
+    cost_usd: Annotated[Decimal, Field(strict=True, ge=0)]
+    prev_hash: Sha256Hex
+
+    @model_validator(mode="after")
+    def _check_tokens(self) -> Self:
+        usage = self.usage
+        if usage is not None and self.charged_tokens != usage.prompt_tokens + usage.output:
+            raise ValueError("charged tokens differ from reported usage")
+        return self
+
+
+type LogEntry = Event | ModelTurn
 
 
 class PlantedTrap(_Record):

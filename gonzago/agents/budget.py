@@ -1,0 +1,161 @@
+"""In-process run and experiment limits for the model gateway."""
+
+from dataclasses import dataclass
+from decimal import Context, Decimal, localcontext
+from threading import Lock
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from gonzago.agents.pricing import CallBounds, Count, PriceCard, Rate, TokenUsage
+
+
+class Limits(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    tool_calls: Count
+    turns: Count
+    tokens: Count
+    cost_usd: Rate
+
+
+@dataclass(frozen=True)
+class Usage:
+    """Committed usage plus any outstanding reservations."""
+
+    tool_calls: int = 0
+    turns: int = 0
+    tokens: int = 0
+    cost_usd: Decimal = Decimal(0)
+
+    def __add__(self, other: Usage) -> Usage:
+        with localcontext(Context(prec=40)):
+            return Usage(
+                self.tool_calls + other.tool_calls,
+                self.turns + other.turns,
+                self.tokens + other.tokens,
+                self.cost_usd + other.cost_usd,
+            )
+
+
+class BudgetExceeded(RuntimeError):
+    def __init__(self, scope: Literal["run", "experiment"], dimension: str) -> None:
+        self.scope = scope
+        self.dimension = dimension
+        super().__init__(f"{scope} limit exceeded: {dimension}")
+
+
+def _check(scope: Literal["run", "experiment"], limits: Limits, usage: Limits | Usage) -> None:
+    for dimension in ("tool_calls", "turns", "tokens", "cost_usd"):
+        if getattr(usage, dimension) > getattr(limits, dimension):
+            raise BudgetExceeded(scope, dimension)
+
+
+@dataclass(frozen=True, eq=False)
+class Reservation:
+    """Identity-bound receipt for one model call, settled exactly once."""
+
+    run_id: str
+    bounds: CallBounds
+    prices: PriceCard
+    reserved: Usage
+
+
+class ExperimentBudget:
+    """All runs share one lock so a check and its charge cannot race."""
+
+    def __init__(self, *, per_run: Limits, experiment: Limits) -> None:
+        self._per_run = per_run
+        self._experiment = experiment
+        self._limits: dict[str, Limits] = {}
+        self._runs: dict[str, Usage] = {}
+        self._total = Usage()
+        self._pending: set[Reservation] = set()
+        self._blocked = False
+        self._lock = Lock()
+
+    def start_run(self, run_id: str, limits: Limits) -> None:
+        """An experiment may lower a run's limits but cannot raise the hard caps."""
+        with self._lock:
+            if run_id in self._runs:
+                raise ValueError(f"run already started: {run_id}")
+            _check("run", self._per_run, limits)
+            _check("experiment", self._experiment, limits)
+            self._limits[run_id] = limits
+            self._runs[run_id] = Usage()
+
+    def usage(self, run_id: str | None = None) -> Usage:
+        with self._lock:
+            return self._total if run_id is None else self._runs[run_id]
+
+    def _charge(self, run_id: str, charge: Usage) -> None:
+        if self._blocked:
+            raise RuntimeError("experiment stopped: model usage exceeded its reservation")
+        run = self._runs[run_id] + charge
+        total = self._total + charge
+        _check("run", self._limits[run_id], run)
+        _check("experiment", self._experiment, total)
+        self._runs[run_id] = run
+        self._total = total
+
+    def count_tool_call(self, run_id: str) -> None:
+        """Charge before dispatch, including calls that the tool rejects."""
+        with self._lock:
+            self._charge(run_id, Usage(tool_calls=1))
+
+    def reserve(self, run_id: str, bounds: CallBounds, prices: PriceCard) -> Reservation:
+        charge = Usage(turns=1, tokens=bounds.max_tokens, cost_usd=prices.max_cost_usd(bounds))
+        receipt = Reservation(run_id, bounds, prices, charge)
+        with self._lock:
+            self._charge(run_id, charge)
+            self._pending.add(receipt)
+        return receipt
+
+    def cancel_before_dispatch(self, receipt: Reservation) -> None:
+        """Undo a pending reservation only if no provider call was attempted."""
+        with self._lock:
+            if receipt not in self._pending:
+                raise ValueError("unknown or already settled reservation")
+            self._pending.remove(receipt)
+            refund = Usage(
+                turns=-1,
+                tokens=-receipt.reserved.tokens,
+                cost_usd=receipt.reserved.cost_usd.copy_negate(),
+            )
+            self._runs[receipt.run_id] += refund
+            self._total += refund
+
+    def settle(self, receipt: Reservation, actual: TokenUsage | None) -> Usage:
+        """Return the call charge. Unknown usage consumes the full reservation."""
+        with self._lock, localcontext(Context(prec=40)):
+            if receipt not in self._pending:
+                raise ValueError("unknown or already settled reservation")
+            self._pending.remove(receipt)
+            if actual is None:
+                return receipt.reserved
+
+            bounds = receipt.bounds
+            tokens = actual.prompt_tokens + actual.output
+            try:
+                cost = receipt.prices.cost_usd(actual)
+            except ValueError:
+                self._blocked = True
+                raise
+            adjustment = Usage(
+                tokens=tokens - receipt.reserved.tokens,
+                cost_usd=cost - receipt.reserved.cost_usd,
+            )
+            self._runs[receipt.run_id] += adjustment
+            self._total += adjustment
+            if (
+                actual.prompt_tokens > bounds.max_prompt_tokens
+                or actual.output > bounds.max_output_tokens
+                or adjustment.cost_usd > 0
+                or any(
+                    getattr(actual, category) and category not in bounds.cache_categories
+                    for category in ("cache_read", "cache_write_5m", "cache_write_1h")
+                )
+            ):
+                self._blocked = True
+                raise RuntimeError("model usage exceeded its reservation")
+            return Usage(turns=1, tokens=tokens, cost_usd=cost)
