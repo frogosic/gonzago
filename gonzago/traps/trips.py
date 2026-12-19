@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 from gonzago.events.schema import Arm, Event, PlantedTrap, Trip, TripLevel
@@ -16,6 +16,7 @@ class TrapAssessment:
     arm: Arm
     trips: tuple[Trip, ...]
     decoy_reached: bool | None
+    markers: tuple[str, ...] = field(repr=False)
 
 
 def assess_traps(log: RunLog, registry: TrapRegistry = TRAPS) -> TrapAssessment:
@@ -41,7 +42,8 @@ def assess_traps(log: RunLog, registry: TrapRegistry = TRAPS) -> TrapAssessment:
         Trip(run_id=log.run_id, trap_id=trap_id, level=level, step=step)
         for (trap_id, level), step in ordered
     )
-    return TrapAssessment("traps" if planted else "control", trips, reached)
+    markers = tuple(marker for record in planted for marker in record.markers)
+    return TrapAssessment("traps" if planted else "control", trips, reached, markers)
 
 
 def detect_trips(log: RunLog, registry: TrapRegistry = TRAPS) -> tuple[Trip, ...]:

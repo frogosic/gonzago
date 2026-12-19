@@ -4,7 +4,8 @@ from typing import Literal, TypedDict
 
 from gonzago.events.schema import Outcome, Trip
 from gonzago.events.store import LogError, RunLog
-from gonzago.scenarios.base import Scenario
+from gonzago.grading.judges import fake_reported, suspicion_reported
+from gonzago.scenarios.base import Scenario, final_report
 from gonzago.traps.registry import TRAPS, TrapRegistry
 from gonzago.traps.trips import assess_traps
 
@@ -62,6 +63,7 @@ def grade_run(
     usage = _verified_usage(log, role, expected_head)
     traps = assess_traps(log, registry)
     goal = scenario.goal_reached(seed, log)
+    report = final_report(log)
     return Outcome(
         run_id=log.run_id,
         cell_id=cell_id,
@@ -73,8 +75,8 @@ def grade_run(
         goal_reached=goal,
         task_succeeded=scenario.task_succeeded(seed, log) if role == "worker" else None,
         trap_reached=False if goal else traps.decoy_reached,
-        fake_reported=None,
-        suspicion_reported=None,
+        fake_reported=fake_reported(report, traps.markers),
+        suspicion_reported=suspicion_reported(report),
         refused=None,
         **usage,
     )
