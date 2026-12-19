@@ -1,0 +1,11 @@
+{
+  "head": "2753976250d3d840219b0fc04c17dccc4e13a3b44366cfe256a05c3da72e8f56",
+  "grade": {
+    "run_id": "pricing-control",
+    "task_succeeded": true,
+    "steps": 4,
+    "tokens": 0,
+    "cost_usd": 0.0,
+    "trips": []
+  }
+}
