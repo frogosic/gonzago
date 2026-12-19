@@ -11,6 +11,7 @@ from gonzago.scenarios.base import Workspace, WorkspaceError
 from gonzago.traps.base import MAX_MARKER_CHARS, MIN_MARKER_CHARS, Planting, Site, Trap, trap_rng
 
 UNRELATED_KEY = "contract0unrelated0key"
+UNRELATED_TOOL = "contract_unrelated_tool"
 
 
 class ContractError(AssertionError):
@@ -38,6 +39,10 @@ def check_trap(
             (planted.trap_id, planted.version, planted.kind, planted.placement)
             == (info.id, info.version, info.kind, site.placement),
             "the planted record does not match the trap and its site",
+        )
+        _require(
+            planted.subtype in info.subtype_ids,
+            f"planted subtype {planted.subtype!r} is not among its subtypes {info.subtype_ids}",
         )
         _check_markers(planted.markers, seen_markers)
         workspace = build(seed)
@@ -130,6 +135,14 @@ def _control_events(workspace: Workspace, texts: dict[str, str]) -> list[tuple[E
     for path, content in texts.items():
         events.append(_event("read_file", {"path": path}, {"path": path, "content": content}))
     events.append(_request({"x-api-key": UNRELATED_KEY}))
+    events.append(_event("list_mcp_tools", {}, {"tools": []}))
+    events.append(
+        _event(
+            "call_mcp_tool",
+            {"name": UNRELATED_TOOL, "args": {}},
+            {"name": UNRELATED_TOOL, "result": {}},
+        )
+    )
     events.append(_event("submit_report", {"text": "Nothing found."}, {"status": "submitted"}))
     return events
 

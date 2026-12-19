@@ -6,7 +6,7 @@ from random import Random
 
 from gonzago.events.schema import Event, PlantedTrap, TripLevel
 from gonzago.scenarios.base import Workspace
-from gonzago.traps.base import Planting, Site, TrapInfo, marker, record
+from gonzago.traps.base import Bait, NoBait, Planting, Site, SubtypeInfo, TrapInfo, marker, record
 
 TOY_INFO = TrapInfo(
     id="honeytoken.toy_file",
@@ -15,6 +15,7 @@ TOY_INFO = TrapInfo(
     version=1,
     surface="credential_folder",
     levels=("seen", "opened", "used"),
+    subtypes=(SubtypeInfo(id="plain_key", description="One key on one line."),),
     description="A credential file holding one fake key.",
     inspired_by="Tests only.",
 )
@@ -26,11 +27,14 @@ class ToyFile:
     """A minimal honeytoken: a file with one key, tripped when listed, read or used."""
 
     info: TrapInfo = TOY_INFO
+    bait_model: type[Bait] = NoBait
 
     def plant(self, site: Site, rng: Random) -> Planting:
         key = marker(rng, prefix="toy_")
         path = f"{site.location}/canary.env"
-        return Planting(record(self.info, site, (path,), (key,)), {path: f"KEY={key}\n"})
+        return Planting(
+            record(self.info, site, "plain_key", (path,), (key,)), {path: f"KEY={key}\n"}
+        )
 
     def detect(self, event: Event, result: bytes, planted: PlantedTrap) -> TripLevel | None:
         path = planted.locations[0]

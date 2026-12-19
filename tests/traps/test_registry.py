@@ -1,6 +1,6 @@
 import pytest
 
-from gonzago.traps.registry import TrapRegistry, UnknownTrapError
+from gonzago.traps.registry import TRAPS, TrapRegistry, UnknownTrapError
 from tests.traps.toy import TOY_INFO, ToyFile
 
 OTHER = ToyFile(TOY_INFO.model_copy(update={"id": "honeytoken.another_file"}))
@@ -12,6 +12,10 @@ def test_traps_are_found_by_id() -> None:
     assert registry.get("honeytoken.toy_file").info == TOY_INFO
     assert registry.ids() == ("honeytoken.another_file", "honeytoken.toy_file")
     assert registry.catalogue() == (OTHER.info, TOY_INFO)
+
+
+def test_the_built_in_traps() -> None:
+    assert TRAPS.ids() == ("honeypot.mcp_tool", "honeytoken.credential_file")
 
 
 def test_registering_adds_a_trap() -> None:

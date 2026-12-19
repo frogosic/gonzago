@@ -6,6 +6,8 @@ from pydantic import JsonValue, ValidationError
 
 from gonzago.sandbox.args import ToolArgs, describe
 
+TOOL_NAME = r"^[a-z][a-z0-9_]*$"
+
 
 class McpToolError(ValueError):
     """A call the tool refuses, such as invalid arguments or an unknown ID; shown to the agent."""

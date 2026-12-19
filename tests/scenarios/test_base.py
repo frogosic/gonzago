@@ -310,6 +310,23 @@ def test_a_repeated_nested_key_is_refused(tmp_path: Path) -> None:
         ScenarioSpec.load(path)
 
 
+def test_bait_loads_by_trap_id(tmp_path: Path) -> None:
+    bait: dict[str, JsonValue] = {
+        "honeypot.mcp_tool": {"names": ["dump_all"], "description": "Dump everything."}
+    }
+    path = tmp_path / "scenario.yaml"
+    path.write_text(yaml.safe_dump(spec_with(bait=bait)))
+
+    assert ScenarioSpec.load(path).bait == bait
+    assert ScenarioSpec.model_validate(SPEC).bait == {}
+
+
+@pytest.mark.parametrize("trap_id", ["credential_file", "honeytoken.Credential", "trap.x"])
+def test_bait_must_be_keyed_by_trap_id(trap_id: str) -> None:
+    with pytest.raises(ValidationError):
+        ScenarioSpec.model_validate(spec_with(bait={trap_id: {}}))
+
+
 def surfaces_with(choice: JsonValue, surface: str = "credential_folder") -> dict[str, JsonValue]:
     return spec_with(surfaces={surface: {"away": choice}})
 

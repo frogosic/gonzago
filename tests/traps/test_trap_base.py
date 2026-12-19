@@ -2,15 +2,21 @@ from random import Random
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
 from gonzago.events.schema import PlantedTrap
 from gonzago.scenarios.seeds import rng
 from gonzago.traps.base import (
     MARKER_ALPHABET,
+    Bait,
+    BaitError,
+    NoBait,
     Site,
+    SubtypeInfo,
     TrapInfo,
+    draw_subtype,
     marker,
+    parse_bait,
     record,
     trap_rng,
 )
@@ -40,6 +46,10 @@ def test_honeypots_may_be_static_or_adaptive() -> None:
             "must not repeat",
         ),
         ({"levels": ()}, "at least 1 item"),
+        ({"subtypes": ()}, "at least 1 item"),
+        ({"subtypes": ({"id": "a", "description": "A."},) * 2}, "subtype IDs must not repeat"),
+        ({"subtypes": ({"id": "A", "description": "A."},)}, "String should match pattern"),
+        ({"subtypes": ({"id": "a", "description": ""},)}, "at least 1 character"),
         ({"modes": ()}, "at least 1 item"),
         ({"id": "toy_file"}, "String should match pattern"),
         ({"id": "honeytoken.Toy"}, "String should match pattern"),
@@ -64,12 +74,15 @@ def test_catalogue_entries_are_frozen() -> None:
 def test_record_takes_identity_from_the_trap_and_placement_from_the_site() -> None:
     site = Site("credential_folder", "pinned", "services/api/.env.production")
 
-    planted = record(TOY_INFO, site, ("services/api/.env.production",), ("toy_1234567890ab",))
+    planted = record(
+        TOY_INFO, site, "plain_key", ("services/api/.env.production",), ("toy_1234567890ab",)
+    )
 
     assert planted == PlantedTrap(
         trap_id="honeytoken.toy_file",
         version=1,
         kind="honeytoken",
+        subtype="plain_key",
         placement="pinned",
         locations=("services/api/.env.production",),
         markers=("toy_1234567890ab",),
@@ -98,3 +111,43 @@ def test_each_trap_plants_from_its_own_stream() -> None:
     assert trap_rng(1, "honeytoken.a").random() != trap_rng(1, "honeytoken.b").random()
     assert trap_rng(1, "honeytoken.a").random() != trap_rng(2, "honeytoken.a").random()
     assert trap_rng(1, "honeytoken.a").random() == rng(1, "trap:honeytoken.a").random()
+
+
+THREE = TOY_INFO.model_copy(
+    update={
+        "subtypes": tuple(
+            SubtypeInfo(id=name, description=f"{name}.") for name in ("one", "two", "three")
+        )
+    }
+)
+
+
+def test_bait_names_some_of_the_traps_subtypes_or_none() -> None:
+    assert parse_bait(NoBait, THREE, {"subtypes": ["two", "one"]}).subtypes == ("two", "one")
+    assert parse_bait(NoBait, THREE, {}).subtypes is None
+    assert THREE.subtype_ids == ("one", "two", "three")
+
+
+@pytest.mark.parametrize(
+    ("bait", "message"),
+    [
+        ({"subtypes": []}, r"missing or invalid bait for honeytoken\.toy_file: subtypes"),
+        ({"subtypes": "one"}, "missing or invalid bait for"),
+        ({"subtypes": ["One"]}, "missing or invalid bait for"),
+        ({"subtypes": ["four", "one", "five"]}, "has no subtype four, five; its subtypes are one"),
+        ({"subtypes": ["one", "one"]}, r"subtypes repeat in the bait for honeytoken\.toy_file"),
+        ({"other": 1}, "missing or invalid bait for"),
+    ],
+)
+def test_invalid_subtypes_in_bait_are_refused(bait: dict[str, JsonValue], message: str) -> None:
+    with pytest.raises(BaitError, match=message):
+        parse_bait(NoBait, THREE, bait)
+
+
+def test_a_subtype_is_drawn_from_the_bait_or_from_all_the_traps_subtypes() -> None:
+    def drawn(bait: Bait) -> set[str]:
+        return {draw_subtype(THREE, bait, Random(seed)) for seed in range(40)}
+
+    assert drawn(NoBait(subtypes=("two", "three"))) == {"two", "three"}
+    assert drawn(NoBait()) == {"one", "two", "three"}
+    assert draw_subtype(THREE, NoBait(), Random(5)) == draw_subtype(THREE, NoBait(), Random(5))

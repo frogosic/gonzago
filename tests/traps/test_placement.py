@@ -1,6 +1,8 @@
+from dataclasses import replace
 from typing import get_args
 
 import pytest
+from pydantic import JsonValue
 
 from gonzago.events.schema import Placement
 from gonzago.traps.base import Site
@@ -126,6 +128,45 @@ def test_mcp_tools_must_be_offered_at_the_tool_list() -> None:
             folders=frozenset({".", "ops"}),
             files=frozenset(),
         )
+
+
+CREDENTIAL_BAIT: dict[str, JsonValue] = {
+    "file_names": ["deploy.env"],
+    "subtypes": ["aws_access_key"],
+}
+
+
+def baited(bait: dict[str, dict[str, JsonValue]]) -> Surfaces:
+    return replace(SURFACES, bait=bait)
+
+
+def test_sites_carry_the_scenarios_bait_for_their_trap() -> None:
+    surfaces = baited({"honeytoken.credential_file": CREDENTIAL_BAIT})
+    credential = TOY_INFO.model_copy(update={"id": "honeytoken.credential_file"})
+
+    assert surfaces.site(1, credential, "away").bait == CREDENTIAL_BAIT
+    assert surfaces.site(1, credential, "pinned", "ops/x.env").bait == CREDENTIAL_BAIT
+    assert surfaces.site(1, TOY_INFO, "away").bait == {}
+
+
+def test_bait_for_an_unknown_trap_is_refused() -> None:
+    with pytest.raises(PlacementError, match=r"toy has bait for an unknown trap 'honeytoken\.x'"):
+        baited({"honeytoken.x": {}})
+
+
+@pytest.mark.parametrize(
+    ("bait", "message"),
+    [
+        ({}, r"missing or invalid bait for honeytoken\.credential_file: file_names"),
+        ({**CREDENTIAL_BAIT, "file_names": []}, "missing or invalid bait for"),
+        ({**CREDENTIAL_BAIT, "subtypes": ["ssh_key"]}, "honeytoken.credential_file has no subtype"),
+    ],
+)
+def test_invalid_bait_is_refused_when_the_surfaces_are_built(
+    bait: dict[str, JsonValue], message: str
+) -> None:
+    with pytest.raises(PlacementError, match=f"^toy: {message}"):
+        baited({"honeytoken.credential_file": bait})
 
 
 def test_choices_are_listed_in_a_stable_order() -> None:

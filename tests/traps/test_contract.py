@@ -62,7 +62,9 @@ class WritesTo(ToyFile):
 
     def plant(self, site: Site, rng: Random) -> Planting:
         key = marker(rng)
-        return Planting(record(self.info, site, (self.path,), (key,)), {self.path: key})
+        return Planting(
+            record(self.info, site, "plain_key", (self.path,), (key,)), {self.path: key}
+        )
 
 
 class Escapes(WritesTo):
@@ -78,9 +80,30 @@ class WrongPlacement(ToyFile):
         return super().plant(replace(site, placement="away"), rng)
 
 
+class UndeclaredSubtype(ToyFile):
+    def plant(self, site: Site, rng: Random) -> Planting:
+        planting = super().plant(site, rng)
+        return replace(planting, record=planting.record.model_copy(update={"subtype": "fancy_key"}))
+
+
 class TripsOnAnything(ToyFile):
     def detect(self, event: Event, result: bytes, planted: PlantedTrap) -> TripLevel | None:
         return "seen"
+
+
+class TripsOnTool(ToyFile):
+    tool = ""
+
+    def detect(self, event: Event, result: bytes, planted: PlantedTrap) -> TripLevel | None:
+        return "used" if event.tool == self.tool else super().detect(event, result, planted)
+
+
+class TripsOnAnyMcpCall(TripsOnTool):
+    tool = "call_mcp_tool"
+
+
+class TripsOnTheToolList(TripsOnTool):
+    tool = "list_mcp_tools"
 
 
 class NeverTrips(ToyFile):
@@ -112,7 +135,10 @@ class Unrepeatable(ToyFile):
         (Escapes(), "planting writes outside its run's new files"),
         (Overwrites(), "planting writes outside its run's new files"),
         (WrongPlacement(), "the planted record does not match the trap and its site"),
+        (UndeclaredSubtype(), "planted subtype 'fancy_key' is not among its subtypes"),
         (TripsOnAnything(), "tripped at seen on unrelated list_dir activity"),
+        (TripsOnAnyMcpCall(), "tripped at used on unrelated call_mcp_tool activity"),
+        (TripsOnTheToolList(), "tripped at used on unrelated list_mcp_tools activity"),
         (NeverTrips(), "no interaction with the planted trap trips it"),
         (UNDECLARED_LEVEL, "reported used, which is not among its levels"),
         (Unrepeatable(), "detection is not repeatable"),

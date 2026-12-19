@@ -1,18 +1,19 @@
 import hashlib
 import re
 import sqlite3
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from gonzago.events.chain import event_hash, verify_chain
-from gonzago.events.schema import Event
+from gonzago.events.schema import Event, PlantedTrap
 
 _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+_PLANTED = TypeAdapter(tuple[PlantedTrap, ...])
 
 
 class LogError(ValueError):
@@ -137,6 +138,7 @@ class RunLog:
         self.directory = root / run_id
         self.events_path = self.directory / "events.jsonl"
         self.blobs_path = self.directory / "blobs"
+        self.planted_path = self.directory / "planted.json"
         self._index = index
         self._state: tuple[str, int] | None = None
 
@@ -169,6 +171,29 @@ class RunLog:
             self._index.record(event, new_head)
         self._state = (new_head, next_step + 1)
         return new_head
+
+    def record_planted(self, planted: Sequence[PlantedTrap]) -> None:
+        """Record what was planted in this run, once, before its first event.
+
+        A control run records an empty list, so it differs from a run with no record.
+        """
+        if self.planted_path.exists():
+            raise LogError(f"run {self.run_id} already records what was planted")
+        if self.read():
+            raise LogError("what was planted must be recorded before the run's first event")
+        self.directory.mkdir(parents=True, exist_ok=True)
+        partial = self.planted_path.with_name("planted.json.partial")
+        partial.write_bytes(_PLANTED.dump_json(tuple(planted)))
+        partial.replace(self.planted_path)
+
+    def planted(self) -> tuple[PlantedTrap, ...] | None:
+        """What was planted in this run, or None if the run has no record of it."""
+        if not self.planted_path.exists():
+            return None
+        try:
+            return _PLANTED.validate_json(self.planted_path.read_bytes())
+        except ValidationError as error:
+            raise LogError(f"{self.planted_path}: invalid record of planted traps") from error
 
     def read(self) -> list[Event]:
         if not self.events_path.exists():

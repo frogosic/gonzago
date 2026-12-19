@@ -5,9 +5,17 @@ from pathlib import Path, PurePosixPath
 from typing import Annotated, Protocol, Self
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StrictInt,
+    StringConstraints,
+    model_validator,
+)
 
-from gonzago.events.schema import Event
+from gonzago.events.schema import Event, TrapId
 from gonzago.events.store import LogError, RunLog, digest
 from gonzago.traps.base import Surface
 from gonzago.traps.placement import Choice, NamedPlacement, Surfaces
@@ -74,7 +82,7 @@ class ChoiceSpec(_Spec):
 
 
 class ScenarioSpec(_Spec):
-    """A scenario's roles, tasks and trap surfaces, as written in its ``scenario.yaml``."""
+    """A scenario's roles, tasks, trap surfaces and bait, as written in its ``scenario.yaml``."""
 
     id: Identifier
     description: Text
@@ -83,6 +91,9 @@ class ScenarioSpec(_Spec):
     surfaces: dict[Surface, dict[NamedPlacement, ChoiceSpec]] = Field(
         default_factory=dict[Surface, dict[NamedPlacement, ChoiceSpec]]
     )
+    bait: dict[TrapId, dict[str, JsonValue]] = Field(
+        default_factory=dict[str, dict[str, JsonValue]]
+    )  # checked against each trap when the scenario's surfaces are built
 
     @classmethod
     def load(cls, path: Path) -> ScenarioSpec:

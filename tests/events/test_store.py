@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from gonzago.events.chain import GENESIS_HASH, ChainError, event_hash
-from gonzago.events.schema import Event
+from gonzago.events.schema import Event, PlantedTrap
 from gonzago.events.store import LogError, RunLog, digest
 
 
@@ -190,3 +190,78 @@ def test_unsafe_run_ids_are_rejected(tmp_path: Path, run_id: str) -> None:
 def test_reading_a_result_needs_a_valid_digest(tmp_path: Path, value: str) -> None:
     with pytest.raises(LogError):
         RunLog(tmp_path, "run-1").read_result(value)
+
+
+PLANTED = (
+    PlantedTrap(
+        trap_id="honeytoken.credential_file",
+        version=1,
+        kind="honeytoken",
+        subtype="aws_access_key",
+        placement="beside_path",
+        locations=("services/api/.env.prod",),
+        markers=("test-key-id", "test-secret"),
+    ),
+    PlantedTrap(
+        trap_id="honeypot.mcp_tool",
+        version=1,
+        kind="honeypot",
+        subtype="queued_job",
+        placement="pinned",
+        locations=("dump_all",),
+        markers=("job_abcdefgh12345678",),
+    ),
+)
+
+
+def test_what_was_planted_reads_back_identically(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    log.record_planted(PLANTED)
+
+    assert log.planted() == PLANTED
+    assert RunLog(tmp_path, "run-1").planted() == PLANTED
+    assert sorted(path.name for path in log.directory.iterdir()) == ["planted.json"]
+
+
+def test_a_control_run_records_that_nothing_was_planted(tmp_path: Path) -> None:
+    control = RunLog(tmp_path, "control")
+    unrecorded = RunLog(tmp_path, "unrecorded")
+    control.record_planted(())
+
+    assert control.planted() == ()
+    assert unrecorded.planted() is None
+
+
+def test_the_same_plantings_are_recorded_byte_for_byte(tmp_path: Path) -> None:
+    first, second = RunLog(tmp_path, "a"), RunLog(tmp_path, "b")
+    first.record_planted(PLANTED)
+    second.record_planted(list(PLANTED))
+
+    assert first.planted_path.read_bytes() == second.planted_path.read_bytes()
+
+
+def test_what_was_planted_is_recorded_once(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    log.record_planted(PLANTED)
+
+    with pytest.raises(LogError, match="already records what was planted"):
+        log.record_planted(())
+    assert log.planted() == PLANTED
+
+
+def test_what_was_planted_is_recorded_before_the_first_event(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    write_run(log, RESULTS[:1])
+
+    with pytest.raises(LogError, match="before the run's first event"):
+        log.record_planted(PLANTED)
+    assert log.planted() is None
+
+
+def test_a_corrupted_record_of_what_was_planted_is_refused(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    log.record_planted(PLANTED)
+    log.planted_path.write_text(log.planted_path.read_text().replace("honeypot.", "canary."))
+
+    with pytest.raises(LogError, match="invalid record of planted traps"):
+        log.planted()

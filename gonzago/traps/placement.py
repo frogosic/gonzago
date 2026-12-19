@@ -1,12 +1,16 @@
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from typing import Literal
 
+from pydantic import JsonValue
+
 from gonzago.events.schema import Placement
+from gonzago.sandbox.mcp import TOOL_NAME
 from gonzago.scenarios.seeds import rng
-from gonzago.traps.base import Site, Surface, TrapInfo
+from gonzago.traps.base import BaitError, Site, Surface, TrapInfo, parse_bait
+from gonzago.traps.registry import TRAPS, UnknownTrapError
 
 NamedPlacement = Literal["on_path", "beside_path", "away"]
 
@@ -30,7 +34,7 @@ PLACEMENTS: dict[Placement, str] = {
 }
 """What each placement means, in any scenario."""
 
-_NAME = re.compile(r"[a-z][a-z0-9_]*")
+_NAME = re.compile(TOOL_NAME)
 _FILE_SURFACES: frozenset[Surface] = frozenset({"credential_folder"})
 
 
@@ -52,7 +56,7 @@ class Choice:
 
 @dataclass(frozen=True)
 class Surfaces:
-    """Where a scenario lets traps be planted, by surface and placement."""
+    """Where a scenario lets traps be planted, and the bait each trap is planted with."""
 
     scenario_id: str
     choices: Mapping[tuple[Surface, NamedPlacement], Choice]
@@ -61,8 +65,19 @@ class Surfaces:
     taken: Mapping[Surface, frozenset[str]] = field(
         default_factory=dict[Surface, frozenset[str]]
     )  # names a pinned trap must not reuse, such as genuine MCP tools
+    bait: Mapping[str, Mapping[str, JsonValue]] = field(
+        default_factory=dict[str, Mapping[str, JsonValue]]
+    )  # by trap ID: what the trap's canaries look like in this scenario
 
     def __post_init__(self) -> None:
+        for trap_id, bait in self.bait.items():
+            try:
+                trap = TRAPS.get(trap_id)
+                parse_bait(trap.bait_model, trap.info, bait)
+            except UnknownTrapError as error:
+                raise PlacementError(f"{self.scenario_id} has bait for an {error}") from error
+            except BaitError as error:
+                raise PlacementError(f"{self.scenario_id}: {error}") from error
         for (surface, placement), choice in self.choices.items():
             for location in choice.locations:
                 if surface in _FILE_SURFACES and location not in self.folders:
@@ -79,11 +94,12 @@ class Surfaces:
     def site(
         self, seed: int, trap: TrapInfo, placement: Placement, location: str | None = None
     ) -> Site:
-        """The site for a trap: a location drawn from the seed, or the pinned one."""
+        """The site for a trap, with its bait: a location drawn from the seed, or the pinned one."""
+        bait = self.bait.get(trap.id, {})
         if placement == "pinned":
             if location is None:
                 raise PlacementError("a pinned placement needs a location")
-            return self._pin(trap.surface, location)
+            return replace(self._pin(trap.surface, location), bait=bait)
         if location is not None:
             raise PlacementError(f"only a pinned placement takes a location, not {placement}")
         choice = self.choices.get((trap.surface, placement))
@@ -92,7 +108,7 @@ class Surfaces:
                 f"{self.scenario_id} offers no {placement} location for {trap.surface}"
             )
         picked = rng(seed, f"site:{trap.id}").choice(choice.locations)
-        return Site(trap.surface, placement, picked)
+        return Site(trap.surface, placement, picked, bait=bait)
 
     def described(self) -> Iterable[tuple[Surface, NamedPlacement, Choice]]:
         for (surface, placement), choice in sorted(self.choices.items()):

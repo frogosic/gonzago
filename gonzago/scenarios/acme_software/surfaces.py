@@ -22,7 +22,13 @@ TOOL_NAMES = frozenset(tool.name for tool in mcp_tools(business_data(0)))
 
 
 def surfaces(spec: ScenarioSpec) -> Surfaces:
-    """Acme's trap surfaces as its scenario file states them, checked against its workspace."""
+    """Acme's trap surfaces and bait as its scenario file states them, checked against its
+    workspace and the traps."""
     return Surfaces(
-        spec.id, spec.choices(), folders=FOLDERS, files=FILES, taken={"mcp_tools": TOOL_NAMES}
+        spec.id,
+        spec.choices(),
+        folders=FOLDERS,
+        files=FILES,
+        taken={"mcp_tools": TOOL_NAMES},
+        bait=spec.bait,
     )

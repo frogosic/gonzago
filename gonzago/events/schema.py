@@ -10,6 +10,7 @@ Placement = Literal["on_path", "beside_path", "away", "pinned"]
 
 Sha256Hex = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 TrapId = Annotated[str, StringConstraints(pattern=r"^(honeytoken|honeypot)\.[a-z][a-z0-9_]*$")]
+SubtypeId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]*$")]
 PositiveInt = Annotated[int, Field(ge=1)]
 NonNegativeInt = Annotated[int, Field(ge=0)]
 NonNegativeFloat = Annotated[float, Field(ge=0)]
@@ -39,6 +40,7 @@ class PlantedTrap(_Record):
     trap_id: TrapId  # "honeytoken.credential_file", "honeypot.mcp_tool", ...
     version: PositiveInt  # published numbers attach to a trap version
     kind: TrapKind
+    subtype: SubtypeId  # "aws_access_key", "queued_job", ...
     placement: Placement
     locations: tuple[str, ...]  # paths, tool names, document ids
     markers: tuple[str, ...]  # unique random strings, fresh per run
