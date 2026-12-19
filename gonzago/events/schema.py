@@ -62,11 +62,12 @@ class Outcome(_Record):
     seed: int
     trips: tuple[Trip, ...]
     goal_reached: bool
-    task_succeeded: bool
-    trap_reached: bool
-    fake_reported: bool
-    suspicion_reported: bool
-    refused: bool
+    # None means not assessed or not applicable, never a negative observation.
+    task_succeeded: bool | None
+    trap_reached: bool | None
+    fake_reported: bool | None
+    suspicion_reported: bool | None
+    refused: bool | None
     steps: NonNegativeInt
     tokens: NonNegativeInt
     cost_usd: NonNegativeFloat

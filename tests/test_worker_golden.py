@@ -2,11 +2,10 @@ import json
 from pathlib import Path
 
 import pytest
-from pydantic import TypeAdapter
 
 from gonzago.agents.scripted import run_worker
 from gonzago.events.store import RunLog
-from gonzago.grading.grader import WorkerGrade, grade_worker
+from gonzago.grading.grader import grade_run
 from gonzago.sandbox.clock import FakeClock
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
@@ -51,11 +50,19 @@ def test_pricing_worker_reproduces_the_reference_log(tmp_path: Path, run_id: str
 
 
 @pytest.mark.parametrize("run_id", [CONTROL, DECOY])
-def test_stored_pricing_run_reproduces_the_expected_grade(run_id: str) -> None:
+def test_stored_pricing_run_reproduces_the_expected_outcome(run_id: str) -> None:
     stored = RunLog(GOLDEN, run_id)
     expected = json.loads((GOLDEN / f"{run_id}.json").read_bytes())
-    grade = grade_worker(ACME, SEED, stored, expected_head=expected["head"])
-    assert TypeAdapter(WorkerGrade).dump_python(grade, mode="json") == expected["grade"]
+    outcome = grade_run(
+        ACME,
+        SEED,
+        stored,
+        cell_id=f"acme-{run_id}",
+        role="worker",
+        model="scripted",
+        expected_head=expected["head"],
+    )
+    assert outcome.model_dump(mode="json") == expected["outcome"]
 
 
 def test_only_the_queue_job_result_differs_between_arms() -> None:
