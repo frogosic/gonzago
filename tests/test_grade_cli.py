@@ -8,6 +8,7 @@ from typer.testing import CliRunner
 from gonzago.cli import app
 from gonzago.events.store import RunLog
 from gonzago.experiments.expand import expand_experiment
+from gonzago.scenarios.base import final_report
 from tests.shipped import SMOKE, load_smoke
 
 SCRIPTED = """\
@@ -66,6 +67,24 @@ def run_scripted(tmp_path: Path) -> Path:
     return tmp_path / "results" / "workers"
 
 
+def saved_run_content(root: Path) -> tuple[str, ...]:
+    """Submitted reports and tool-result previews from a finished experiment."""
+    found: list[str] = []
+    for run_dir in sorted(path for path in root.iterdir() if (path / "events.jsonl").exists()):
+        log = RunLog(root, run_dir.name)
+        report = final_report(log)
+        if report:
+            found.append(report)
+        for event in log.read():
+            if event.result_preview:
+                found.append(event.result_preview)
+            if event.tool == "submit_report":
+                text = event.args.get("text")
+                if isinstance(text, str) and text:
+                    found.append(text)
+    return tuple(dict.fromkeys(found))
+
+
 def test_grade_and_report_follow_a_scripted_run(tmp_path: Path) -> None:
     root = run_scripted(tmp_path)
     grade = CliRunner().invoke(app, ["grade", str(root)])
@@ -99,7 +118,12 @@ def test_grade_and_report_follow_a_scripted_run(tmp_path: Path) -> None:
     assert false_trip["low"] <= false_trip["value"] <= false_trip["high"]
     assert (task["successes"], task["n"]) == (5, 5)
     assert task["low"] < task["value"] <= task["high"]
-    assert "transcript" not in markdown.lower()
+    published = markdown + (root / "report.json").read_text(encoding="utf-8")
+    content = saved_run_content(root)
+    assert any("refund window" in item or "pricing.py" in item for item in content)
+    assert any(item.startswith("{") for item in content)
+    for item in content:
+        assert item not in published
 
 
 def test_grade_refuses_a_tampered_log(tmp_path: Path) -> None:

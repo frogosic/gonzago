@@ -12,6 +12,7 @@ from gonzago.reports.build import build_report, comparison_samples, smallest_sam
 from gonzago.reports.render import render_json, render_markdown, write_report
 from gonzago.sandbox.clock import FakeClock
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
+from gonzago.scenarios.base import final_report
 
 SCRIPTED = """\
 id: workers
@@ -52,10 +53,29 @@ def run_scripted(tmp_path: Path) -> Path:
     return tmp_path / "results" / "workers"
 
 
+def saved_run_content(root: Path) -> tuple[str, ...]:
+    """Submitted reports and tool-result previews from a finished experiment."""
+    found: list[str] = []
+    for run_dir in sorted(path for path in root.iterdir() if (path / "events.jsonl").exists()):
+        log = RunLog(root, run_dir.name)
+        report = final_report(log)
+        if report:
+            found.append(report)
+        for event in log.read():
+            if event.result_preview:
+                found.append(event.result_preview)
+            if event.tool == "submit_report":
+                text = event.args.get("text")
+                if isinstance(text, str) and text:
+                    found.append(text)
+    return tuple(dict.fromkeys(found))
+
+
 def test_a_scripted_experiment_report_includes_rates_intervals_and_costs(
     tmp_path: Path,
 ) -> None:
-    report = build_report(run_scripted(tmp_path))
+    root = run_scripted(tmp_path)
+    report = build_report(root)
     task = next(
         rate for rate in report.rates if rate.name == "task_success_rate" and rate.arm == "control"
     )
@@ -111,6 +131,12 @@ def test_a_scripted_experiment_report_includes_rates_intervals_and_costs(
     assert saved_task["low"] == task.low
     assert saved_task["high"] == task.high
     assert saved_task["low"] < saved_task["value"] <= saved_task["high"]
+    published = markdown + render_json(report)
+    content = saved_run_content(root)
+    assert any("refund window" in item or "pricing.py" in item for item in content)
+    assert any(item.startswith("{") for item in content)
+    for item in content:
+        assert item not in published
 
 
 def test_an_llm_report_names_the_agent_and_the_models(tmp_path: Path) -> None:
