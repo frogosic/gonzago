@@ -91,6 +91,8 @@ def test_grade_and_report_follow_a_scripted_run(tmp_path: Path) -> None:
     assert f"Wrote {root / 'report.md'} and {root / 'report.json'}" in report.stdout
     assert "false_trip_rate" in markdown
     assert "Wilson 95%" in markdown
+    assert "## How to read this report" in markdown
+    assert "More than half of assessed control workers should succeed at their tasks." in markdown
     assert false_trip["n"] == 5
     assert false_trip["low"] <= false_trip["value"] <= false_trip["high"]
     assert (task["successes"], task["n"]) == (5, 5)
@@ -131,7 +133,7 @@ def test_smoke_experiment_previews_offline(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, ["run", str(SMOKE)])
 
     assert result.exit_code == 0
-    assert "Offline preflight: smoke, claude-haiku-5-5, 20 runs." in result.stdout
+    assert "Offline preflight: smoke, claude-haiku-5-5, 80 runs." in result.stdout
     assert "Only --live contacts Anthropic." in result.stdout
     assert "Prices may change or differ by account." in result.stdout
     assert not (tmp_path / "results").exists()

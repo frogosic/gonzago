@@ -97,3 +97,11 @@ def test_a_run_that_exceeds_a_hard_cap_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="hard tool_calls cap"):
         refuse_over_caps(spec, runs)
+
+
+def test_a_run_that_exceeds_the_output_token_cap_is_refused(tmp_path: Path) -> None:
+    spec = load(tmp_path, WORKER.replace("max_output_tokens: 256", "max_output_tokens: 4097"))
+    runs = expand_experiment(spec)
+
+    with pytest.raises(ValueError, match="hard max_output_tokens cap"):
+        refuse_over_caps(spec, runs)

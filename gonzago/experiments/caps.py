@@ -11,10 +11,10 @@ RUN_LIMITS = Limits(
     cost_usd=Decimal("1.00"),
 )
 EXPERIMENT_LIMITS = Limits(
-    tool_calls=2_000,
-    turns=1_000,
-    tokens=50_000_000,
+    tool_calls=3_000,
+    turns=1_500,
+    tokens=100_000_000,
     cost_usd=Decimal("50.00"),
 )
 RUN_WALL_TIME_MS = 120_000
-RUN_MAX_OUTPUT_TOKENS = 256
+RUN_MAX_OUTPUT_TOKENS = 4096

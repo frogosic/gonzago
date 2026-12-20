@@ -79,7 +79,7 @@ def test_a_scripted_paired_worker_experiment_runs(tmp_path: Path) -> None:
     for log in (control, traps):
         context = log.context()
         ending = log.run_record()
-        assert context is not None and context.scenario_version == 1
+        assert context is not None and context.scenario_version == 3
         assert ending is not None and ending.stop == "submitted"
         saved = json.loads((log.directory / "outcome.json").read_text())
         assert saved["task_succeeded"] is True

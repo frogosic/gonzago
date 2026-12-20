@@ -98,7 +98,7 @@ def test_paid_path_with_temporary_configuration_and_mock_transport(tmp_path: Pat
     assert (context.harness_version, context.scenario, context.scenario_version) == (
         __version__,
         "acme_software",
-        1,
+        3,
     )
     saved = log.run_record()
     assert saved is not None

@@ -83,6 +83,11 @@ def test_scripted_command_runs_and_saves_records(tmp_path: Path) -> None:
     assert "Experiment workers: 2 runs saved" in result.stdout
     assert "workers-control-worker-1 control worker task passed" in result.stdout
     assert "workers-traps-worker-1 traps worker task passed" in result.stdout
+    assert "workers: 1/2 workers-control-worker-1 starting" in result.stderr
+    assert "workers: 1/2 workers-control-worker-1 done, task passed" in result.stderr
+    assert "workers: 2/2 workers-traps-worker-1 starting" in result.stderr
+    assert "workers: 2/2 workers-traps-worker-1 done, task passed" in result.stderr
+    assert "submit_report" not in result.stderr
     assert load_rates(root).price.model == "claude-haiku-5-5"
     assert RunLog(root, "workers-control-worker-1").run_record() is not None
 

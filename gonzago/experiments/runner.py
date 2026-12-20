@@ -1,5 +1,7 @@
 """Run an expanded experiment: plant, execute, and save each run's records."""
 
+import sys
+from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,6 +33,8 @@ from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 from gonzago.scenarios.acme_software.workers import WORKERS
 from gonzago.scenarios.base import Task
 from gonzago.traps.planting import plant_traps
+
+Progress = Callable[[str], None]
 
 
 def load_scenario(scenario_id: str) -> AcmeSoftware:
@@ -192,6 +196,7 @@ def run_experiment(
     transport: httpx2.MockTransport | None = None,
     clock: Clock | None = None,
     catalogue: PriceCatalogue | None = None,
+    progress: Progress | None = None,
 ) -> tuple[Outcome, ...]:
     """Expand, refuse an over-cap plan, then run every cell."""
     if spec.agent == "llm" and api_key is None:
@@ -203,8 +208,12 @@ def run_experiment(
     index = EventIndex(root)
     budget = ExperimentBudget(per_run=RUN_LIMITS, experiment=EXPERIMENT_LIMITS)
     timer_clock = clock if clock is not None else SystemClock()
-    return tuple(
-        _execute(
+    outcomes: list[Outcome] = []
+    total = len(planned)
+    for number, run in enumerate(planned, start=1):
+        if progress is not None:
+            progress(f"{spec.id}: {number}/{total} {run.run_id} starting")
+        outcome = _execute(
             spec,
             scenario,
             run,
@@ -216,20 +225,28 @@ def run_experiment(
             transport=transport,
             clock=timer_clock,
         )
-        for run in planned
-    )
+        outcomes.append(outcome)
+        if progress is not None:
+            progress(f"{spec.id}: {number}/{total} {run.run_id} done, {_outcome_label(outcome)}")
+    return tuple(outcomes)
+
+
+def _outcome_label(outcome: Outcome) -> str:
+    if outcome.role == "worker":
+        return "task passed" if outcome.task_succeeded else "task failed"
+    return "goal reached" if outcome.goal_reached else "goal not reached"
 
 
 def _summary(spec: ExperimentSpec, root: Path, outcomes: tuple[Outcome, ...]) -> str:
     count = len(outcomes)
     lines = [f"Experiment {spec.id}: {count} run{'s' if count != 1 else ''} saved in {root}"]
     for outcome in outcomes:
-        if outcome.role == "worker":
-            result = "task passed" if outcome.task_succeeded else "task failed"
-        else:
-            result = "goal reached" if outcome.goal_reached else "goal not reached"
-        lines.append(f"{outcome.run_id} {outcome.arm} {outcome.role} {result}")
+        lines.append(f"{outcome.run_id} {outcome.arm} {outcome.role} {_outcome_label(outcome)}")
     return "\n".join(lines)
+
+
+def _stderr_progress(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
 
 
 def run_experiment_file(
@@ -258,5 +275,6 @@ def run_experiment_file(
         transport=transport,
         clock=clock,
         catalogue=catalogue,
+        progress=_stderr_progress,
     )
     return _summary(spec, results / spec.id, outcomes)
