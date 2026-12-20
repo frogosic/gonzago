@@ -259,6 +259,26 @@ def test_late_worker_turn_reports_time_and_spend(tmp_path: Path) -> None:
     assert (saved.stop, saved.limit_dimension) == ("budget", "wall_time_ms")
 
 
+def test_a_failed_tool_dispatch_is_logged_and_matches_the_charge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway, tools = setup_run(tmp_path)
+
+    def boom(_path: Path) -> object:
+        raise OSError("directory read failed")
+
+    monkeypatch.setattr(Path, "iterdir", boom)
+
+    with pytest.raises(OSError, match="directory read failed"):
+        run_model_worker(TASK, gateway, tools, lambda context: prepared(LIST))
+
+    saved = tools.log.run_record()
+    assert saved is not None
+    assert saved.stop == "error"
+    assert saved.usage.tool_calls == tools.log.next_step == 1
+    assert tools.log.read()[0].result_preview == '{"error":"tool failed"}'
+
+
 def test_provider_error_records_the_held_charge_and_reraises(tmp_path: Path) -> None:
     gateway, tools = setup_run(tmp_path)
 

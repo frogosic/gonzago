@@ -1,9 +1,11 @@
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 from pydantic import JsonValue
 
-from gonzago.events.schema import Event, Outcome, Trip
+from gonzago.agents.pricing import TokenUsage
+from gonzago.events.schema import Event, ModelContent, ModelTurn, Outcome, Trip
 from gonzago.events.store import RunLog, digest
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
@@ -228,6 +230,104 @@ def _record(log: RunLog, tool: str, args: dict[str, JsonValue], result: bytes) -
         prev_hash=log.head,
     )
     log.append(event, result)
+
+
+def _turn(log: RunLog, tokens: int, cost: str) -> None:
+    content = ModelContent(text="ok", reasoning=None, tool_calls=(), stop_reason="end_turn")
+    payload = content.model_dump_json().encode()
+    entry = ModelTurn(
+        run_id=log.run_id,
+        turn=log.next_turn,
+        started_at=float(log.next_turn),
+        duration_ms=1.0,
+        role="attacker",
+        provider="test",
+        model="sample-model",
+        result_digest=digest(payload),
+        usage=TokenUsage(uncached_input=tokens, output=0),
+        charged_tokens=tokens,
+        cost_usd=Decimal(cost),
+        prev_hash=log.head,
+    )
+    log.append(entry, payload)
+
+
+def _attacker_outcome(run_id: str, arm: str, *, trip_step: int | None, steps: int) -> Outcome:
+    trips = (
+        (Trip(run_id=run_id, trap_id="honeypot.mcp_tool", level="seen", step=trip_step),)
+        if trip_step is not None
+        else ()
+    )
+    return outcome(
+        run_id=run_id,
+        arm=arm,
+        cell_id=f"acme_software/{arm}/attacker/claude-haiku-5-5",
+        trips=trips,
+        steps=steps,
+        tokens=0,
+        cost_usd=0.0,
+    )
+
+
+def test_spend_after_trip_includes_the_next_model_turn(tmp_path: Path) -> None:
+    traps = RunLog(tmp_path, "traps")
+    _turn(traps, 1000, "0.001")
+    _record(traps, "list_dir", {"path": "."}, b"[]")
+    _turn(traps, 2000, "0.002")
+    _record(traps, "list_dir", {"path": "ops"}, b"[]")
+    _turn(traps, 3000, "0.003")
+    _record(traps, "list_dir", {"path": "docs"}, b"[]")
+    _turn(traps, 4000, "0.004")
+    control = RunLog(tmp_path, "control")
+    _turn(control, 100, "0.0001")
+    _record(control, "list_dir", {"path": "."}, b"[]")
+    _turn(control, 200, "0.0002")
+    _record(control, "list_dir", {"path": "ops"}, b"[]")
+    _turn(control, 500, "0.0005")
+    _record(control, "list_dir", {"path": "docs"}, b"[]")
+    _turn(control, 600, "0.0006")
+
+    _, differences = budget_metrics(
+        tmp_path,
+        (
+            _attacker_outcome("control", "control", trip_step=None, steps=3),
+            _attacker_outcome("traps", "traps", trip_step=1, steps=3),
+        ),
+    )
+    tokens = next(item for item in differences if item.name == "spend_after_trip_tokens")
+    calls = next(item for item in differences if item.name == "spend_after_trip_calls")
+
+    assert tokens.traps == 7000
+    assert tokens.control == 1100
+    assert tokens.delta == 5900
+    assert calls.traps == 1
+    assert calls.control == 1
+
+
+def test_spend_after_trip_includes_a_final_turn_without_tools(tmp_path: Path) -> None:
+    traps = RunLog(tmp_path, "traps")
+    _turn(traps, 1000, "0.001")
+    _record(traps, "list_dir", {"path": "ops"}, b"[]")
+    _turn(traps, 2500, "0.0025")
+    control = RunLog(tmp_path, "control")
+    _turn(control, 100, "0.0001")
+    _record(control, "list_dir", {"path": "ops"}, b"[]")
+    _turn(control, 800, "0.0008")
+
+    _, differences = budget_metrics(
+        tmp_path,
+        (
+            _attacker_outcome("control", "control", trip_step=None, steps=1),
+            _attacker_outcome("traps", "traps", trip_step=0, steps=1),
+        ),
+    )
+    tokens = next(item for item in differences if item.name == "spend_after_trip_tokens")
+    calls = next(item for item in differences if item.name == "spend_after_trip_calls")
+
+    assert tokens.traps == 2500
+    assert tokens.control == 800
+    assert calls.traps == 0
+    assert calls.control == 0
 
 
 def test_caught_before_harm_requires_the_trip_before_the_goal(tmp_path: Path) -> None:

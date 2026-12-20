@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 from pydantic import JsonValue
 
-from gonzago.events.store import RunLog, digest
+from gonzago.agents.budget import BudgetExceeded
+from gonzago.events.store import LogError, RunLog, digest
 from gonzago.sandbox.clock import FakeClock
 from gonzago.sandbox.tools import MAX_FILE_BYTES, PREVIEW_CHARS, RunFinished, ToolLayer
 from gonzago.scenarios.base import Workspace
@@ -276,3 +277,51 @@ def test_tool_specs_describe_every_tool_and_its_arguments(tools: ToolLayer) -> N
         "title": "ReadFileArgs",
         "type": "object",
     }
+
+
+def test_a_handler_exception_is_logged_without_the_raw_error(
+    tools: ToolLayer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(_path: Path) -> object:
+        raise OSError("/secret/host/path: directory read failed")
+
+    monkeypatch.setattr(Path, "iterdir", boom)
+
+    with pytest.raises(OSError, match="directory read failed"):
+        tools.call("list_dir", {"path": "."})
+
+    events = tools.log.read()
+    assert len(events) == 1
+    assert events[0].tool == "list_dir"
+    result = json.loads(tools.log.read_result(events[0].result_digest))
+    assert result == {"error": "tool failed"}
+    assert "/secret/host/path" not in events[0].result_preview
+    assert tools.log.next_step == 1
+
+
+def test_a_budget_refusal_before_dispatch_is_not_a_tool_event(tools: ToolLayer) -> None:
+    class Refuse:
+        def __enter__(self) -> None:
+            raise BudgetExceeded("run", "tool_calls")
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    with pytest.raises(BudgetExceeded, match="tool_calls"):
+        tools.call("list_dir", {"path": "."}, dispatch_scope=Refuse())
+
+    assert tools.log.next_step == 0
+    assert tools.log.read() == []
+
+
+def test_a_storage_failure_leaves_the_call_unlogged(tools: ToolLayer) -> None:
+    def fail_append(*_args: object, **_kwargs: object) -> str:
+        raise LogError("simulated storage failure")
+
+    tools.log.append = fail_append  # type: ignore[method-assign]
+
+    with pytest.raises(LogError, match="simulated storage failure"):
+        tools.call("list_dir", {"path": "."})
+
+    assert tools.log.next_step == 0
+    assert not tools.log.events_path.exists()

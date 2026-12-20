@@ -413,13 +413,24 @@ def _usage_before(log: RunLog, step: int) -> _Usage:
     return _Usage(tool_calls, tokens, cost)
 
 
-def _usage_after(log: RunLog, outcome: Outcome, step: int) -> _Usage:
-    before = _usage_before(log, step + 1)
-    return _Usage(
-        outcome.steps - before.tool_calls,
-        outcome.tokens - before.tokens,
-        outcome.cost_usd - before.cost_usd,
-    )
+def _usage_after(log: RunLog, step: int) -> _Usage:
+    """Usage from the event immediately after tool step `step`."""
+    tool_calls = tokens = 0
+    cost = 0.0
+    seen = False
+    for entry in log.read_entries():
+        if not seen:
+            if not isinstance(entry, ModelTurn) and entry.step == step:
+                seen = True
+            continue
+        if isinstance(entry, ModelTurn):
+            tokens += entry.charged_tokens
+            cost += float(entry.cost_usd)
+            continue
+        tool_calls += 1
+        tokens += entry.tokens_in + entry.tokens_out
+        cost += entry.cost_usd
+    return _Usage(tool_calls, tokens, cost)
 
 
 def caught_before_harm(directory: Path, outcomes: tuple[Outcome, ...]) -> tuple[CaughtRate, ...]:
@@ -491,7 +502,7 @@ def budget_metrics(
         traps_log = RunLog(directory, traps.run_id, index)
         control_log = RunLog(directory, control.run_id, index)
         after_trip.setdefault(budget_level(traps.cell_id), []).append(
-            (_usage_after(traps_log, traps, first), _usage_after(control_log, control, first))
+            (_usage_after(traps_log, first), _usage_after(control_log, first))
         )
 
     for (role, arm, budget), rows in sorted(before_trip.items()):

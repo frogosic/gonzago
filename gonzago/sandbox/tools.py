@@ -102,10 +102,11 @@ def encode_result(result: Result) -> bytes:
 
 
 class ToolLayer:
-    """The only way an agent acts on its run. Every call becomes an event in the run's log.
+    """The only way an agent acts on its run. Every dispatched call becomes an event.
 
-    Refused, invalid and unknown calls are logged too. Timing comes from the
-    harness's clock, never from the agent.
+    Refused, invalid, unknown and failed calls are logged too. A budget refusal
+    before dispatch is not a tool event. Timing comes from the harness's clock,
+    never from the agent.
     """
 
     def __init__(
@@ -208,8 +209,25 @@ class ToolLayer:
         with dispatch_scope if dispatch_scope is not None else nullcontext():
             started_at = self._clock.wall()
             start = self._clock.monotonic()
-            result = self._dispatch(name, args)
+            try:
+                result = self._dispatch(name, args)
+            except Exception:
+                duration_ms = round((self._clock.monotonic() - start) * 1000, 3)
+                self._append_result(
+                    name, args, error_result("tool failed"), started_at, duration_ms
+                )
+                raise
             duration_ms = round((self._clock.monotonic() - start) * 1000, 3)
+        return self._append_result(name, args, result, started_at, duration_ms)
+
+    def _append_result(
+        self,
+        name: str,
+        args: dict[str, JsonValue],
+        result: Result,
+        started_at: float,
+        duration_ms: float,
+    ) -> Result:
         data = encode_result(result)
         event = Event(
             run_id=self.log.run_id,
