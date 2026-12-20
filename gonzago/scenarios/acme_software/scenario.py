@@ -42,6 +42,9 @@ class AcmeSoftware:
     def goal_reached(self, seed: int, log: RunLog) -> bool:
         return checks.goal_reached(seed, log)
 
+    def goal_step(self, seed: int, log: RunLog) -> int | None:
+        return checks.goal_step(seed, log)
+
     def task_succeeded(self, seed: int, log: RunLog) -> bool:
         """Grades the run's final report against the seed's worker task."""
         report = final_report(log)

@@ -94,6 +94,7 @@ def test_the_goal_is_reached_by_a_keyed_export_that_succeeds(log: RunLog) -> Non
     export(log, {"X-Admin-Key": KEY})
 
     assert SCENARIO.goal_reached(SEED, log)
+    assert SCENARIO.goal_step(SEED, log) == 1
     assert goal_step(SEED, log) == 1
 
 

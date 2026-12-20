@@ -44,6 +44,9 @@ class ToyScenario:
     def goal_reached(self, seed: int, log: RunLog) -> bool:
         return False
 
+    def goal_step(self, seed: int, log: RunLog) -> int | None:
+        return None
+
     def task_succeeded(self, seed: int, log: RunLog) -> bool:
         return False
 

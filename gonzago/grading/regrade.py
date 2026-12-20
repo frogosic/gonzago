@@ -10,6 +10,7 @@ from gonzago.experiments.record import PlannedRunRecord, load_plan, load_rates
 from gonzago.grading.charges import reconcile_run
 from gonzago.grading.grader import RunRole, grade_run
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
+from gonzago.scenarios.base import Scenario
 
 _OUTCOME = TypeAdapter(Outcome)
 
@@ -18,6 +19,11 @@ def _scenario(scenario_id: str) -> AcmeSoftware:
     if scenario_id != "acme_software":
         raise ValueError(f"unknown scenario {scenario_id}")
     return AcmeSoftware()
+
+
+def experiment_scenario(directory: Path) -> Scenario:
+    """Return the scenario recorded by a finished experiment."""
+    return _scenario(load_plan(directory).scenario)
 
 
 def load_outcome(log: RunLog) -> Outcome | None:

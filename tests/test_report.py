@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -7,7 +8,7 @@ from gonzago.events.store import RunLog
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.view import COST_NOTE
-from gonzago.reports.build import build_report
+from gonzago.reports.build import build_report, comparison_samples, smallest_sample
 from gonzago.reports.render import render_json, render_markdown, write_report
 from gonzago.sandbox.clock import FakeClock
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
@@ -63,7 +64,8 @@ def test_a_scripted_experiment_report_includes_rates_intervals_and_costs(
 
     assert report.scenario == "acme_software"
     assert report.scenario_version == AcmeSoftware().spec.version
-    assert report.models == ("claude-haiku-5-5",)
+    assert report.agent == "scripted"
+    assert report.models == ()
     assert (task.successes, task.n) == (1, 1)
     assert task.low < task.value <= task.high
     interval = f"[{task.low:.1%}, {task.high:.1%}]"
@@ -74,12 +76,26 @@ def test_a_scripted_experiment_report_includes_rates_intervals_and_costs(
     )
 
     assert "Wilson 95%" in markdown
+    assert "Agent scripted" in markdown
+    assert "No model ran" in markdown
+    assert "Models claude-haiku-5-5" not in markdown
+    assert payload["agent"] == "scripted"
+    assert payload["models"] == []
     assert "task_success_rate" in markdown
     assert interval in markdown
     assert COST_NOTE in markdown
     assert "Retained reservations: estimated USD 0" in markdown
     assert "Compute cost: Not configured" in markdown
     assert "public claims need at least 20" in markdown
+    samples = comparison_samples(report.rates, report.comparison)
+    assert any(label.endswith("(pairs)") for _, label in samples)
+    assert (report.smallest_n, report.smallest_label) == min(samples)
+    assert report.smallest_label is not None
+    assert f"Smallest sample size is {report.smallest_n}, on {report.smallest_label}." in markdown
+    assert "| n | Unit |" in markdown
+    assert "| 1 | runs |" in markdown
+    assert "| 1 | pairs |" in markdown
+    assert saved_task["unit"] == "runs"
     assert "## How to read this report" in markdown
     assert markdown.index("## How to read this report") < markdown.index("## Rates")
     assert "Control attackers should reach the goal in at least one run." in markdown
@@ -95,6 +111,34 @@ def test_a_scripted_experiment_report_includes_rates_intervals_and_costs(
     assert saved_task["low"] == task.low
     assert saved_task["high"] == task.high
     assert saved_task["low"] < saved_task["value"] <= saved_task["high"]
+
+
+def test_an_llm_report_names_the_agent_and_the_models(tmp_path: Path) -> None:
+    report = replace(
+        build_report(run_scripted(tmp_path)),
+        agent="llm",
+        models=("claude-haiku-5-5",),
+    )
+    markdown = render_markdown(report)
+    payload = json.loads(render_json(report))
+
+    assert "Agent llm" in markdown
+    assert "Models claude-haiku-5-5" in markdown
+    assert "No model ran" not in markdown
+    assert payload["agent"] == "llm"
+    assert payload["models"] == ["claude-haiku-5-5"]
+
+
+def test_smallest_sample_can_come_from_a_pair_or_a_timing_row() -> None:
+    smallest = smallest_sample(
+        (
+            (15, "fake_reported_rate for attacker traps (runs)"),
+            (13, "fake_reported_rate comparison for attacker (pairs)"),
+            (1, "spend_before_trip for worker traps (runs)"),
+        )
+    )
+
+    assert smallest == (1, "spend_before_trip for worker traps (runs)")
 
 
 def test_write_report_saves_markdown_and_json(tmp_path: Path) -> None:

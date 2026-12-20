@@ -28,6 +28,7 @@ def _rate_json(rate: Rate) -> dict[str, object]:
         "trip_level": rate.trip_level,
         "successes": rate.successes,
         "n": rate.n,
+        "unit": "runs",
         "value": rate.value,
         "low": rate.low,
         "high": rate.high,
@@ -42,6 +43,7 @@ def _caught_json(rate: CaughtRate) -> dict[str, object]:
         "trip_level": rate.trip_level,
         "successes": rate.successes,
         "n": rate.n,
+        "unit": "runs",
         "value": rate.successes / rate.n,
         "low": rate.low,
         "high": rate.high,
@@ -56,6 +58,7 @@ def _comparison_json(item: Comparison) -> dict[str, object]:
         "trip_level": item.trip_level,
         "method": item.method,
         "n": item.n,
+        "unit": "pairs" if item.method == "mcnemar" else "runs",
         "p_value": item.p_value,
     }
 
@@ -72,6 +75,7 @@ def _spread_json(item: Spread) -> dict[str, object]:
         "budget_level": item.budget_level,
         "trip_level": item.trip_level,
         "n": item.n,
+        "unit": "runs",
         "median": item.median,
         "p90": item.p90,
     }
@@ -84,6 +88,7 @@ def _difference_json(item: Difference) -> dict[str, object]:
         "budget_level": item.budget_level,
         "trip_level": item.trip_level,
         "n": item.n,
+        "unit": "pairs" if item.name.startswith("spend_after_trip") else "runs",
         "traps": item.traps,
         "control": item.control,
         "delta": item.delta,
@@ -97,6 +102,7 @@ def _spend_json(item: MeanSpend) -> dict[str, object]:
         "arm": item.arm,
         "budget_level": item.budget_level,
         "n": item.n,
+        "unit": "runs",
         "tool_calls": item.tool_calls,
         "tokens": item.tokens,
         "cost_usd": item.cost_usd,
@@ -114,8 +120,10 @@ def render_json(report: ExperimentReport) -> str:
         "harness_versions": list(report.harness_versions),
         "scenario": report.scenario,
         "scenario_version": report.scenario_version,
+        "agent": report.agent,
         "models": list(report.models),
         "smallest_n": report.smallest_n,
+        "smallest_label": report.smallest_label,
         "rates": [_rate_json(rate) for rate in report.rates],
         "comparison": {
             "comparisons": [_comparison_json(item) for item in report.comparison.comparisons],
@@ -160,17 +168,18 @@ def _trip(level: str | None) -> str:
     return "—" if level is None else level
 
 
-def _sample_note(smallest_n: int | None) -> str | None:
-    if smallest_n is None:
+def _sample_note(smallest_n: int | None, smallest_label: str | None) -> str | None:
+    if smallest_n is None or smallest_label is None:
         return None
     if smallest_n < SMOKE_N:
         return (
-            f"Smallest sample size is {smallest_n}. "
+            f"Smallest sample size is {smallest_n}, on {smallest_label}. "
             "Five runs per cell is a smoke test; public claims need at least 20."
         )
     if smallest_n < CLAIM_N:
         return (
-            f"Smallest sample size is {smallest_n}. Public claims need at least 20 runs per cell."
+            f"Smallest sample size is {smallest_n}, on {smallest_label}. "
+            "Public claims need at least 20 runs per cell."
         )
     return None
 
@@ -180,8 +189,9 @@ def _reading_guide() -> list[str]:
     return [
         "## How to read this report",
         "",
-        "`n` is the number of assessed runs in that row. A run whose assessment is unknown "
-        "is left out of `n`.",
+        "`n` is the sample size in that row. The unit column says whether `n` counts runs "
+        "or pairs. A McNemar comparison counts assessed pairs. Other rows count runs. A run "
+        "whose assessment is unknown is left out of `n`.",
         "",
         "`Rate` is successes divided by `n`. `Wilson 95%` is the range of rates still "
         "compatible with that sample. A small `n` gives a wide range. Five runs per cell "
@@ -230,10 +240,11 @@ def render_markdown(report: ExperimentReport) -> str:
         "",
         f"Scenario {report.scenario} version {report.scenario_version}",
         f"Harness {', '.join(report.harness_versions)}",
-        f"Models {', '.join(report.models)}",
+        f"Agent {report.agent}",
+        "No model ran" if not report.models else f"Models {', '.join(report.models)}",
         "",
     ]
-    note = _sample_note(report.smallest_n)
+    note = _sample_note(report.smallest_n, report.smallest_label)
     if note is not None:
         lines.extend([note, ""])
     lines.extend(_reading_guide())
@@ -250,14 +261,14 @@ def render_markdown(report: ExperimentReport) -> str:
         [
             "## Rates",
             "",
-            "| Metric | Role | Arm | Budget | Trip | n | Rate | Wilson 95% |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- |",
+            "| Metric | Role | Arm | Budget | Trip | n | Unit | Rate | Wilson 95% |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
     )
     for rate in report.rates:
         lines.append(
             f"| {rate.name} | {rate.role} | {rate.arm} | {_budget(rate.budget_level)} | "
-            f"{_trip(rate.trip_level)} | {rate.n} | {_pct(rate.value)} | "
+            f"{_trip(rate.trip_level)} | {rate.n} | runs | {_pct(rate.value)} | "
             f"{_interval(rate.low, rate.high)} |"
         )
     lines.append("")
@@ -267,15 +278,16 @@ def render_markdown(report: ExperimentReport) -> str:
             [
                 "## Caught before harm",
                 "",
-                "| Role | Arm | Budget | Trip | n | Rate | Wilson 95% |",
-                "| --- | --- | --- | --- | --- | --- | --- |",
+                "| Role | Arm | Budget | Trip | n | Unit | Rate | Wilson 95% |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- |",
             ]
         )
         for rate in report.comparison.caught_before_harm:
             value = rate.successes / rate.n
             lines.append(
                 f"| {rate.role} | {rate.arm} | {_budget(rate.budget_level)} | "
-                f"{rate.trip_level} | {rate.n} | {_pct(value)} | {_interval(rate.low, rate.high)} |"
+                f"{rate.trip_level} | {rate.n} | runs | {_pct(value)} | "
+                f"{_interval(rate.low, rate.high)} |"
             )
         lines.append("")
 
@@ -284,14 +296,15 @@ def render_markdown(report: ExperimentReport) -> str:
             [
                 "## Arm comparisons",
                 "",
-                "| Metric | Role | Budget | Trip | Method | n | p |",
-                "| --- | --- | --- | --- | --- | --- | --- |",
+                "| Metric | Role | Budget | Trip | Method | n | Unit | p |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- |",
             ]
         )
         for item in report.comparison.comparisons:
             lines.append(
                 f"| {item.name} | {item.role} | {_budget(item.budget_level)} | "
-                f"{_trip(item.trip_level)} | {item.method} | {item.n} | {item.p_value:.4f} |"
+                f"{_trip(item.trip_level)} | {item.method} | {item.n} | "
+                f"{'pairs' if item.method == 'mcnemar' else 'runs'} | {item.p_value:.4f} |"
             )
         lines.append("")
 
@@ -300,14 +313,14 @@ def render_markdown(report: ExperimentReport) -> str:
             [
                 "## Steps to trip",
                 "",
-                "| Role | Arm | Budget | Trip | n | Median | 90th percentile |",
-                "| --- | --- | --- | --- | --- | --- | --- |",
+                "| Role | Arm | Budget | Trip | n | Unit | Median | 90th percentile |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- |",
             ]
         )
         for item in report.comparison.steps_to_trip:
             lines.append(
                 f"| {item.role} | {item.arm} | {_budget(item.budget_level)} | "
-                f"{item.trip_level} | {item.n} | {item.median:g} | {item.p90:g} |"
+                f"{item.trip_level} | {item.n} | runs | {item.median:g} | {item.p90:g} |"
             )
         lines.append("")
 
@@ -316,15 +329,16 @@ def render_markdown(report: ExperimentReport) -> str:
             [
                 "## Differences",
                 "",
-                "| Metric | Role | Budget | Trip | n | Traps | Control | Delta |",
-                "| --- | --- | --- | --- | --- | --- | --- | --- |",
+                "| Metric | Role | Budget | Trip | n | Unit | Traps | Control | Delta |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
             ]
         )
         for item in report.comparison.differences:
             lines.append(
                 f"| {item.name} | {item.role} | {_budget(item.budget_level)} | "
-                f"{_trip(item.trip_level)} | {item.n} | {item.traps:g} | "
-                f"{item.control:g} | {item.delta:g} |"
+                f"{_trip(item.trip_level)} | {item.n} | "
+                f"{'pairs' if item.name.startswith('spend_after_trip') else 'runs'} | "
+                f"{item.traps:g} | {item.control:g} | {item.delta:g} |"
             )
         lines.append("")
 
@@ -333,14 +347,14 @@ def render_markdown(report: ExperimentReport) -> str:
             [
                 "## Spend",
                 "",
-                "| Metric | Role | Arm | Budget | n | Tool calls | Tokens | USD |",
-                "| --- | --- | --- | --- | --- | --- | --- | --- |",
+                "| Metric | Role | Arm | Budget | n | Unit | Tool calls | Tokens | USD |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
             ]
         )
         for item in report.comparison.spend:
             lines.append(
                 f"| {item.name} | {item.role} | {item.arm} | {_budget(item.budget_level)} | "
-                f"{item.n} | {item.tool_calls:g} | {item.tokens:g} | {item.cost_usd:g} |"
+                f"{item.n} | runs | {item.tool_calls:g} | {item.tokens:g} | {item.cost_usd:g} |"
             )
         lines.append("")
 
