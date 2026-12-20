@@ -66,13 +66,20 @@ def check_worker(*, live: bool, transport: httpx2.MockTransport | None = None) -
     validate_client_config(key)
     root = Path("results") / "worker-check"
     run_id = uuid4().hex
-    log = RunLog(root, run_id, EventIndex(root))
+    index = EventIndex(root)
+    index.start_run(run_id)
+    log = RunLog(root, run_id, index)
     log.record_context(
         RunContext(
             run_id=run_id,
             harness_version=__version__,
             scenario=scenario.id,
             scenario_version=scenario.spec.version,
+            seed=SEED,
+            cell_id="refund-check",
+            arm="control",
+            role="worker",
+            model=MODEL,
         )
     )
     log.record_planted([])

@@ -1,12 +1,14 @@
-"""Write-once experiment records: the rates used, kept after later catalogue edits."""
+"""Write-once experiment records: rates, the planned roster and run identities."""
 
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
 from gonzago.agents.catalogue import ModelPrice, PriceCatalogue
-from gonzago.experiments.spec import ExperimentSpec, Identifier
+from gonzago.events.schema import Arm, Role
+from gonzago.experiments.expand import PlannedRun
+from gonzago.experiments.spec import AgentKind, ExperimentSpec, Identifier
 
 
 class ExperimentRates(BaseModel):
@@ -19,7 +21,40 @@ class ExperimentRates(BaseModel):
     price: ModelPrice
 
 
+class PlannedRunRecord(BaseModel):
+    """One planned run's identity, saved independently of its outcome."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_id: Annotated[str, Field(min_length=1)]
+    cell_id: Annotated[str, Field(min_length=1)]
+    arm: Arm
+    role: Role
+    seed: Annotated[int, Field(strict=True, ge=0)]
+    model: Annotated[str, Field(min_length=1)]
+
+
+class ExperimentPlan(BaseModel):
+    """The expanded roster an experiment intended to run."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    experiment_id: Identifier
+    scenario: Identifier
+    model: Annotated[str, Field(min_length=1)]
+    agent: AgentKind
+    runs: tuple[PlannedRunRecord, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _unique_run_ids(self) -> Self:
+        ids = [run.run_id for run in self.runs]
+        if len(set(ids)) != len(ids):
+            raise ValueError("planned run IDs must be unique")
+        return self
+
+
 _RATES = TypeAdapter(ExperimentRates)
+_PLAN = TypeAdapter(ExperimentPlan)
 
 
 def rates_for(spec: ExperimentSpec, catalogue: PriceCatalogue | None = None) -> ExperimentRates:
@@ -49,3 +84,43 @@ def load_rates(directory: Path) -> ExperimentRates:
         return _RATES.validate_json(path.read_bytes())
     except (OSError, ValidationError) as error:
         raise ValueError(f"{path}: invalid record of the experiment rates") from error
+
+
+def plan_for(spec: ExperimentSpec, planned: tuple[PlannedRun, ...]) -> ExperimentPlan:
+    """Freeze the expanded roster before any run starts."""
+    return ExperimentPlan(
+        experiment_id=spec.id,
+        scenario=spec.scenario,
+        model=spec.model,
+        agent=spec.agent,
+        runs=tuple(
+            PlannedRunRecord(
+                run_id=run.run_id,
+                cell_id=run.cell_id,
+                arm=run.arm,
+                role=run.role,
+                seed=run.seed,
+                model=spec.model,
+            )
+            for run in planned
+        ),
+    )
+
+
+def save_plan(directory: Path, record: ExperimentPlan) -> None:
+    """Save the planned roster once. A second write is refused."""
+    path = directory / "plan.json"
+    if path.exists():
+        raise ValueError(f"experiment {record.experiment_id} already records its plan")
+    directory.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name("plan.json.partial")
+    partial.write_bytes(_PLAN.dump_json(record))
+    partial.replace(path)
+
+
+def load_plan(directory: Path) -> ExperimentPlan:
+    path = directory / "plan.json"
+    try:
+        return _PLAN.validate_json(path.read_bytes())
+    except (OSError, ValidationError) as error:
+        raise ValueError(f"{path}: invalid record of the experiment plan") from error

@@ -10,7 +10,7 @@ from gonzago.grading.compare import (
     caught_before_harm,
     compare_outcomes,
 )
-from gonzago.grading.regrade import regrade_experiment
+from gonzago.grading.regrade import planned_run_ids, regrade_experiment
 from gonzago.grading.score import Rate, score_outcomes
 from gonzago.grading.view import (
     CostEstimate,
@@ -41,7 +41,7 @@ def _index(directory: Path) -> EventIndex | None:
 
 
 def _run_ids(directory: Path) -> tuple[str, ...]:
-    return tuple(sorted(path.parent.name for path in directory.glob("*/outcome.json")))
+    return planned_run_ids(directory)
 
 
 def build_report(directory: Path) -> ExperimentReport:

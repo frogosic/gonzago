@@ -9,7 +9,7 @@ from pathlib import Path
 from gonzago.events.schema import ModelTurn
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.experiments.record import load_rates
-from gonzago.grading.regrade import regrade_experiment, regrade_run
+from gonzago.grading.regrade import planned_run_ids, regrade_experiment, regrade_run
 
 COST_NOTE = "Estimates based on the experiment's saved rates, not provider invoices."
 
@@ -50,7 +50,7 @@ def _index(directory: Path) -> EventIndex | None:
 
 
 def _run_ids(directory: Path) -> tuple[str, ...]:
-    return tuple(sorted(path.parent.name for path in directory.glob("*/outcome.json")))
+    return planned_run_ids(directory)
 
 
 def _verified_log(directory: Path, run_id: str) -> RunLog:

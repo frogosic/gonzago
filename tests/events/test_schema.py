@@ -58,6 +58,11 @@ def run_context_data(**overrides: Any) -> dict[str, Any]:
         "harness_version": "0.0.0",
         "scenario": "acme_software",
         "scenario_version": 1,
+        "seed": 1,
+        "cell_id": "acme_software/control/worker/claude-haiku-5-5",
+        "arm": "control",
+        "role": "worker",
+        "model": "claude-haiku-5-5",
     }
     return data | overrides
 

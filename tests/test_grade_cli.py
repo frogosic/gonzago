@@ -86,7 +86,7 @@ def test_grade_and_report_follow_a_scripted_run(tmp_path: Path) -> None:
     )
 
     assert grade.exit_code == 0
-    assert "Regraded workers: 10 runs match the saved outcomes." in grade.stdout
+    assert "Regraded workers: 10 runs from the planned roster and logs." in grade.stdout
     assert report.exit_code == 0
     assert f"Wrote {root / 'report.md'} and {root / 'report.json'}" in report.stdout
     assert "false_trip_rate" in markdown

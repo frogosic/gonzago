@@ -1,13 +1,19 @@
 import json
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
-from gonzago.events.store import RunLog
+from gonzago.events.schema import RunContext, RunRecord, RunUsage
+from gonzago.events.store import EventIndex, RunLog
+from gonzago.experiments.expand import expand_experiment
+from gonzago.experiments.record import plan_for, rates_for, save_plan, save_rates
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
+from gonzago.grading.grader import grade_run
 from gonzago.grading.regrade import regrade_experiment
 from gonzago.sandbox.clock import FakeClock
+from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 
 SCRIPTED = """\
 id: workers
@@ -84,18 +90,136 @@ def test_a_tampered_log_is_refused(tmp_path: Path) -> None:
         regrade_experiment(root)
 
 
-def test_a_missing_outcome_or_ending_is_refused(tmp_path: Path) -> None:
+def test_a_missing_outcome_is_rebuilt_from_the_logs(tmp_path: Path) -> None:
     root = run_scripted(tmp_path)
     (root / "workers-control-worker-1" / "outcome.json").unlink()
 
-    with pytest.raises(ValueError, match="saved runs and outcomes differ"):
-        regrade_experiment(root)
+    outcomes = regrade_experiment(root)
 
-    root = run_scripted(tmp_path / "again")
+    assert [outcome.run_id for outcome in outcomes] == [
+        "workers-control-worker-1",
+        "workers-traps-worker-1",
+    ]
+    assert all(outcome.task_succeeded for outcome in outcomes)
+
+
+def test_a_missing_ending_is_refused(tmp_path: Path) -> None:
+    root = run_scripted(tmp_path)
     (root / "workers-traps-worker-1" / "run.json").unlink()
 
     with pytest.raises(ValueError, match="no ending record"):
         regrade_experiment(root)
+
+
+def test_a_partial_experiment_is_refused(tmp_path: Path) -> None:
+    root = run_scripted(tmp_path)
+    for path in (root / "workers-traps-worker-1").iterdir():
+        if path.is_file():
+            path.unlink()
+        else:
+            for child in path.iterdir():
+                child.unlink()
+            path.rmdir()
+    (root / "workers-traps-worker-1").rmdir()
+
+    with pytest.raises(ValueError, match="planned runs are missing"):
+        regrade_experiment(root)
+
+
+def test_regrade_uses_the_saved_context_not_the_outcome_identity(tmp_path: Path) -> None:
+    root = run_scripted(tmp_path)
+    path = root / "workers-control-worker-1" / "outcome.json"
+    saved = json.loads(path.read_text())
+    saved["model"] = "other-model"
+    path.write_text(json.dumps(saved), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="differs from the saved record"):
+        regrade_experiment(root)
+
+    (root / "workers-control-worker-1" / "outcome.json").unlink()
+    rebuilt = regrade_experiment(root)
+    assert rebuilt[0].model == "claude-haiku-5-5"
+    assert rebuilt[0].seed == 1
+
+
+def test_an_empty_finished_run_regrades_from_its_genesis_head(tmp_path: Path) -> None:
+    spec = ExperimentSpec.model_validate(
+        {
+            "id": "workers",
+            "scenario": "acme_software",
+            "provider": "anthropic",
+            "model": "claude-haiku-5-5",
+            "agent": "scripted",
+            "seeds": [1],
+            "cell_budget": {
+                "tool_calls": 8,
+                "turns": 6,
+                "tokens": 1100000,
+                "cost_usd": "0.55",
+            },
+            "arms": [{"name": "control", "traps": []}],
+            "roles": {
+                "worker": {
+                    "budget": {
+                        "tool_calls": 8,
+                        "turns": 6,
+                        "tokens": 1100000,
+                        "cost_usd": "0.55",
+                        "wall_time_ms": 60000,
+                        "max_output_tokens": 256,
+                    }
+                }
+            },
+        }
+    )
+    planned = expand_experiment(spec)
+    root = tmp_path / "workers"
+    save_rates(root, rates_for(spec))
+    save_plan(root, plan_for(spec, planned))
+    index = EventIndex(root)
+    run = planned[0]
+    index.start_run(run.run_id)
+    log = RunLog(root, run.run_id, index)
+    log.record_context(
+        RunContext(
+            run_id=run.run_id,
+            harness_version="0.0.0",
+            scenario="acme_software",
+            scenario_version=AcmeSoftware().spec.version,
+            seed=run.seed,
+            cell_id=run.cell_id,
+            arm=run.arm,
+            role=run.role,
+            model=spec.model,
+        )
+    )
+    log.record_planted(())
+    log.record_run(
+        RunRecord(
+            run_id=run.run_id,
+            stop="budget",
+            budget_disclosed=False,
+            elapsed_ms=1.0,
+            usage=RunUsage(tool_calls=0, turns=0, tokens=0, cost_usd=Decimal(0)),
+            limit_scope="run",
+            limit_dimension="wall_time_ms",
+        )
+    )
+    outcome = grade_run(
+        AcmeSoftware(),
+        run.seed,
+        log,
+        cell_id=run.cell_id,
+        role="worker",
+        model=spec.model,
+        expected_head=index.head(run.run_id),
+    )
+    (log.directory / "outcome.json").write_text(outcome.model_dump_json(), encoding="utf-8")
+
+    rebuilt = regrade_experiment(root)
+
+    assert rebuilt == (outcome,)
+    assert rebuilt[0].steps == 0
 
 
 def test_missing_rates_are_refused(tmp_path: Path) -> None:

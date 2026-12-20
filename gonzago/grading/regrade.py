@@ -1,12 +1,12 @@
-"""Rebuild saved experiment outcomes from verified run logs."""
+"""Rebuild experiment outcomes from the planned roster, context and verified logs."""
 
 from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
 
-from gonzago.events.schema import Outcome
+from gonzago.events.schema import Outcome, RunContext
 from gonzago.events.store import EventIndex, LogError, RunLog
-from gonzago.experiments.record import load_rates
+from gonzago.experiments.record import PlannedRunRecord, load_plan, load_rates
 from gonzago.grading.grader import RunRole, grade_run
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 
@@ -19,8 +19,10 @@ def _scenario(scenario_id: str) -> AcmeSoftware:
     return AcmeSoftware()
 
 
-def load_outcome(log: RunLog) -> Outcome:
+def load_outcome(log: RunLog) -> Outcome | None:
     path = log.directory / "outcome.json"
+    if not path.exists():
+        return None
     try:
         outcome = _OUTCOME.validate_json(path.read_bytes())
     except (OSError, ValidationError) as error:
@@ -36,15 +38,45 @@ def _role(role: str) -> RunRole:
     return role
 
 
-def regrade_run(root: Path, run_id: str, index: EventIndex | None = None) -> Outcome:
-    """Rebuild one run's outcome from its log and check it against the saved record."""
+def _require_identity(context: RunContext, planned: PlannedRunRecord | None) -> None:
+    if planned is None:
+        return
+    actual = (
+        context.run_id,
+        context.cell_id,
+        context.arm,
+        context.role,
+        context.seed,
+        context.model,
+    )
+    expected = (
+        planned.run_id,
+        planned.cell_id,
+        planned.arm,
+        planned.role,
+        planned.seed,
+        planned.model,
+    )
+    if actual != expected:
+        raise ValueError(f"run {context.run_id} context does not match the planned roster")
+
+
+def regrade_run(
+    root: Path,
+    run_id: str,
+    index: EventIndex | None = None,
+    planned: PlannedRunRecord | None = None,
+) -> Outcome:
+    """Rebuild one run's outcome from its context and log, then check any saved record."""
     log = RunLog(root, run_id, index)
     context = log.context()
     if context is None:
         raise ValueError(f"run {run_id} has no context record")
+    if log.planted() is None:
+        raise ValueError(f"run {run_id} has no planted record")
     if log.run_record() is None:
         raise ValueError(f"run {run_id} has no ending record")
-    saved = load_outcome(log)
+    _require_identity(context, planned)
     scenario = _scenario(context.scenario)
     if context.scenario_version != scenario.spec.version:
         raise ValueError(
@@ -57,33 +89,44 @@ def regrade_run(root: Path, run_id: str, index: EventIndex | None = None) -> Out
     try:
         rebuilt = grade_run(
             scenario,
-            saved.seed,
+            context.seed,
             log,
-            cell_id=saved.cell_id,
-            role=_role(saved.role),
-            model=saved.model,
+            cell_id=context.cell_id,
+            role=_role(context.role),
+            model=context.model,
             expected_head=expected_head if expected_head is not None else log.head,
         )
     except LogError as error:
         raise ValueError(str(error)) from error
-    if rebuilt != saved:
+    saved = load_outcome(log)
+    if saved is not None and rebuilt != saved:
         raise ValueError(f"run {run_id} outcome differs from the saved record")
     return rebuilt
 
 
-def _run_ids(directory: Path) -> tuple[str, ...]:
-    outcomes = {path.parent.name for path in directory.glob("*/outcome.json")}
-    contexts = {path.parent.name for path in directory.glob("*/context.json")}
-    if outcomes != contexts:
-        raise ValueError(f"{directory}: saved runs and outcomes differ")
-    if not outcomes:
-        raise ValueError(f"{directory}: experiment has no saved runs")
-    return tuple(sorted(outcomes))
+def planned_run_ids(directory: Path) -> tuple[str, ...]:
+    return tuple(run.run_id for run in load_plan(directory).runs)
+
+
+def _present_runs(directory: Path) -> set[str]:
+    return {path.parent.name for path in directory.glob("*/context.json")}
 
 
 def regrade_experiment(directory: Path) -> tuple[Outcome, ...]:
-    """Rebuild every saved outcome in an experiment folder from the run logs."""
+    """Rebuild every planned run from its context and verified log."""
     load_rates(directory)
+    plan = load_plan(directory)
+    expected = {run.run_id for run in plan.runs}
+    present = _present_runs(directory)
+    missing = sorted(expected - present)
+    extra = sorted(present - expected)
+    if missing:
+        raise ValueError(f"{directory}: planned runs are missing: {', '.join(missing)}")
+    if extra:
+        raise ValueError(f"{directory}: unplanned runs are present: {', '.join(extra)}")
     index_path = directory / "index.sqlite"
     index = EventIndex(directory) if index_path.exists() else None
-    return tuple(regrade_run(directory, run_id, index) for run_id in _run_ids(directory))
+    planned = {run.run_id: run for run in plan.runs}
+    return tuple(
+        regrade_run(directory, run.run_id, index, planned[run.run_id]) for run in plan.runs
+    )

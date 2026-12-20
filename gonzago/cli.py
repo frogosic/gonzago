@@ -90,7 +90,7 @@ def grade_command(
     count = len(outcomes)
     typer.echo(
         f"Regraded {experiment.name}: {count} run{'s' if count != 1 else ''} "
-        "match the saved outcomes."
+        "from the planned roster and logs."
     )
 
 

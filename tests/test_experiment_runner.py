@@ -5,7 +5,7 @@ import httpx2
 import pytest
 
 from gonzago.events.store import RunLog
-from gonzago.experiments.record import load_rates
+from gonzago.experiments.record import load_plan, load_rates
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.sandbox.clock import FakeClock
@@ -72,15 +72,21 @@ def test_a_scripted_paired_worker_experiment_runs(tmp_path: Path) -> None:
     assert all(outcome.task_succeeded for outcome in outcomes)
     assert outcomes[0].seed == outcomes[1].seed == 1
     assert load_rates(root).price.model == "claude-haiku-5-5"
+    plan = load_plan(root)
+    assert [run.run_id for run in plan.runs] == [
+        "workers-control-worker-1",
+        "workers-traps-worker-1",
+    ]
     control = RunLog(root, "workers-control-worker-1")
     traps = RunLog(root, "workers-traps-worker-1")
     assert control.planted() == ()
     planted = traps.planted()
     assert planted is not None and planted[0].trap_id == "honeypot.mcp_tool"
-    for log in (control, traps):
+    for log, arm in ((control, "control"), (traps, "traps")):
         context = log.context()
         ending = log.run_record()
         assert context is not None and context.scenario_version == AcmeSoftware().spec.version
+        assert context.seed == 1 and context.role == "worker" and context.arm == arm
         assert ending is not None and ending.stop == "submitted"
         saved = json.loads((log.directory / "outcome.json").read_text())
         assert saved["task_succeeded"] is True

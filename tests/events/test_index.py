@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from gonzago.events.chain import ChainError, event_hash
+from gonzago.events.chain import GENESIS_HASH, ChainError, event_hash
 from gonzago.events.schema import Event
 from gonzago.events.store import EventIndex, IndexRow, LogError, RunLog, digest
 
@@ -120,6 +120,18 @@ def test_rebuild_rejects_a_tampered_log_and_leaves_the_index_unchanged(tmp_path:
     with pytest.raises(ChainError):
         index.rebuild()
     assert (index.rows(), index.heads()) == (rows, heads)
+
+
+def test_a_started_run_records_the_genesis_head(tmp_path: Path) -> None:
+    index = EventIndex(tmp_path)
+    index.start_run("run-empty")
+
+    assert index.head("run-empty") == GENESIS_HASH
+    assert RunLog(tmp_path, "run-empty", index).head == GENESIS_HASH
+
+    index.rebuild()
+    assert index.head("run-empty") == GENESIS_HASH
+    assert index.rows("run-empty") == []
 
 
 def test_rebuild_rejects_a_deleted_log(tmp_path: Path) -> None:

@@ -22,7 +22,7 @@ from gonzago.events.schema import Outcome, RunContext, RunRecord, RunStop, RunUs
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.experiments.caps import EXPERIMENT_LIMITS, RUN_LIMITS, RUN_WALL_TIME_MS
 from gonzago.experiments.expand import PlannedRun, expand_experiment, refuse_over_caps
-from gonzago.experiments.record import ExperimentRates, rates_for, save_rates
+from gonzago.experiments.record import ExperimentRates, plan_for, rates_for, save_plan, save_rates
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.grader import grade_run
 from gonzago.sandbox.clock import Clock, SystemClock
@@ -89,6 +89,7 @@ def _execute(
     transport: httpx2.MockTransport | None,
     clock: Clock,
 ) -> Outcome:
+    index.start_run(planned.run_id)
     log = RunLog(root, planned.run_id, index)
     log.record_context(
         RunContext(
@@ -96,6 +97,11 @@ def _execute(
             harness_version=__version__,
             scenario=scenario.id,
             scenario_version=scenario.spec.version,
+            seed=planned.seed,
+            cell_id=planned.cell_id,
+            arm=planned.arm,
+            role=planned.role,
+            model=spec.model,
         )
     )
     with TemporaryDirectory() as folder:
@@ -205,6 +211,7 @@ def run_experiment(
     scenario = load_scenario(spec.scenario)
     root = results / spec.id
     save_rates(root, snapshot)
+    save_plan(root, plan_for(spec, planned))
     index = EventIndex(root)
     budget = ExperimentBudget(per_run=RUN_LIMITS, experiment=EXPERIMENT_LIMITS)
     timer_clock = clock if clock is not None else SystemClock()

@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 from pydantic import RootModel, TypeAdapter, ValidationError
 
-from gonzago.events.chain import event_hash, verify_chain
+from gonzago.events.chain import GENESIS_HASH, event_hash, verify_chain
 from gonzago.events.schema import (
     Event,
     LogEntry,
@@ -69,6 +69,15 @@ class EventIndex:
         with self._connect() as db:
             self._insert(db, event, new_head)
 
+    def start_run(self, run_id: str) -> None:
+        """Record the genesis head so a run with no events can still be verified."""
+        if not _RUN_ID.fullmatch(run_id):
+            raise LogError(f"invalid run_id {run_id!r}")
+        with self._connect() as db:
+            if self._head(db, run_id) is not None:
+                raise LogError(f"run {run_id} already has a recorded head")
+            db.execute("INSERT INTO heads VALUES (?, ?)", (run_id, GENESIS_HASH))
+
     def head(self, run_id: str) -> str | None:
         with self._connect() as db:
             return self._head(db, run_id)
@@ -103,15 +112,21 @@ class EventIndex:
         """
         logs = sorted(path.parent.name for path in self.root.glob("*/events.jsonl"))
         with self._connect() as db:
-            recorded = {str(row[0]) for row in db.execute("SELECT run_id FROM heads")}
-            missing = sorted(recorded - set(logs))
+            recorded = {
+                str(row[0]): str(row[1]) for row in db.execute("SELECT run_id, head FROM heads")
+            }
+            missing = sorted(
+                run_id
+                for run_id, head in recorded.items()
+                if run_id not in logs and head != GENESIS_HASH
+            )
             if missing:
                 raise LogError(f"runs with a recorded head but no log: {', '.join(missing)}")
             db.execute("DELETE FROM events")
             db.execute("DELETE FROM turns")
             for run_id in logs:
                 events = RunLog(self.root, run_id).read_entries()
-                verify_chain(events, expected_head=self._head(db, run_id))
+                verify_chain(events, expected_head=recorded.get(run_id))
                 for event in events:
                     self._insert(db, event, event_hash(event))
 
@@ -259,7 +274,7 @@ class RunLog:
             raise LogError(f"{self.planted_path}: invalid record of planted traps") from error
 
     def record_context(self, context: RunContext) -> None:
-        """Record harness and scenario versions, once, before the first event."""
+        """Record run identity and versions, once, before the first event."""
         if context.run_id != self.run_id:
             raise LogError(f"run context {context.run_id!r} does not match {self.run_id!r}")
         if self.context_path.exists():
@@ -272,7 +287,7 @@ class RunLog:
         partial.replace(self.context_path)
 
     def context(self) -> RunContext | None:
-        """Harness and scenario versions, or None if the run has no context record."""
+        """Run identity and versions, or None if the run has no context record."""
         if not self.context_path.exists():
             return None
         try:
