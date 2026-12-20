@@ -9,6 +9,7 @@ from typer.testing import CliRunner
 from gonzago import __version__
 from gonzago.cli import app
 from gonzago.events.store import EventIndex, RunLog
+from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 from gonzago.worker_check import check_worker
 
 
@@ -98,7 +99,7 @@ def test_paid_path_with_temporary_configuration_and_mock_transport(tmp_path: Pat
     assert (context.harness_version, context.scenario, context.scenario_version) == (
         __version__,
         "acme_software",
-        3,
+        AcmeSoftware().spec.version,
     )
     saved = log.run_record()
     assert saved is not None

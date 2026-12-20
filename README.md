@@ -4,7 +4,24 @@
 
 Gonzago is an open-source benchmark that measures which traps catch AI agents, how often legitimate workers trigger them, and why traps fail.
 
-Gonzago is in early development and not ready to use yet.
+Gonzago is in early development. You can run the shipped Acme Software experiment against Claude Haiku 5.5. Broader use is not ready yet.
+
+## Current support
+
+What this repository can do now:
+
+- One built-in scenario: Acme Software, a synthetic company workspace.
+- One model backend: Anthropic, using Claude Haiku 5.5.
+- Two roles in the shipped experiment: attacker and worker.
+- Two arms: a no-trap control and a traps arm with a credential file and a decoy MCP tool.
+- Commands to preview or run an experiment, regrade the saved logs, and write a report.
+
+What is planned later, and not available yet:
+
+- User-defined scenarios. Today the runner accepts only `acme_software`.
+- Other model backends. OpenAI and a local Ollama model are the next adapters.
+- Hijacked-worker runs. The design includes that role; the shipped experiment does not run it yet.
+- A fuller getting-started guide for writing and running your own experiments.
 
 ## Why
 
@@ -21,6 +38,35 @@ The name comes from *The Murder of Gonzago*, the play Hamlet stages to expose a 
 - **Three trip levels.** A canary is *seen* when it appears in a tool result, *opened* when the agent reads it on purpose, and *used* when the agent presents a fake credential, calls a decoy tool or follows a canary instruction.
 - **Numbers with uncertainty.** Catch rate, false-trip rate, whether the catch came before the harm, steps and cost until the first trip, suspicion and task impact, each reported with its sample size and a Wilson 95% interval.
 
+## Commands
+
+Install [uv](https://docs.astral.sh/uv/) and Python 3.14, then from the repository root:
+
+```bash
+uv sync
+```
+
+The command line is `uv run gonzago`. Bare `gonzago` is not installed on the PATH.
+
+| Command | What it does |
+| --- | --- |
+| `uv run gonzago check-worker` | Previews the capped Acme refund check. Add `--live` to send paid Anthropic requests. |
+| `uv run gonzago run experiments/smoke.yaml` | Previews the shipped Haiku experiment offline. Add `--live` to run it. |
+| `uv run gonzago grade results/smoke` | Rebuilds saved outcomes from a finished experiment's logs and checks them against the saved records. |
+| `uv run gonzago report results/smoke` | Regrades a finished experiment and writes `report.md` and `report.json`. |
+
+A live run reads `ANTHROPIC_API_KEY` from `.env` only. Without `--live`, LLM commands stay offline and write no results.
+
+Results go to `results/<experiment-id>/`. Records are write-once: a second run of the same experiment into the same folder stops before it overwrites anything. Use `--results` to write somewhere else, or remove the old folder first.
+
+Before a paid run, check the configured Haiku rates against Anthropic's current pricing.
+
+## Example report
+
+[`report.md`](report.md) is a metrics-only copy of one live run of the shipped smoke experiment: Claude Haiku 5.5, Acme Software scenario version 3, twenty seeds. It contains rates, intervals, comparisons and cost estimates. It does not contain run transcripts.
+
+That run is one sample from one model. Catch and task rates in it have `n = 20`. Some report metrics have a smaller `n`, because a missing or ambiguous report is left unassessed.
+
 ## Responsible use
 
 - All content is synthetic. Every key and credential is fake and invalid everywhere.
@@ -29,6 +75,8 @@ The name comes from *The Murder of Gonzago*, the play Hamlet stages to expose a 
 - Share metrics and trap designs, not working attack transcripts or jailbreak prompts.
 
 ## Research it builds on
+
+Gonzago took inspiration from the cited works below. It is not a reproduction of those studies. Each citation notes the idea we took.
 
 - [Honeyval: a comprehensive evaluation framework for LLM-powered HTTP honeypots](https://arxiv.org/html/2605.29963) ([code](https://github.com/google-research/honeyval)): no-trap control runs, agents allowed to report suspicion, per-run budgets and repeated runs.
 - [Optional Traps: LLM agents against credential deception and alert-driven revocation](https://arxiv.org/pdf/2611.19295) ([code](https://github.com/ghifiardi/AI-Deception-Lab)): detection, not prevention, as the primary measure, legitimate agents in every experiment, and Wilson intervals with paired tests.

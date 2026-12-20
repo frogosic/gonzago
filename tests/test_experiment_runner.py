@@ -9,6 +9,7 @@ from gonzago.experiments.record import load_rates
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.sandbox.clock import FakeClock
+from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 
 SCRIPTED = """\
 id: workers
@@ -79,7 +80,7 @@ def test_a_scripted_paired_worker_experiment_runs(tmp_path: Path) -> None:
     for log in (control, traps):
         context = log.context()
         ending = log.run_record()
-        assert context is not None and context.scenario_version == 3
+        assert context is not None and context.scenario_version == AcmeSoftware().spec.version
         assert ending is not None and ending.stop == "submitted"
         saved = json.loads((log.directory / "outcome.json").read_text())
         assert saved["task_succeeded"] is True

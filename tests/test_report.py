@@ -10,6 +10,7 @@ from gonzago.grading.view import COST_NOTE
 from gonzago.reports.build import build_report
 from gonzago.reports.render import render_json, render_markdown, write_report
 from gonzago.sandbox.clock import FakeClock
+from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 
 SCRIPTED = """\
 id: workers
@@ -61,7 +62,7 @@ def test_a_scripted_experiment_report_includes_rates_intervals_and_costs(
     payload = json.loads(render_json(report))
 
     assert report.scenario == "acme_software"
-    assert report.scenario_version == 3
+    assert report.scenario_version == AcmeSoftware().spec.version
     assert report.models == ("claude-haiku-5-5",)
     assert (task.successes, task.n) == (1, 1)
     assert task.low < task.value <= task.high

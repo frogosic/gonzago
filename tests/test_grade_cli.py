@@ -7,6 +7,8 @@ from typer.testing import CliRunner
 
 from gonzago.cli import app
 from gonzago.events.store import RunLog
+from gonzago.experiments.expand import expand_experiment
+from tests.shipped import SMOKE, load_smoke
 
 SCRIPTED = """\
 id: workers
@@ -38,8 +40,6 @@ roles:
       wall_time_ms: 60000
       max_output_tokens: 256
 """
-
-SMOKE = Path(__file__).resolve().parents[1] / "experiments" / "smoke.yaml"
 
 
 @pytest.fixture(autouse=True)
@@ -133,7 +133,8 @@ def test_smoke_experiment_previews_offline(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, ["run", str(SMOKE)])
 
     assert result.exit_code == 0
-    assert "Offline preflight: smoke, claude-haiku-5-5, 80 runs." in result.stdout
+    planned = expand_experiment(load_smoke())
+    assert f"Offline preflight: smoke, claude-haiku-5-5, {len(planned)} runs." in result.stdout
     assert "Only --live contacts Anthropic." in result.stdout
     assert "Prices may change or differ by account." in result.stdout
     assert not (tmp_path / "results").exists()
