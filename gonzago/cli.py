@@ -70,3 +70,43 @@ def run_command(
         typer.echo(f"Experiment stopped ({type(error).__name__}).", err=True)
         raise typer.Exit(code=1) from None
     typer.echo(summary)
+
+
+@app.command("grade")
+def grade_command(
+    experiment: Annotated[Path, typer.Argument(exists=True, file_okay=False, readable=True)],
+) -> None:
+    """Rebuild saved outcomes from a finished experiment's logs."""
+    from gonzago.grading.regrade import regrade_experiment
+
+    try:
+        outcomes = regrade_experiment(experiment)
+    except ValueError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from None
+    except Exception as error:
+        typer.echo(f"Grade stopped ({type(error).__name__}).", err=True)
+        raise typer.Exit(code=1) from None
+    count = len(outcomes)
+    typer.echo(
+        f"Regraded {experiment.name}: {count} run{'s' if count != 1 else ''} "
+        "match the saved outcomes."
+    )
+
+
+@app.command("report")
+def report_command(
+    experiment: Annotated[Path, typer.Argument(exists=True, file_okay=False, readable=True)],
+) -> None:
+    """Regrade a finished experiment and write Markdown and JSON reports."""
+    from gonzago.reports.render import write_report
+
+    try:
+        markdown_path, json_path = write_report(experiment)
+    except ValueError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from None
+    except Exception as error:
+        typer.echo(f"Report stopped ({type(error).__name__}).", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(f"Wrote {markdown_path} and {json_path}")

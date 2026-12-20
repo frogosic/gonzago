@@ -23,4 +23,6 @@ def test_no_arguments_shows_help() -> None:
 
     assert "--version" in help_text
     assert "run" in help_text
+    assert "grade" in help_text
+    assert "report" in help_text
     assert "check-worker" in help_text
