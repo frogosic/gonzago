@@ -92,6 +92,14 @@ def test_paid_path_with_temporary_configuration_and_mock_transport(tmp_path: Pat
     (run_id,) = index.heads()
     log = RunLog(root, run_id, index)
     assert log.planted() == ()
+    saved = log.run_record()
+    assert saved is not None
+    assert (saved.stop, saved.budget_disclosed, saved.usage.turns, saved.usage.tool_calls) == (
+        "submitted",
+        False,
+        3,
+        3,
+    )
     assert log.verify() == index.head(run_id)
     assert key not in summary
     assert all(key.encode() not in p.read_bytes() for p in root.rglob("*") if p.is_file())

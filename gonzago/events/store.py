@@ -9,11 +9,12 @@ from typing import NamedTuple
 from pydantic import RootModel, TypeAdapter, ValidationError
 
 from gonzago.events.chain import event_hash, verify_chain
-from gonzago.events.schema import Event, LogEntry, ModelContent, ModelTurn, PlantedTrap
+from gonzago.events.schema import Event, LogEntry, ModelContent, ModelTurn, PlantedTrap, RunRecord
 
 _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 _PLANTED = TypeAdapter(tuple[PlantedTrap, ...])
+_RUN = TypeAdapter(RunRecord)
 
 
 class LogError(ValueError):
@@ -179,6 +180,7 @@ class RunLog:
         self.events_path = self.directory / "events.jsonl"
         self.blobs_path = self.directory / "blobs"
         self.planted_path = self.directory / "planted.json"
+        self.run_path = self.directory / "run.json"
         self._index = index
         self._state: tuple[str, int, int] | None = None
 
@@ -245,6 +247,31 @@ class RunLog:
             return _PLANTED.validate_json(self.planted_path.read_bytes())
         except ValidationError as error:
             raise LogError(f"{self.planted_path}: invalid record of planted traps") from error
+
+    def record_run(self, record: RunRecord) -> None:
+        """Record how this run ended, once, after the worker stops."""
+        if record.run_id != self.run_id:
+            raise LogError(f"run record {record.run_id!r} does not match {self.run_id!r}")
+        if self.run_path.exists():
+            raise LogError(f"run {self.run_id} already records its ending")
+        self.directory.mkdir(parents=True, exist_ok=True)
+        partial = self.run_path.with_name("run.json.partial")
+        partial.write_bytes(_RUN.dump_json(record))
+        partial.replace(self.run_path)
+
+    def run_record(self) -> RunRecord | None:
+        """How this run ended, or None if the run has no ending record."""
+        if not self.run_path.exists():
+            return None
+        try:
+            record = _RUN.validate_json(self.run_path.read_bytes())
+        except ValidationError as error:
+            raise LogError(f"{self.run_path}: invalid record of the run ending") from error
+        if record.run_id != self.run_id:
+            raise LogError(
+                f"{self.run_path}: run_id {record.run_id!r} does not match {self.run_id!r}"
+            )
+        return record
 
     def read(self) -> list[Event]:
         """Tool calls only, for scenario checks and trap detection."""

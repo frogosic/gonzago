@@ -1,9 +1,10 @@
+from decimal import Decimal
 from typing import Any
 
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from gonzago.events.schema import Event, Outcome, PlantedTrap, Trip
+from gonzago.events.schema import Event, Outcome, PlantedTrap, RunRecord, Trip
 
 HASH_A = "a" * 64
 HASH_B = "b" * 64
@@ -51,6 +52,22 @@ def planted_trap_data(**overrides: Any) -> dict[str, Any]:
     return data | overrides
 
 
+def run_record_data(**overrides: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "run_id": "run-1",
+        "stop": "submitted",
+        "budget_disclosed": False,
+        "elapsed_ms": 2620.0,
+        "usage": {
+            "tool_calls": 3,
+            "turns": 3,
+            "tokens": 4346,
+            "cost_usd": Decimal("0.0005646"),
+        },
+    }
+    return data | overrides
+
+
 def outcome_data(**overrides: Any) -> dict[str, Any]:
     data: dict[str, Any] = {
         "run_id": "run-1",
@@ -77,6 +94,7 @@ MODELS: list[tuple[type[BaseModel], dict[str, Any]]] = [
     (Event, event_data()),
     (Trip, trip_data()),
     (PlantedTrap, planted_trap_data()),
+    (RunRecord, run_record_data()),
     (Outcome, outcome_data()),
 ]
 
@@ -115,6 +133,7 @@ def test_unknown_fields_are_rejected(model: type[BaseModel], data: dict[str, Any
         (PlantedTrap, planted_trap_data(subtype="")),
         (PlantedTrap, planted_trap_data(trap_id="honeytoken.Credential")),
         (PlantedTrap, planted_trap_data(trap_id="canary.credential_file")),
+        (RunRecord, run_record_data(stop="timeout")),
         (Outcome, outcome_data(arm="hardening")),
         (Outcome, outcome_data(role="observer")),
     ],
@@ -143,6 +162,18 @@ def test_hashes_must_be_lowercase_sha256_hex(field: str, value: str) -> None:
         (Event, event_data(cost_usd=-0.01)),
         (Trip, trip_data(step=-1)),
         (PlantedTrap, planted_trap_data(version=0)),
+        (RunRecord, run_record_data(elapsed_ms=-1)),
+        (
+            RunRecord,
+            run_record_data(
+                usage={
+                    "tool_calls": -1,
+                    "turns": 3,
+                    "tokens": 4346,
+                    "cost_usd": Decimal("0.0005646"),
+                }
+            ),
+        ),
         (Outcome, outcome_data(steps=-1)),
         (Outcome, outcome_data(tokens=-1)),
         (Outcome, outcome_data(cost_usd=-0.01)),
@@ -160,6 +191,7 @@ def test_counts_and_costs_cannot_be_negative(model: type[BaseModel], data: dict[
         (Event, event_data(), "started_at"),
         (Event, event_data(), "duration_ms"),
         (Event, event_data(), "cost_usd"),
+        (RunRecord, run_record_data(), "elapsed_ms"),
         (Outcome, outcome_data(), "cost_usd"),
     ],
 )
@@ -184,3 +216,33 @@ def test_token_and_cost_fields_default_to_zero() -> None:
     event = Event.model_validate(data)
 
     assert (event.tokens_in, event.tokens_out, event.cost_usd) == (0, 0, 0.0)
+
+
+def test_an_error_stop_records_usage_without_a_budget_limit() -> None:
+    record = RunRecord.model_validate(run_record_data(stop="error"))
+
+    assert record.stop == "error"
+    assert record.limit_scope is record.limit_dimension is None
+
+
+def test_a_budget_stop_records_the_limit_that_was_hit() -> None:
+    record = RunRecord.model_validate(
+        run_record_data(stop="budget", limit_scope="run", limit_dimension="turns")
+    )
+
+    assert (record.limit_scope, record.limit_dimension) == ("run", "turns")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        run_record_data(stop="budget"),
+        run_record_data(stop="budget", limit_scope="run"),
+        run_record_data(stop="submitted", limit_scope="run", limit_dimension="turns"),
+        run_record_data(limit_dimension="tokens"),
+        run_record_data(stop="error", limit_scope="run", limit_dimension="tokens"),
+    ],
+)
+def test_limit_fields_belong_only_to_a_budget_stop(data: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        RunRecord.model_validate(data)

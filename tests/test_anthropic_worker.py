@@ -107,6 +107,17 @@ def test_timeout_keeps_full_reservation(tmp_path: Path) -> None:
         )
     assert gateway.budget.usage() == HELD
     assert not tools.finished
+    assert tools.log.read_entries() == []
+    saved = tools.log.run_record()
+    assert saved is not None
+    assert (saved.stop, saved.budget_disclosed, saved.usage.turns, saved.usage.tokens) == (
+        "error",
+        False,
+        1,
+        HELD.tokens,
+    )
+    assert saved.usage.cost_usd == HELD.cost_usd
+    assert saved.limit_scope is saved.limit_dimension is None
 
 
 def test_output_overrun_stops_before_dispatch(tmp_path: Path) -> None:
@@ -127,6 +138,9 @@ def test_output_overrun_stops_before_dispatch(tmp_path: Path) -> None:
         )
     assert gateway.budget.usage().tokens == 259
     assert tools.log.next_turn == 1 and tools.log.next_step == 0
+    saved = tools.log.run_record()
+    assert saved is not None
+    assert (saved.stop, saved.usage.turns, saved.usage.tokens) == ("error", 1, 259)
 
 
 @pytest.mark.parametrize("bad", [True, 0, -1, 128_001])
@@ -142,6 +156,7 @@ def test_invalid_output_cap_is_rejected_before_reservation(tmp_path: Path, bad: 
             transport=httpx2.MockTransport(never_send),
         )
     assert gateway.budget.usage() == Usage()
+    assert tools.log.run_record() is None
 
 
 def test_missing_key_cannot_consume_budget(tmp_path: Path) -> None:

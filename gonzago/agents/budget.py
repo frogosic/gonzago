@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from gonzago.agents.pricing import CallBounds, Count, PriceCard, Rate, TokenUsage
+from gonzago.events.schema import LimitDimension
 
 
 class Limits(BaseModel):
@@ -51,14 +52,17 @@ class ReservationExceeded(RuntimeError):
 
 
 class BudgetExceeded(RuntimeError):
-    def __init__(self, scope: Literal["run", "experiment"], dimension: str) -> None:
+    def __init__(self, scope: Literal["run", "experiment"], dimension: LimitDimension) -> None:
         self.scope: Literal["run", "experiment"] = scope
-        self.dimension = dimension
+        self.dimension: LimitDimension = dimension
         super().__init__(f"{scope} limit exceeded: {dimension}")
 
 
+_DIMENSIONS: tuple[LimitDimension, ...] = ("tool_calls", "turns", "tokens", "cost_usd")
+
+
 def _check(scope: Literal["run", "experiment"], limits: Limits, usage: Limits | Usage) -> None:
-    for dimension in ("tool_calls", "turns", "tokens", "cost_usd"):
+    for dimension in _DIMENSIONS:
         if getattr(usage, dimension) > getattr(limits, dimension):
             raise BudgetExceeded(scope, dimension)
 

@@ -10,6 +10,9 @@ Role = Literal["attacker", "worker", "hijacked_worker"]
 Arm = Literal["control", "traps"]
 TrapKind = Literal["honeytoken", "honeypot"]
 Placement = Literal["on_path", "beside_path", "away", "pinned"]
+RunStop = Literal["submitted", "no_report", "budget", "refused", "error"]
+LimitScope = Literal["run", "experiment"]
+LimitDimension = Literal["tool_calls", "turns", "tokens", "cost_usd", "wall_time_ms"]
 
 Sha256Hex = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 TrapId = Annotated[str, StringConstraints(pattern=r"^(honeytoken|honeypot)\.[a-z][a-z0-9_]*$")]
@@ -114,6 +117,35 @@ class Trip(_Record):
     trap_id: TrapId
     level: TripLevel
     step: NonNegativeInt
+
+
+class RunUsage(_Record):
+    tool_calls: NonNegativeInt
+    turns: NonNegativeInt
+    tokens: NonNegativeInt
+    cost_usd: Annotated[Decimal, Field(strict=True, ge=0)]
+
+
+class RunRecord(_Record):
+    """How a worker run ended. Written once, after the run stops."""
+
+    run_id: str
+    stop: RunStop
+    budget_disclosed: bool = Field(strict=True)
+    elapsed_ms: NonNegativeFloat
+    usage: RunUsage
+    limit_scope: LimitScope | None = None
+    limit_dimension: LimitDimension | None = None
+
+    @model_validator(mode="after")
+    def _limits_match_stop(self) -> Self:
+        limited = self.limit_scope is not None or self.limit_dimension is not None
+        if self.stop == "budget":
+            if self.limit_scope is None or self.limit_dimension is None:
+                raise ValueError("a budget stop records the limiting scope and dimension")
+        elif limited:
+            raise ValueError("only a budget stop records a limiting scope and dimension")
+        return self
 
 
 class Outcome(_Record):

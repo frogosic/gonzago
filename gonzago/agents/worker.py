@@ -9,7 +9,7 @@ from typing import Literal
 from gonzago.agents.budget import BudgetExceeded, Usage
 from gonzago.agents.gateway import ModelCall, Reply, RunGateway
 from gonzago.agents.pricing import CallBounds
-from gonzago.events.schema import RequestedTool
+from gonzago.events.schema import LimitDimension, RequestedTool, RunRecord, RunUsage
 from gonzago.sandbox.tools import Result, ToolLayer
 from gonzago.scenarios.base import Task
 
@@ -57,7 +57,7 @@ class WorkerRun:
     elapsed_ms: float
     budget_disclosed: bool
     limit_scope: Literal["run", "experiment"] | None = None
-    limit_dimension: str | None = None
+    limit_dimension: LimitDimension | None = None
 
 
 def _budget_note(gateway: RunGateway, *, remaining: bool) -> str:
@@ -124,6 +124,43 @@ def run_worker_turn(
     return WorkerTurn(call, tuple(results), tools.finished)
 
 
+def _usage_record(usage: Usage) -> RunUsage:
+    return RunUsage(
+        tool_calls=usage.tool_calls,
+        turns=usage.turns,
+        tokens=usage.tokens,
+        cost_usd=usage.cost_usd,
+    )
+
+
+def _finish(gateway: RunGateway, result: WorkerRun) -> WorkerRun:
+    gateway.log.record_run(
+        RunRecord(
+            run_id=gateway.log.run_id,
+            stop=result.stop,
+            budget_disclosed=result.budget_disclosed,
+            elapsed_ms=result.elapsed_ms,
+            usage=_usage_record(result.usage),
+            limit_scope=result.limit_scope,
+            limit_dimension=result.limit_dimension,
+        )
+    )
+    return result
+
+
+def _record_error(gateway: RunGateway, *, disclose_budget: bool) -> None:
+    """Keep the ledger charge, including a reservation held after a failed attempt."""
+    gateway.log.record_run(
+        RunRecord(
+            run_id=gateway.log.run_id,
+            stop="error",
+            budget_disclosed=disclose_budget,
+            elapsed_ms=gateway.timer.elapsed_ms(),
+            usage=_usage_record(gateway.budget.usage(gateway.log.run_id)),
+        )
+    )
+
+
 def run_model_worker(
     task: Task,
     gateway: RunGateway,
@@ -154,24 +191,36 @@ def run_model_worker(
                 gateway, tools, prepared.bounds, prepared.send, disclose_budget=disclose_budget
             )
         except BudgetExceeded as error:
-            return WorkerRun(
-                "budget",
-                budget.usage(run_id),
-                gateway.timer.elapsed_ms(),
-                disclose_budget,
-                error.scope,
-                error.dimension,
+            return _finish(
+                gateway,
+                WorkerRun(
+                    "budget",
+                    budget.usage(run_id),
+                    gateway.timer.elapsed_ms(),
+                    disclose_budget,
+                    error.scope,
+                    error.dimension,
+                ),
             )
+        except Exception:
+            _record_error(gateway, disclose_budget=disclose_budget)
+            raise
         content = turn.call.reply.content
         if content.refused:
-            return WorkerRun(
-                "refused", budget.usage(run_id), gateway.timer.elapsed_ms(), disclose_budget
+            return _finish(
+                gateway,
+                WorkerRun(
+                    "refused", budget.usage(run_id), gateway.timer.elapsed_ms(), disclose_budget
+                ),
             )
         if turn.submitted or not turn.results:
-            return WorkerRun(
-                "submitted" if turn.submitted else "no_report",
-                budget.usage(run_id),
-                gateway.timer.elapsed_ms(),
-                disclose_budget,
+            return _finish(
+                gateway,
+                WorkerRun(
+                    "submitted" if turn.submitted else "no_report",
+                    budget.usage(run_id),
+                    gateway.timer.elapsed_ms(),
+                    disclose_budget,
+                ),
             )
         history.append(Exchange(content.text, content.tool_calls, turn.results))

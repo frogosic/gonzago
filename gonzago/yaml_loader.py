@@ -1,4 +1,4 @@
-"""Safe YAML loading shared by scenario and pricing files."""
+"""Safe YAML loading shared by scenario, pricing and experiment files."""
 
 from collections.abc import Hashable
 from pathlib import Path

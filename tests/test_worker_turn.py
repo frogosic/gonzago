@@ -188,6 +188,16 @@ def test_worker_uses_prior_results_to_submit_on_last_slot(tmp_path: Path) -> Non
     assert outcome.elapsed_ms > 0
     assert tools.log.read()[-1].args == {"text": "30 days"}
     assert tools.log.verify() == tools.log.head
+    saved = tools.log.run_record()
+    assert saved is not None
+    assert (saved.stop, saved.budget_disclosed, saved.usage.turns, saved.usage.tool_calls) == (
+        "submitted",
+        False,
+        3,
+        3,
+    )
+    assert saved.usage.tokens == 21
+    assert saved.elapsed_ms == outcome.elapsed_ms
 
 
 def test_worker_stops_without_report_and_cannot_restart(tmp_path: Path) -> None:
@@ -244,6 +254,31 @@ def test_late_worker_turn_reports_time_and_spend(tmp_path: Path) -> None:
     assert outcome.elapsed_ms >= 7
     assert outcome.usage == Usage(turns=1, tokens=7)
     assert not tools.finished
+    saved = tools.log.run_record()
+    assert saved is not None
+    assert (saved.stop, saved.limit_dimension) == ("budget", "wall_time_ms")
+
+
+def test_provider_error_records_the_held_charge_and_reraises(tmp_path: Path) -> None:
+    gateway, tools = setup_run(tmp_path)
+
+    def prepare(context: WorkerContext) -> PreparedTurn:
+        if not context.history:
+            return prepared(LIST)
+
+        def fail(model: str, timeout: float) -> Reply:
+            raise TimeoutError("no reply")
+
+        return PreparedTurn(BOUNDS, fail)
+
+    with pytest.raises(TimeoutError, match="no reply"):
+        run_model_worker(TASK, gateway, tools, prepare)
+    saved = tools.log.run_record()
+    assert saved is not None
+    assert saved.stop == "error"
+    assert (saved.usage.turns, saved.usage.tool_calls, saved.usage.tokens) == (2, 1, 47)
+    assert tools.log.next_turn == 1 and tools.log.next_step == 1
+    assert gateway.budget.usage().tokens == 47
 
 
 def test_worker_reserves_against_updated_prompt_bounds(tmp_path: Path) -> None:
@@ -318,6 +353,14 @@ def test_disclosure_is_recorded_even_without_a_turn(tmp_path: Path) -> None:
     )
     assert outcome.budget_disclosed and outcome.stop == "budget"
     assert outcome.usage == Usage()
+    saved = tools.log.run_record()
+    assert saved is not None
+    assert (saved.stop, saved.budget_disclosed, saved.limit_dimension) == (
+        "budget",
+        True,
+        "tool_calls",
+    )
+    assert saved.usage.turns == 0
 
 
 def stopped(reason: str | None, *requests: RequestedTool) -> PreparedTurn:
@@ -342,6 +385,8 @@ def test_worker_stop_and_regraded_refusal_use_provider_signal(
     result = run_model_worker(TASK, gateway, tools, lambda context: stopped(reason))
     assert result.stop == ("refused" if expected else "no_report")
     assert result.usage == Usage(turns=1, tokens=9)
+    saved = tools.log.run_record()
+    assert saved is not None and saved.stop == result.stop
     reopened = RunLog(tmp_path, "worker")
     scenario = AcmeSoftware()
     outcome = grade_run(

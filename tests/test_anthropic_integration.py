@@ -150,3 +150,11 @@ def test_invoice_run_from_sdk_request_to_saved_grade(
     assert outcome.arm == "control" and not outcome.trips
     assert (outcome.steps, outcome.tokens) == (expected.tool_calls, expected.tokens)
     assert outcome.cost_usd == pytest.approx(float(expected.cost_usd))
+    saved = reopened.run_record()
+    assert saved is not None
+    assert (saved.stop, saved.budget_disclosed, saved.usage.turns) == (
+        stop,
+        disclose,
+        expected.turns,
+    )
+    assert saved.usage.cost_usd == expected.cost_usd

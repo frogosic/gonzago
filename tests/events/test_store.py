@@ -1,9 +1,10 @@
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from gonzago.events.chain import GENESIS_HASH, ChainError, event_hash
-from gonzago.events.schema import Event, PlantedTrap
+from gonzago.events.schema import Event, PlantedTrap, RunRecord
 from gonzago.events.store import LogError, RunLog, digest
 
 
@@ -265,3 +266,65 @@ def test_a_corrupted_record_of_what_was_planted_is_refused(tmp_path: Path) -> No
 
     with pytest.raises(LogError, match="invalid record of planted traps"):
         log.planted()
+
+
+ENDING = RunRecord.model_validate(
+    {
+        "run_id": "run-1",
+        "stop": "submitted",
+        "budget_disclosed": False,
+        "elapsed_ms": 12.5,
+        "usage": {"tool_calls": 3, "turns": 3, "tokens": 21, "cost_usd": Decimal(0)},
+    }
+)
+
+
+def test_the_run_ending_reads_back_identically(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    log.record_run(ENDING)
+
+    assert log.run_record() == ENDING
+    assert RunLog(tmp_path, "run-1").run_record() == ENDING
+    assert sorted(path.name for path in log.directory.iterdir()) == ["run.json"]
+
+
+def test_a_run_without_an_ending_record_returns_none(tmp_path: Path) -> None:
+    assert RunLog(tmp_path, "run-1").run_record() is None
+
+
+def test_the_same_ending_is_recorded_byte_for_byte(tmp_path: Path) -> None:
+    first, second = RunLog(tmp_path, "a"), RunLog(tmp_path, "b")
+    first.record_run(ENDING.model_copy(update={"run_id": "a"}))
+    second.record_run(ENDING.model_copy(update={"run_id": "b"}))
+
+    assert first.run_record() == ENDING.model_copy(update={"run_id": "a"})
+    assert second.run_record() == ENDING.model_copy(update={"run_id": "b"})
+    assert first.run_path.read_bytes().replace(b'"run_id":"a"', b'"run_id":"b"') == (
+        second.run_path.read_bytes()
+    )
+
+
+def test_the_run_ending_is_recorded_once(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    log.record_run(ENDING)
+
+    with pytest.raises(LogError, match="already records its ending"):
+        log.record_run(ENDING.model_copy(update={"stop": "no_report"}))
+    assert log.run_record() == ENDING
+
+
+def test_a_run_ending_must_match_the_run(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+
+    with pytest.raises(LogError, match="does not match"):
+        log.record_run(ENDING.model_copy(update={"run_id": "other"}))
+    assert log.run_record() is None
+
+
+def test_a_corrupted_run_ending_is_refused(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    log.record_run(ENDING)
+    log.run_path.write_text(log.run_path.read_text().replace("submitted", "finished"))
+
+    with pytest.raises(LogError, match="invalid record of the run ending"):
+        log.run_record()
