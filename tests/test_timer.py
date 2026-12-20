@@ -17,23 +17,27 @@ class ManualClock:
 def test_deadline_includes_model_and_runner_time_but_not_local_tools() -> None:
     clock = ManualClock()
     timer = RunTimer(limit_ms=100, hard_cap_ms=200, clock=clock)
+    assert timer.limit_ms == 100
     clock.ms += 30
     assert timer.remaining_seconds() == 0.07
     with timer.local_tool():
         clock.ms += 500
         assert timer.elapsed_ms() == 30
+        assert timer.remaining_ms() == 70
     clock.ms += 10
     with timer.local_tool():
         clock.ms += 600
     assert timer.remaining_seconds() == 0.06
     clock.ms += 59.999
     assert timer.remaining_seconds() == 0.000001
+    assert timer.remaining_ms() == 0
     clock.ms += 0.001
     with pytest.raises(BudgetExceeded) as error:
         timer.remaining_seconds()
     assert (error.value.scope, error.value.dimension) == ("run", "wall_time_ms")
     clock.ms += 15
     assert timer.elapsed_ms() == 115
+    assert timer.remaining_ms() == 0
     with pytest.raises(BudgetExceeded), timer.local_tool():
         pytest.fail("expired run dispatched a tool")
 

@@ -52,7 +52,7 @@ class ReservationExceeded(RuntimeError):
 
 class BudgetExceeded(RuntimeError):
     def __init__(self, scope: Literal["run", "experiment"], dimension: str) -> None:
-        self.scope = scope
+        self.scope: Literal["run", "experiment"] = scope
         self.dimension = dimension
         super().__init__(f"{scope} limit exceeded: {dimension}")
 
@@ -99,6 +99,18 @@ class ExperimentBudget:
     def usage(self, run_id: str | None = None) -> Usage:
         with self._lock:
             return self._total if run_id is None else self._runs[run_id]
+
+    def run_limits(self, run_id: str) -> Limits:
+        """The worker's configured limits, independent of shared experiment capacity."""
+        with self._lock:
+            return self._limits[run_id]
+
+    def check_worker_capacity(self, run_id: str) -> None:
+        """A worker needs another turn and a tool slot to submit a report."""
+        with self._lock:
+            minimum = Usage(turns=1, tool_calls=1)
+            _check("run", self._limits[run_id], self._runs[run_id] + minimum)
+            _check("experiment", self._experiment, self._total + minimum)
 
     def _charge(self, run_id: str, charge: Usage) -> None:
         if self._blocked:

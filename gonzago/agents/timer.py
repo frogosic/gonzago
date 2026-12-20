@@ -25,12 +25,20 @@ class RunTimer:
         return round(self._clock.monotonic() * 1_000_000_000)
 
     def _elapsed_ns(self, now_ns: int) -> int:
-        return now_ns - self._started_ns - self._excluded_ns
+        end = now_ns if self._paused_ns is None else self._paused_ns
+        return end - self._started_ns - self._excluded_ns
+
+    @property
+    def limit_ms(self) -> int:
+        return self._limit_ns // 1_000_000
+
+    def remaining_ms(self) -> int:
+        """Whole milliseconds for display, never rounded up or negative."""
+        return max(0, self._limit_ns - self._elapsed_ns(self._now_ns())) // 1_000_000
 
     def elapsed_ms(self) -> float:
         """Include overruns so the reported duration is never capped."""
-        end = self._now_ns() if self._paused_ns is None else self._paused_ns
-        return self._elapsed_ns(end) / 1_000_000
+        return self._elapsed_ns(self._now_ns()) / 1_000_000
 
     def _remaining_ns(self, now_ns: int) -> int:
         if self._paused_ns is not None:

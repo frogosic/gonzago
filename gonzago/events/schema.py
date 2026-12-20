@@ -55,6 +55,15 @@ class ModelContent(_Record):
     tool_calls: tuple[RequestedTool, ...]
     stop_reason: str | None
 
+    @property
+    def refused(self) -> bool | None:
+        """Classify explicit provider signals, never phrases in the reply."""
+        if self.stop_reason == "refusal":
+            return True
+        if self.stop_reason in ("end_turn", "tool_use"):
+            return False
+        return None
+
 
 class ModelTurn(_Record):
     run_id: str

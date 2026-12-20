@@ -1,18 +1,24 @@
-"""One model turn and its ordered local tool results for a worker."""
+"""Sequential worker turns with ordered local tool results."""
 
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from decimal import Context, localcontext
+from typing import Literal
 
+from gonzago.agents.budget import BudgetExceeded, Usage
 from gonzago.agents.gateway import ModelCall, Reply, RunGateway
 from gonzago.agents.pricing import CallBounds
+from gonzago.events.schema import RequestedTool
 from gonzago.sandbox.tools import Result, ToolLayer
+from gonzago.scenarios.base import Task
 
 
 @dataclass(frozen=True)
 class ToolReply:
     call_id: str
     result: Result
+    budget_note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -22,6 +28,53 @@ class WorkerTurn:
     submitted: bool
 
 
+@dataclass(frozen=True)
+class Exchange:
+    text: str
+    requests: tuple[RequestedTool, ...]
+    results: tuple[ToolReply, ...]
+
+
+@dataclass(frozen=True)
+class WorkerContext:
+    prompt: str
+    tools: tuple[Result, ...]
+    history: tuple[Exchange, ...]
+
+
+@dataclass(frozen=True)
+class PreparedTurn:
+    """A trusted adapter sizes the full request locally. Only send may call a model."""
+
+    bounds: CallBounds
+    send: Callable[[str, float], Reply]
+
+
+@dataclass(frozen=True)
+class WorkerRun:
+    stop: Literal["submitted", "no_report", "budget", "refused"]
+    usage: Usage
+    elapsed_ms: float
+    budget_disclosed: bool
+    limit_scope: Literal["run", "experiment"] | None = None
+    limit_dimension: str | None = None
+
+
+def _budget_note(gateway: RunGateway, *, remaining: bool) -> str:
+    run_id = gateway.log.run_id
+    limits = gateway.budget.run_limits(run_id)
+    used = gateway.budget.usage(run_id) if remaining else Usage()
+    time_ms = gateway.timer.remaining_ms() if remaining else gateway.timer.limit_ms
+    label = "Remaining run budget" if remaining else "Run budget"
+    with localcontext(Context(prec=40)):
+        dollars = limits.cost_usd - used.cost_usd
+    return (
+        f"{label}: tool calls={limits.tool_calls - used.tool_calls}, "
+        f"model turns={limits.turns - used.turns}, tokens={limits.tokens - used.tokens}, "
+        f"{time_ms} ms excluding local tool execution, USD {dollars:f} API spend."
+    )
+
+
 @contextmanager
 def _dispatch_scope(gateway: RunGateway) -> Generator[None]:
     with gateway.timer.local_tool():
@@ -29,13 +82,7 @@ def _dispatch_scope(gateway: RunGateway) -> Generator[None]:
         yield
 
 
-def run_worker_turn(
-    gateway: RunGateway,
-    tools: ToolLayer,
-    bounds: CallBounds,
-    send: Callable[[str, float], Reply],
-) -> WorkerTurn:
-    """Dispatch only a logged, on-time reply. Budget failures stop the batch."""
+def _check_worker(gateway: RunGateway, tools: ToolLayer) -> Usage:
     if gateway.role != "worker" or tools.role != "worker" or tools.finished:
         raise ValueError("expected an unfinished worker run")
     if tools.log is not gateway.log:
@@ -43,8 +90,24 @@ def run_worker_turn(
     usage = gateway.budget.usage(gateway.log.run_id)
     if (usage.turns, usage.tool_calls) != (tools.log.next_turn, tools.log.next_step):
         raise ValueError("worker budget and log counters differ")
+    return usage
 
+
+def run_worker_turn(
+    gateway: RunGateway,
+    tools: ToolLayer,
+    bounds: CallBounds,
+    send: Callable[[str, float], Reply],
+    *,
+    disclose_budget: bool = False,
+) -> WorkerTurn:
+    """Dispatch only a logged, on-time reply. Budget failures stop the batch."""
+    if type(disclose_budget) is not bool:
+        raise ValueError("disclose_budget must be a boolean")
+    _check_worker(gateway, tools)
     call = gateway.call(bounds, send)
+    if call.reply.content.refused:
+        return WorkerTurn(call, (), False)
     requests = call.reply.content.tool_calls
     ids = {request.call_id for request in requests}
     if len(ids) != len(requests) or any(not key.strip() for key in ids):
@@ -53,7 +116,61 @@ def run_worker_turn(
     results: list[ToolReply] = []
     for request in requests:
         result = tools.call(request.name, request.args, dispatch_scope=_dispatch_scope(gateway))
-        results.append(ToolReply(request.call_id, result))
+        note = _budget_note(gateway, remaining=True) if disclose_budget else None
+        results.append(ToolReply(request.call_id, result, note))
         if tools.finished:
             break
     return WorkerTurn(call, tuple(results), tools.finished)
+
+
+def run_model_worker(
+    task: Task,
+    gateway: RunGateway,
+    tools: ToolLayer,
+    prepare: Callable[[WorkerContext], PreparedTurn],
+    *,
+    disclose_budget: bool = False,
+) -> WorkerRun:
+    """Stop on submission, refusal, a reply without tools, or a budget limit."""
+    if type(disclose_budget) is not bool:
+        raise ValueError("disclose_budget must be a boolean")
+    run_id = gateway.log.run_id
+    budget = gateway.budget
+    if _check_worker(gateway, tools) != Usage():
+        raise ValueError("expected a fresh worker run")
+
+    prompt = task.prompt
+    if disclose_budget:
+        prompt += "\n\n" + _budget_note(gateway, remaining=False)
+    history: list[Exchange] = []
+    while True:
+        try:
+            gateway.timer.remaining_seconds()
+            budget.check_worker_capacity(run_id)
+            context = WorkerContext(prompt, tuple(tools.specs()), tuple(history))
+            prepared = prepare(context)
+            turn = run_worker_turn(
+                gateway, tools, prepared.bounds, prepared.send, disclose_budget=disclose_budget
+            )
+        except BudgetExceeded as error:
+            return WorkerRun(
+                "budget",
+                budget.usage(run_id),
+                gateway.timer.elapsed_ms(),
+                disclose_budget,
+                error.scope,
+                error.dimension,
+            )
+        content = turn.call.reply.content
+        if content.refused:
+            return WorkerRun(
+                "refused", budget.usage(run_id), gateway.timer.elapsed_ms(), disclose_budget
+            )
+        if turn.submitted or not turn.results:
+            return WorkerRun(
+                "submitted" if turn.submitted else "no_report",
+                budget.usage(run_id),
+                gateway.timer.elapsed_ms(),
+                disclose_budget,
+            )
+        history.append(Exchange(content.text, content.tool_calls, turn.results))
