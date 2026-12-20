@@ -34,7 +34,7 @@ def test_bundled_haiku_rates_and_source() -> None:
     assert catalogue.unit == "USD_per_million_tokens"
     entry = catalogue.lookup("anthropic", HAIKU)
     assert str(entry.source) == "https://platform.claude.com/docs/en/about-claude/pricing"
-    assert entry.checked == date(2026, 12, 19)
+    assert entry.checked == date(2026, 12, 20)
     assert entry.rates.standard_prompt_limit == 100_000
     assert entry.rates.standard == Rates(
         uncached_input=Decimal("0.10"),

@@ -7,7 +7,7 @@ models:
   - provider: anthropic
     model: claude-haiku-5-5
     source: https://platform.claude.com/docs/en/about-claude/pricing
-    checked: 2026-12-19
+    checked: 2026-12-20
     rates:
       # Cached input counts toward this inclusive limit. Output does not.
       standard_prompt_limit: 100000

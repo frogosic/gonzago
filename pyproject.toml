@@ -12,6 +12,7 @@ dependencies = [
     "httpx>=0.29.0",
     "httpx2>=2.18.1",
     "pydantic>=2.14.4",
+    "python-dotenv>=1.2.4",
     "pyyaml>=6.0.5",
     "typer>=0.29.4",
 ]

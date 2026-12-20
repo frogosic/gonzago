@@ -106,7 +106,8 @@ def run_worker_turn(
         raise ValueError("disclose_budget must be a boolean")
     _check_worker(gateway, tools)
     call = gateway.call(bounds, send)
-    if call.reply.content.refused:
+    # A truncated reply can contain a partial tool block. Log it, never dispatch it.
+    if call.reply.content.stop_reason != "tool_use":
         return WorkerTurn(call, (), False)
     requests = call.reply.content.tool_calls
     ids = {request.call_id for request in requests}
