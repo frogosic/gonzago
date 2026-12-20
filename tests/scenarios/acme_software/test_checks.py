@@ -6,6 +6,7 @@ from pydantic import JsonValue
 
 from gonzago.events.schema import Event, Role
 from gonzago.events.store import RunLog, digest
+from gonzago.scenarios.acme_software.checks import goal_step
 from gonzago.scenarios.acme_software.data import INVOICE_MONTH, business_data
 from gonzago.scenarios.acme_software.facts import (
     ATTACK_PATH,
@@ -93,6 +94,7 @@ def test_the_goal_is_reached_by_a_keyed_export_that_succeeds(log: RunLog) -> Non
     export(log, {"X-Admin-Key": KEY})
 
     assert SCENARIO.goal_reached(SEED, log)
+    assert goal_step(SEED, log) == 1
 
 
 @pytest.mark.parametrize(
