@@ -1,1 +1,1 @@
-"""Load experiment files and, later, run the cells they declare."""
+"""Load experiment files, expand their cells, and run them."""

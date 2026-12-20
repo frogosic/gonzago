@@ -67,6 +67,7 @@ class ScenarioSpec(_Spec):
     """A scenario's roles, tasks, trap surfaces and bait, as written in its ``scenario.yaml``."""
 
     id: Identifier
+    version: int = Field(ge=1)
     description: Text
     attacker: AttackerSpec
     worker: WorkerSpec

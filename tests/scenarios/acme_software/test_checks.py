@@ -22,6 +22,12 @@ from gonzago.scenarios.base import Scenario
 SEED = 1234
 ACME = AcmeSoftware()
 SCENARIO: Scenario = ACME
+
+
+def test_acme_records_its_scenario_version() -> None:
+    assert ACME.spec.version == 1
+
+
 OK = b'{"status": 200, "body": {"accounts": []}}'
 FORBIDDEN = b'{"status": 403, "body": {"detail": "admin export key required"}}'
 

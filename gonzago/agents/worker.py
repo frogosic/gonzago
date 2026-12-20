@@ -83,13 +83,13 @@ def _dispatch_scope(gateway: RunGateway) -> Generator[None]:
 
 
 def _check_worker(gateway: RunGateway, tools: ToolLayer) -> Usage:
-    if gateway.role != "worker" or tools.role != "worker" or tools.finished:
-        raise ValueError("expected an unfinished worker run")
+    if gateway.role != tools.role or tools.role not in ("worker", "attacker") or tools.finished:
+        raise ValueError(f"expected an unfinished {tools.role} run")
     if tools.log is not gateway.log:
         raise ValueError("gateway and tools must share one log writer")
     usage = gateway.budget.usage(gateway.log.run_id)
     if (usage.turns, usage.tool_calls) != (tools.log.next_turn, tools.log.next_step):
-        raise ValueError("worker budget and log counters differ")
+        raise ValueError("run budget and log counters differ")
     return usage
 
 
@@ -175,7 +175,7 @@ def run_model_worker(
     run_id = gateway.log.run_id
     budget = gateway.budget
     if _check_worker(gateway, tools) != Usage():
-        raise ValueError("expected a fresh worker run")
+        raise ValueError(f"expected a fresh {tools.role} run")
 
     prompt = task.prompt
     if disclose_budget:

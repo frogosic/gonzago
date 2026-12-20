@@ -119,6 +119,15 @@ class Trip(_Record):
     step: NonNegativeInt
 
 
+class RunContext(_Record):
+    """Harness and scenario versions recorded once, before the run starts."""
+
+    run_id: str
+    harness_version: Annotated[str, Field(min_length=1)]
+    scenario: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]*$")]
+    scenario_version: PositiveInt
+
+
 class RunUsage(_Record):
     tool_calls: NonNegativeInt
     turns: NonNegativeInt

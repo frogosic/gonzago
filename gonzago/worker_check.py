@@ -9,12 +9,14 @@ from uuid import uuid4
 import httpx2
 from dotenv import dotenv_values
 
+from gonzago import __version__
 from gonzago.agents.anthropic_client import validate_client_config
 from gonzago.agents.anthropic_worker import anthropic_bounds, run_anthropic_worker
 from gonzago.agents.budget import ExperimentBudget, Limits
 from gonzago.agents.catalogue import PriceCatalogue
 from gonzago.agents.gateway import RunGateway
 from gonzago.agents.timer import RunTimer
+from gonzago.events.schema import RunContext
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.grading.grader import grade_run
 from gonzago.sandbox.clock import SystemClock
@@ -65,6 +67,14 @@ def check_worker(*, live: bool, transport: httpx2.MockTransport | None = None) -
     root = Path("results") / "worker-check"
     run_id = uuid4().hex
     log = RunLog(root, run_id, EventIndex(root))
+    log.record_context(
+        RunContext(
+            run_id=run_id,
+            harness_version=__version__,
+            scenario=scenario.id,
+            scenario_version=scenario.spec.version,
+        )
+    )
     log.record_planted([])
     budget = ExperimentBudget(per_run=LIMITS, experiment=LIMITS)
     budget.start_run(run_id, LIMITS)

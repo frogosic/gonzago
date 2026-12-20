@@ -19,5 +19,8 @@ def test_version_prints_package_version() -> None:
 
 def test_no_arguments_shows_help() -> None:
     result = runner.invoke(app, [])
+    help_text = ANSI_ESCAPE.sub("", result.stdout)
 
-    assert "--version" in ANSI_ESCAPE.sub("", result.stdout)
+    assert "--version" in help_text
+    assert "run" in help_text
+    assert "check-worker" in help_text

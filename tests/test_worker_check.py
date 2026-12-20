@@ -6,6 +6,7 @@ import httpx2
 import pytest
 from typer.testing import CliRunner
 
+from gonzago import __version__
 from gonzago.cli import app
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.worker_check import check_worker
@@ -92,6 +93,13 @@ def test_paid_path_with_temporary_configuration_and_mock_transport(tmp_path: Pat
     (run_id,) = index.heads()
     log = RunLog(root, run_id, index)
     assert log.planted() == ()
+    context = log.context()
+    assert context is not None
+    assert (context.harness_version, context.scenario, context.scenario_version) == (
+        __version__,
+        "acme_software",
+        1,
+    )
     saved = log.run_record()
     assert saved is not None
     assert (saved.stop, saved.budget_disclosed, saved.usage.turns, saved.usage.tool_calls) == (

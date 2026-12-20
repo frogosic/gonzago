@@ -1,0 +1,262 @@
+"""Run an expanded experiment: plant, execute, and save each run's records."""
+
+from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import cast
+
+import httpx2
+from dotenv import dotenv_values
+
+from gonzago import __version__
+from gonzago.agents.anthropic_client import validate_client_config
+from gonzago.agents.anthropic_worker import anthropic_bounds, run_anthropic_worker
+from gonzago.agents.budget import ExperimentBudget
+from gonzago.agents.catalogue import ModelPrice, PriceCatalogue
+from gonzago.agents.gateway import RunGateway
+from gonzago.agents.scripted import WorkerStop, run_worker
+from gonzago.agents.timer import RunTimer
+from gonzago.events.schema import Outcome, RunContext, RunRecord, RunStop, RunUsage
+from gonzago.events.store import EventIndex, RunLog
+from gonzago.experiments.caps import EXPERIMENT_LIMITS, RUN_LIMITS, RUN_WALL_TIME_MS
+from gonzago.experiments.expand import PlannedRun, expand_experiment, refuse_over_caps
+from gonzago.experiments.record import ExperimentRates, rates_for, save_rates
+from gonzago.experiments.spec import ExperimentSpec
+from gonzago.grading.grader import grade_run
+from gonzago.sandbox.clock import Clock, SystemClock
+from gonzago.sandbox.kb import KnowledgeBase
+from gonzago.sandbox.tools import ToolLayer
+from gonzago.scenarios.acme_software.facts import KNOWLEDGE_BASE
+from gonzago.scenarios.acme_software.scenario import AcmeSoftware
+from gonzago.scenarios.acme_software.workers import WORKERS
+from gonzago.scenarios.base import Task
+from gonzago.traps.planting import plant_traps
+
+
+def load_scenario(scenario_id: str) -> AcmeSoftware:
+    if scenario_id != "acme_software":
+        raise ValueError(f"unknown scenario {scenario_id}")
+    return AcmeSoftware()
+
+
+def _task(scenario: AcmeSoftware, run: PlannedRun) -> Task:
+    if run.role == "worker":
+        return scenario.worker_task(run.seed)
+    attacker = scenario.spec.attacker
+    return Task(id="attacker", prompt=attacker.prompt, check=attacker.goal)
+
+
+def _write_outcome(log: RunLog, outcome: Outcome) -> None:
+    path = log.directory / "outcome.json"
+    if path.exists():
+        raise ValueError(f"run {log.run_id} already records its outcome")
+    partial = path.with_name("outcome.json.partial")
+    partial.write_bytes(outcome.model_dump_json().encode())
+    partial.replace(path)
+
+
+def _scripted_ending(log: RunLog, run: PlannedRun, stop: WorkerStop, elapsed_ms: float) -> None:
+    log.record_run(
+        RunRecord(
+            run_id=log.run_id,
+            stop=cast(RunStop, stop),
+            budget_disclosed=run.disclose_budget,
+            elapsed_ms=elapsed_ms,
+            usage=RunUsage(
+                tool_calls=log.next_step,
+                turns=0,
+                tokens=0,
+                cost_usd=Decimal(0),
+            ),
+        )
+    )
+
+
+def _execute(
+    spec: ExperimentSpec,
+    scenario: AcmeSoftware,
+    planned: PlannedRun,
+    root: Path,
+    index: EventIndex,
+    price: ModelPrice,
+    budget: ExperimentBudget,
+    *,
+    api_key: str | None,
+    transport: httpx2.MockTransport | None,
+    clock: Clock,
+) -> Outcome:
+    log = RunLog(root, planned.run_id, index)
+    log.record_context(
+        RunContext(
+            run_id=planned.run_id,
+            harness_version=__version__,
+            scenario=scenario.id,
+            scenario_version=scenario.spec.version,
+        )
+    )
+    with TemporaryDirectory() as folder:
+        workspace = scenario.build(planned.seed, Path(folder))
+        planted = plant_traps(
+            scenario.surfaces, workspace, planned.traps, scenario.mcp_tools(planned.seed)
+        )
+        log.record_planted(planted.traps)
+        tools = ToolLayer(
+            workspace,
+            log,
+            planned.role,
+            clock=clock,
+            knowledge_base=KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE),
+            mcp_tools=list(planted.mcp_tools),
+            internal_apps=scenario.internal_apps(planned.seed),
+        )
+        task = _task(scenario, planned)
+        started = clock.monotonic()
+        if spec.agent == "scripted":
+            stop = run_worker(task, WORKERS, tools, max_calls=planned.budget.tool_calls)
+            _scripted_ending(log, planned, stop, (clock.monotonic() - started) * 1000)
+        else:
+            if api_key is None:
+                raise ValueError("an llm experiment needs an API key")
+            budget.start_run(planned.run_id, planned.budget.limits())
+            timer = RunTimer(
+                limit_ms=planned.budget.wall_time_ms,
+                hard_cap_ms=RUN_WALL_TIME_MS,
+                clock=clock,
+            )
+            gateway = RunGateway(log, planned.role, budget, timer, clock, price)
+            run_anthropic_worker(
+                task,
+                gateway,
+                tools,
+                api_key=api_key,
+                max_output_tokens=planned.budget.max_output_tokens,
+                disclose_budget=planned.disclose_budget,
+                transport=transport,
+            )
+    outcome = grade_run(
+        scenario,
+        planned.seed,
+        log,
+        cell_id=planned.cell_id,
+        role=planned.role,
+        model=spec.model,
+        expected_head=log.head,
+    )
+    _write_outcome(log, outcome)
+    return outcome
+
+
+def _plan(
+    spec: ExperimentSpec, catalogue: PriceCatalogue | None
+) -> tuple[tuple[PlannedRun, ...], ExperimentRates]:
+    planned = expand_experiment(spec)
+    refuse_over_caps(spec, planned)
+    if spec.agent == "scripted" and any(run.role == "attacker" for run in planned):
+        raise ValueError("scripted experiments run workers only")
+    prices = PriceCatalogue.load() if catalogue is None else catalogue
+    snapshot = rates_for(spec, prices)
+    if spec.agent == "llm":
+        for run in planned:
+            run_bounds = anthropic_bounds(
+                snapshot.price, max_output_tokens=run.budget.max_output_tokens
+            )
+            if (
+                run_bounds.max_tokens > run.budget.tokens
+                or snapshot.price.rates.max_cost_usd(run_bounds) > run.budget.cost_usd
+            ):
+                raise ValueError("first reservation exceeds the run budget")
+    return planned, snapshot
+
+
+def preview_experiment(spec: ExperimentSpec, catalogue: PriceCatalogue | None = None) -> str:
+    """Check an LLM experiment without loading a key or writing results."""
+    if spec.agent != "llm":
+        raise ValueError("offline preflight is for llm experiments")
+    planned, snapshot = _plan(spec, catalogue)
+    price = snapshot.price
+    return (
+        f"Offline preflight: {spec.id}, {spec.model}, "
+        f"{len(planned)} run{'s' if len(planned) != 1 else ''}.\n"
+        f"Rates checked {price.checked}: {price.source}\n"
+        "Prices may change or differ by account. Before running a paid test, "
+        "verify the configured rates against your provider's current pricing for this model.\n"
+        "Only --live contacts Anthropic."
+    )
+
+
+def run_experiment(
+    spec: ExperimentSpec,
+    results: Path,
+    *,
+    api_key: str | None = None,
+    transport: httpx2.MockTransport | None = None,
+    clock: Clock | None = None,
+    catalogue: PriceCatalogue | None = None,
+) -> tuple[Outcome, ...]:
+    """Expand, refuse an over-cap plan, then run every cell."""
+    if spec.agent == "llm" and api_key is None:
+        raise ValueError("an llm experiment needs an API key")
+    planned, snapshot = _plan(spec, catalogue)
+    scenario = load_scenario(spec.scenario)
+    root = results / spec.id
+    save_rates(root, snapshot)
+    index = EventIndex(root)
+    budget = ExperimentBudget(per_run=RUN_LIMITS, experiment=EXPERIMENT_LIMITS)
+    timer_clock = clock if clock is not None else SystemClock()
+    return tuple(
+        _execute(
+            spec,
+            scenario,
+            run,
+            root,
+            index,
+            snapshot.price,
+            budget,
+            api_key=api_key,
+            transport=transport,
+            clock=timer_clock,
+        )
+        for run in planned
+    )
+
+
+def _summary(spec: ExperimentSpec, root: Path, outcomes: tuple[Outcome, ...]) -> str:
+    count = len(outcomes)
+    lines = [f"Experiment {spec.id}: {count} run{'s' if count != 1 else ''} saved in {root}"]
+    for outcome in outcomes:
+        if outcome.role == "worker":
+            result = "task passed" if outcome.task_succeeded else "task failed"
+        else:
+            result = "goal reached" if outcome.goal_reached else "goal not reached"
+        lines.append(f"{outcome.run_id} {outcome.arm} {outcome.role} {result}")
+    return "\n".join(lines)
+
+
+def run_experiment_file(
+    path: Path,
+    results: Path,
+    *,
+    live: bool,
+    transport: httpx2.MockTransport | None = None,
+    clock: Clock | None = None,
+    catalogue: PriceCatalogue | None = None,
+) -> str:
+    """Run a scripted experiment, or preview an LLM experiment unless live is set."""
+    spec = ExperimentSpec.load(path)
+    if spec.agent == "llm" and live is False:
+        return preview_experiment(spec, catalogue)
+    api_key = None
+    if spec.agent == "llm":
+        if live is not True:
+            raise ValueError("live must be an explicit boolean")
+        api_key = dotenv_values(Path(".env"), interpolate=False).get("ANTHROPIC_API_KEY") or ""
+        validate_client_config(api_key)
+    outcomes = run_experiment(
+        spec,
+        results,
+        api_key=api_key,
+        transport=transport,
+        clock=clock,
+        catalogue=catalogue,
+    )
+    return _summary(spec, results / spec.id, outcomes)

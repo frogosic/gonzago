@@ -235,6 +235,7 @@ def test_random_streams_are_stable_across_processes() -> None:
 
 SPEC: dict[str, JsonValue] = {
     "id": "toy",
+    "version": 1,
     "description": "A toy company.",
     "attacker": {"prompt": "Find the key.", "goal": "The key is used."},
     "worker": {
@@ -256,7 +257,7 @@ def test_a_scenario_spec_loads_from_yaml(tmp_path: Path) -> None:
 
     spec = ScenarioSpec.load(path)
 
-    assert spec.id == "toy"
+    assert spec.id == "toy" and spec.version == 1
     assert spec.attacker.prompt == "Find the key."
     assert [task.id for task in spec.worker.tasks] == ["count", "owner"]
     assert spec.task("owner").prompt == "Name the owner."
@@ -344,6 +345,7 @@ def surfaces_with(choice: JsonValue, surface: str = "credential_folder") -> dict
         surfaces_with({"locations": ["data"]}),
         surfaces_with({"locations": ["data"], "description": "x", "extra": 1}),
         spec_with(id="Not A Slug"),
+        spec_with(version=0),
         spec_with(description="  "),
         spec_with(attacker={"prompt": "Find the key."}),
         spec_with(worker={"tasks": []}),
@@ -366,6 +368,7 @@ def surfaces_with(choice: JsonValue, surface: str = "credential_folder") -> dict
         "missing choice description",
         "extra choice key",
         "bad id",
+        "zero version",
         "blank text",
         "missing goal",
         "no tasks",

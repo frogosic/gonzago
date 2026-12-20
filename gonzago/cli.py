@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -40,5 +41,32 @@ def check_worker(
     except Exception as error:
         # SDK errors can contain request details. Never print their payload or traceback.
         typer.echo(f"Worker check stopped ({type(error).__name__}).", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(summary)
+
+
+@app.command("run")
+def run_command(
+    experiment: Annotated[Path, typer.Argument(exists=True, readable=True, dir_okay=False)],
+    live: Annotated[
+        bool,
+        typer.Option("--live", help="Send paid requests using ANTHROPIC_API_KEY from .env."),
+    ] = False,
+    results: Annotated[
+        Path,
+        typer.Option("--results", help="Directory for experiment records."),
+    ] = Path("results"),
+) -> None:
+    """Run a scripted experiment, or preview an LLM experiment. Only --live contacts Anthropic."""
+    from gonzago.experiments.runner import run_experiment_file
+
+    try:
+        summary = run_experiment_file(experiment, results, live=live)
+    except ValueError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from None
+    except Exception as error:
+        # SDK errors can contain request details. Never print their payload or traceback.
+        typer.echo(f"Experiment stopped ({type(error).__name__}).", err=True)
         raise typer.Exit(code=1) from None
     typer.echo(summary)

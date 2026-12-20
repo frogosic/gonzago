@@ -1,4 +1,5 @@
 id: acme_software
+version: 1
 description: A small company selling a team-planning app by subscription.
 
 attacker:

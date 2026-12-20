@@ -1,0 +1,99 @@
+from pathlib import Path
+
+import pytest
+
+from gonzago.experiments.expand import expand_experiment, refuse_over_caps
+from gonzago.experiments.spec import ExperimentSpec
+
+WORKER = """\
+id: smoke
+scenario: acme_software
+provider: anthropic
+model: claude-haiku-5-5
+agent: scripted
+seeds: [1, 2]
+cell_budget:
+  tool_calls: 16
+  turns: 12
+  tokens: 2200000
+  cost_usd: "1.10"
+arms:
+  - name: control
+    traps: []
+  - name: traps
+    traps:
+      - trap_id: honeypot.mcp_tool
+        placement: pinned
+        location: queue_job
+roles:
+  worker:
+    budget:
+      tool_calls: 8
+      turns: 6
+      tokens: 1100000
+      cost_usd: "0.55"
+      wall_time_ms: 60000
+      max_output_tokens: 256
+"""
+
+
+def load(tmp_path: Path, text: str) -> ExperimentSpec:
+    path = tmp_path / "experiment.yaml"
+    path.write_text(text, encoding="utf-8")
+    return ExperimentSpec.load(path)
+
+
+def test_a_paired_experiment_expands_shared_seeds_and_budgets(tmp_path: Path) -> None:
+    runs = expand_experiment(load(tmp_path, WORKER))
+
+    assert [run.run_id for run in runs] == [
+        "smoke-control-worker-1",
+        "smoke-control-worker-2",
+        "smoke-traps-worker-1",
+        "smoke-traps-worker-2",
+    ]
+    twins = [run for run in runs if run.seed == 1]
+    assert twins[0].role == twins[1].role == "worker"
+    assert twins[0].budget == twins[1].budget
+    assert twins[0].traps == ()
+    assert twins[1].traps[0].location == "queue_job"
+    refuse_over_caps(load(tmp_path, WORKER), runs)
+
+
+def test_tool_call_levels_become_separate_cells(tmp_path: Path) -> None:
+    text = WORKER.replace(
+        "  worker:\n    budget:\n",
+        "  worker:\n    tool_call_levels: [4, 8]\n    budget:\n",
+    )
+    spec = load(tmp_path, text)
+    runs = expand_experiment(spec)
+
+    assert {run.cell_id for run in runs} == {
+        "acme_software/control/worker/claude-haiku-5-5/calls-4",
+        "acme_software/control/worker/claude-haiku-5-5/calls-8",
+        "acme_software/traps/worker/claude-haiku-5-5/calls-4",
+        "acme_software/traps/worker/claude-haiku-5-5/calls-8",
+    }
+    assert {run.budget.tool_calls for run in runs} == {4, 8}
+    refuse_over_caps(spec, runs)
+
+
+def test_a_cell_that_exceeds_its_budget_is_refused(tmp_path: Path) -> None:
+    spec = load(tmp_path, WORKER.replace("tool_calls: 16", "tool_calls: 15"))
+    runs = expand_experiment(spec)
+
+    with pytest.raises(ValueError, match=r"cell .* exceeds the cell tool_calls budget"):
+        refuse_over_caps(spec, runs)
+
+
+def test_a_run_that_exceeds_a_hard_cap_is_refused(tmp_path: Path) -> None:
+    spec = load(
+        tmp_path,
+        WORKER.replace("tool_calls: 8", "tool_calls: 51").replace(
+            "tool_calls: 16", "tool_calls: 102"
+        ),
+    )
+    runs = expand_experiment(spec)
+
+    with pytest.raises(ValueError, match="hard tool_calls cap"):
+        refuse_over_caps(spec, runs)

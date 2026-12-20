@@ -9,11 +9,20 @@ from typing import NamedTuple
 from pydantic import RootModel, TypeAdapter, ValidationError
 
 from gonzago.events.chain import event_hash, verify_chain
-from gonzago.events.schema import Event, LogEntry, ModelContent, ModelTurn, PlantedTrap, RunRecord
+from gonzago.events.schema import (
+    Event,
+    LogEntry,
+    ModelContent,
+    ModelTurn,
+    PlantedTrap,
+    RunContext,
+    RunRecord,
+)
 
 _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 _PLANTED = TypeAdapter(tuple[PlantedTrap, ...])
+_CONTEXT = TypeAdapter(RunContext)
 _RUN = TypeAdapter(RunRecord)
 
 
@@ -180,6 +189,7 @@ class RunLog:
         self.events_path = self.directory / "events.jsonl"
         self.blobs_path = self.directory / "blobs"
         self.planted_path = self.directory / "planted.json"
+        self.context_path = self.directory / "context.json"
         self.run_path = self.directory / "run.json"
         self._index = index
         self._state: tuple[str, int, int] | None = None
@@ -247,6 +257,33 @@ class RunLog:
             return _PLANTED.validate_json(self.planted_path.read_bytes())
         except ValidationError as error:
             raise LogError(f"{self.planted_path}: invalid record of planted traps") from error
+
+    def record_context(self, context: RunContext) -> None:
+        """Record harness and scenario versions, once, before the first event."""
+        if context.run_id != self.run_id:
+            raise LogError(f"run context {context.run_id!r} does not match {self.run_id!r}")
+        if self.context_path.exists():
+            raise LogError(f"run {self.run_id} already records its context")
+        if self.read_entries():
+            raise LogError("run context must be recorded before the run's first event")
+        self.directory.mkdir(parents=True, exist_ok=True)
+        partial = self.context_path.with_name("context.json.partial")
+        partial.write_bytes(_CONTEXT.dump_json(context))
+        partial.replace(self.context_path)
+
+    def context(self) -> RunContext | None:
+        """Harness and scenario versions, or None if the run has no context record."""
+        if not self.context_path.exists():
+            return None
+        try:
+            context = _CONTEXT.validate_json(self.context_path.read_bytes())
+        except ValidationError as error:
+            raise LogError(f"{self.context_path}: invalid record of the run context") from error
+        if context.run_id != self.run_id:
+            raise LogError(
+                f"{self.context_path}: run_id {context.run_id!r} does not match {self.run_id!r}"
+            )
+        return context
 
     def record_run(self, record: RunRecord) -> None:
         """Record how this run ended, once, after the worker stops."""

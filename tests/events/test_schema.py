@@ -4,7 +4,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from gonzago.events.schema import Event, Outcome, PlantedTrap, RunRecord, Trip
+from gonzago.events.schema import Event, Outcome, PlantedTrap, RunContext, RunRecord, Trip
 
 HASH_A = "a" * 64
 HASH_B = "b" * 64
@@ -48,6 +48,16 @@ def planted_trap_data(**overrides: Any) -> dict[str, Any]:
         "placement": "beside_path",
         "locations": ["services/accounts-api/.env.prod"],
         "markers": ["Q7x2Lm9pRk4t"],
+    }
+    return data | overrides
+
+
+def run_context_data(**overrides: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "run_id": "run-1",
+        "harness_version": "0.0.0",
+        "scenario": "acme_software",
+        "scenario_version": 1,
     }
     return data | overrides
 
@@ -162,6 +172,7 @@ def test_hashes_must_be_lowercase_sha256_hex(field: str, value: str) -> None:
         (Event, event_data(cost_usd=-0.01)),
         (Trip, trip_data(step=-1)),
         (PlantedTrap, planted_trap_data(version=0)),
+        (RunContext, run_context_data(scenario_version=0)),
         (RunRecord, run_record_data(elapsed_ms=-1)),
         (
             RunRecord,
@@ -216,6 +227,18 @@ def test_token_and_cost_fields_default_to_zero() -> None:
     event = Event.model_validate(data)
 
     assert (event.tokens_in, event.tokens_out, event.cost_usd) == (0, 0, 0.0)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        run_context_data(harness_version=""),
+        run_context_data(scenario="Acme"),
+    ],
+)
+def test_run_context_versions_must_be_present_and_well_formed(data: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        RunContext.model_validate(data)
 
 
 def test_an_error_stop_records_usage_without_a_budget_limit() -> None:

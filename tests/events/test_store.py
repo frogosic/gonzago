@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from gonzago.events.chain import GENESIS_HASH, ChainError, event_hash
-from gonzago.events.schema import Event, PlantedTrap, RunRecord
+from gonzago.events.schema import Event, PlantedTrap, RunContext, RunRecord
 from gonzago.events.store import LogError, RunLog, digest
 
 
@@ -266,6 +266,62 @@ def test_a_corrupted_record_of_what_was_planted_is_refused(tmp_path: Path) -> No
 
     with pytest.raises(LogError, match="invalid record of planted traps"):
         log.planted()
+
+
+CONTEXT = RunContext(
+    run_id="run-1",
+    harness_version="0.0.0",
+    scenario="acme_software",
+    scenario_version=1,
+)
+
+
+def test_the_run_context_reads_back_identically(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    log.record_context(CONTEXT)
+
+    assert log.context() == CONTEXT
+    assert RunLog(tmp_path, "run-1").context() == CONTEXT
+    assert sorted(path.name for path in log.directory.iterdir()) == ["context.json"]
+
+
+def test_a_run_without_a_context_record_returns_none(tmp_path: Path) -> None:
+    assert RunLog(tmp_path, "run-1").context() is None
+
+
+def test_the_run_context_is_recorded_once(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    log.record_context(CONTEXT)
+
+    with pytest.raises(LogError, match="already records its context"):
+        log.record_context(CONTEXT.model_copy(update={"scenario_version": 2}))
+    assert log.context() == CONTEXT
+
+
+def test_the_run_context_is_recorded_before_the_first_event(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    write_run(log, RESULTS[:1])
+
+    with pytest.raises(LogError, match="before the run's first event"):
+        log.record_context(CONTEXT)
+    assert log.context() is None
+
+
+def test_a_run_context_must_match_the_run(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+
+    with pytest.raises(LogError, match="does not match"):
+        log.record_context(CONTEXT.model_copy(update={"run_id": "other"}))
+    assert log.context() is None
+
+
+def test_a_corrupted_run_context_is_refused(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    log.record_context(CONTEXT)
+    log.context_path.write_text(log.context_path.read_text().replace("acme_software", "Acme"))
+
+    with pytest.raises(LogError, match="invalid record of the run context"):
+        log.context()
 
 
 ENDING = RunRecord.model_validate(
