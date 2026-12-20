@@ -9,6 +9,7 @@ from pathlib import Path
 from gonzago.events.schema import ModelTurn
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.experiments.record import load_rates
+from gonzago.grading.charges import reconcile_run
 from gonzago.grading.regrade import planned_run_ids, regrade_experiment, regrade_run
 
 COST_NOTE = "Estimates based on the experiment's saved rates, not provider invoices."
@@ -25,9 +26,10 @@ class ReasoningCoverage:
 
 @dataclass(frozen=True)
 class CostEstimate:
-    """API charges and compute cost, kept separate."""
+    """Confirmed API charges, retained reservations and compute cost, kept separate."""
 
     api_usd: Decimal
+    reserved_usd: Decimal
     compute_usd: Decimal | None
     source: str
     checked: date
@@ -69,8 +71,10 @@ def run_cost(directory: Path, run_id: str) -> CostEstimate:
     ending = log.run_record()
     if ending is None:
         raise ValueError(f"run {run_id} has no ending record")
+    charges = reconcile_run(directory, log, ending)
     return CostEstimate(
-        api_usd=ending.usage.cost_usd,
+        api_usd=charges.confirmed_usd,
+        reserved_usd=charges.reserved_usd,
         compute_usd=rates.price.compute_cost_usd(model_duration_ms=_model_duration_ms(log)),
         source=str(rates.price.source),
         checked=rates.price.checked,
@@ -80,7 +84,7 @@ def run_cost(directory: Path, run_id: str) -> CostEstimate:
 def experiment_cost(directory: Path) -> CostEstimate:
     rates = load_rates(directory)
     regrade_experiment(directory)
-    api = Decimal(0)
+    api = reserved = Decimal(0)
     duration = 0.0
     index = _index(directory)
     for run_id in _run_ids(directory):
@@ -88,10 +92,13 @@ def experiment_cost(directory: Path) -> CostEstimate:
         ending = log.run_record()
         if ending is None:
             raise ValueError(f"run {run_id} has no ending record")
-        api += ending.usage.cost_usd
+        charges = reconcile_run(directory, log, ending)
+        api += charges.confirmed_usd
+        reserved += charges.reserved_usd
         duration += _model_duration_ms(log)
     return CostEstimate(
         api_usd=api,
+        reserved_usd=reserved,
         compute_usd=rates.price.compute_cost_usd(model_duration_ms=duration),
         source=str(rates.price.source),
         checked=rates.price.checked,
@@ -175,6 +182,7 @@ def run_view(directory: Path, run_id: str) -> str:
             f"Pricing source: {rates.price.source}",
             f"Rates checked: {rates.price.checked}",
             f"API charges: estimated USD {cost.api_usd:f}",
+            f"Retained reservations: estimated USD {cost.reserved_usd:f}",
             f"Compute cost: {cost.compute_label}",
         ]
     )

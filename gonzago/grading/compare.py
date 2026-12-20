@@ -220,7 +220,7 @@ def _fisher(
 
 
 def compare_arms(outcomes: tuple[Outcome, ...]) -> tuple[Comparison, ...]:
-    """Compare control and traps. Paired seeds use McNemar; otherwise Fisher."""
+    """Compare control and traps. Complete pairs use McNemar; unpaired arms use Fisher."""
     groups: dict[tuple[str, int | None], list[Outcome]] = {}
     for outcome in outcomes:
         groups.setdefault((outcome.role, budget_level(outcome.cell_id)), []).append(outcome)
@@ -230,8 +230,10 @@ def compare_arms(outcomes: tuple[Outcome, ...]) -> tuple[Comparison, ...]:
         groups.items(), key=lambda item: (item[0][0], -1 if item[0][1] is None else item[0][1])
     ):
         sample = tuple(group)
-        paired = _fully_paired(sample)
         pairs = _pairs(sample)
+        if pairs and not _fully_paired(sample):
+            raise ValueError("paired comparison is incomplete")
+        paired = bool(pairs)
         control = [outcome for outcome in sample if outcome.arm == "control"]
         traps = [outcome for outcome in sample if outcome.arm == "traps"]
         for name, trip_level in _metrics_for(role):

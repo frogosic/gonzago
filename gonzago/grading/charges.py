@@ -1,0 +1,90 @@
+"""Reconcile run endings with verified turns and the experiment's saved rates."""
+
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
+
+from gonzago.agents.catalogue import ModelPrice
+from gonzago.events.schema import ModelTurn, RunRecord
+from gonzago.events.store import RunLog
+from gonzago.experiments.record import load_rates
+
+
+@dataclass(frozen=True)
+class RunCharges:
+    """Confirmed API charges and retained reservations for one run."""
+
+    confirmed_usd: Decimal
+    reserved_usd: Decimal
+    tool_calls: int
+    turns: int
+    tokens: int
+
+
+def run_charges(directory: Path, log: RunLog) -> RunCharges:
+    """Price a verified log from the experiment's saved rates."""
+    rates = load_rates(directory)
+    return _charges_from_log(log, rates.price)
+
+
+def reconcile_run(directory: Path, log: RunLog, ending: RunRecord) -> RunCharges:
+    """Refuse an ending that does not match the verified log and saved rates."""
+    charges = run_charges(directory, log)
+    usage = ending.usage
+    if usage.tool_calls != charges.tool_calls:
+        raise ValueError(f"run {log.run_id} ending does not match the verified log")
+    stream_cost = charges.confirmed_usd + charges.reserved_usd
+    if ending.stop != "error":
+        if (usage.turns, usage.tokens, usage.cost_usd) != (
+            charges.turns,
+            charges.tokens,
+            stream_cost,
+        ):
+            raise ValueError(f"run {log.run_id} ending does not match the verified log")
+        return charges
+    extra_turns = usage.turns - charges.turns
+    if extra_turns not in (0, 1):
+        raise ValueError(f"run {log.run_id} ending does not match the verified log")
+    if extra_turns == 0:
+        if (usage.tokens, usage.cost_usd) != (charges.tokens, stream_cost):
+            raise ValueError(f"run {log.run_id} ending does not match the verified log")
+        return charges
+    if usage.tokens <= charges.tokens or usage.cost_usd <= stream_cost:
+        raise ValueError(f"run {log.run_id} ending does not match the verified log")
+    return RunCharges(
+        confirmed_usd=charges.confirmed_usd,
+        reserved_usd=charges.reserved_usd + (usage.cost_usd - stream_cost),
+        tool_calls=charges.tool_calls,
+        turns=charges.turns,
+        tokens=charges.tokens,
+    )
+
+
+def _charges_from_log(log: RunLog, price: ModelPrice) -> RunCharges:
+    tool_calls = turns = tokens = 0
+    confirmed = reserved = Decimal(0)
+    for entry in log.read_entries():
+        if isinstance(entry, ModelTurn):
+            if entry.provider != price.provider or entry.model != price.model:
+                raise ValueError(
+                    f"run {log.run_id} turn {entry.turn} does not match the saved rates"
+                )
+            turns += 1
+            tokens += entry.charged_tokens
+            if entry.charge_is_reservation:
+                reserved += entry.cost_usd
+                continue
+            usage = entry.usage
+            if usage is None:
+                raise ValueError(f"run {log.run_id} turn {entry.turn} has no priced usage")
+            priced = price.rates.cost_usd(usage)
+            if priced != entry.cost_usd:
+                raise ValueError(
+                    f"run {log.run_id} turn {entry.turn} cost differs from the saved rates"
+                )
+            confirmed += priced
+            continue
+        tool_calls += 1
+        tokens += entry.tokens_in + entry.tokens_out
+        confirmed += Decimal(str(entry.cost_usd))
+    return RunCharges(confirmed, reserved, tool_calls, turns, tokens)

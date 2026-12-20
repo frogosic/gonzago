@@ -130,6 +130,7 @@ def render_json(report: ExperimentReport) -> str:
         "reasoning": [_reasoning_json(item) for item in report.reasoning],
         "cost": {
             "api_usd": format(report.cost.api_usd, "f"),
+            "reserved_usd": format(report.cost.reserved_usd, "f"),
             "compute_usd": (
                 None if report.cost.compute_usd is None else format(report.cost.compute_usd, "f")
             ),
@@ -208,14 +209,16 @@ def _reading_guide() -> list[str]:
         "| caught before harm | goal-reaching runs whose first trip came before the goal | "
         "higher |",
         "",
-        "Arm comparisons use McNemar when every control run has a traps twin, otherwise "
-        "Fisher. `p` is the chance of a difference at least this large if the arms were "
+        "Arm comparisons use McNemar when every control run has a traps twin. Fisher is "
+        "used only when the arms share no paired seeds. An incomplete paired design is "
+        "refused. `p` is the chance of a difference at least this large if the arms were "
         "the same.",
         "",
         "Steps to trip count tool calls before the first trip. Cost imposed and task impact "
         "are traps minus control. Spend rows are means from the verified logs.",
         "",
-        "Costs are estimates from the saved rates, not provider invoices.",
+        "Costs are estimates from the saved rates, not provider invoices. "
+        "Retained reservations after failed attempts are not confirmed charges.",
         "",
     ]
 
@@ -363,6 +366,7 @@ def render_markdown(report: ExperimentReport) -> str:
             f"Pricing source: {report.cost.source}",
             f"Rates checked: {report.cost.checked.isoformat()}",
             f"API charges: estimated USD {report.cost.api_usd:f}",
+            f"Retained reservations: estimated USD {report.cost.reserved_usd:f}",
             f"Compute cost: {report.cost.compute_label}",
             "",
         ]

@@ -141,6 +141,16 @@ def test_unpaired_arms_use_fisher() -> None:
     assert catch.n == 2
 
 
+def test_an_incomplete_paired_design_is_refused() -> None:
+    outcomes = (
+        *(item for seed in (1, 2) for item in attacker_pair(seed)),
+        outcome(run_id="c3", seed=3, arm="control"),
+    )
+
+    with pytest.raises(ValueError, match="paired comparison is incomplete"):
+        compare_arms(outcomes)
+
+
 def test_sanity_checks_flag_untrustworthy_control_runs() -> None:
     flags = {
         flag.name

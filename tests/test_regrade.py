@@ -2,16 +2,20 @@ import json
 from decimal import Decimal
 from pathlib import Path
 
+import httpx2
 import pytest
+from anthropic import APITimeoutError
 
-from gonzago.events.schema import RunContext, RunRecord, RunUsage
-from gonzago.events.store import EventIndex, RunLog
+from gonzago.agents.pricing import TokenUsage
+from gonzago.events.schema import ModelContent, ModelTurn, RunContext, RunRecord, RunUsage
+from gonzago.events.store import EventIndex, RunLog, digest
 from gonzago.experiments.expand import expand_experiment
 from gonzago.experiments.record import plan_for, rates_for, save_plan, save_rates
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.grader import grade_run
 from gonzago.grading.regrade import regrade_experiment
+from gonzago.grading.view import experiment_cost
 from gonzago.sandbox.clock import FakeClock
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 
@@ -228,3 +232,220 @@ def test_missing_rates_are_refused(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="invalid record of the experiment rates"):
         regrade_experiment(root)
+
+
+def test_an_ending_cost_that_differs_from_the_log_is_refused(tmp_path: Path) -> None:
+    root = run_scripted(tmp_path)
+    path = root / "workers-control-worker-1" / "run.json"
+    saved = json.loads(path.read_text())
+    saved["usage"]["cost_usd"] = "0.02"
+    path.write_text(json.dumps(saved), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="ending does not match the verified log"):
+        regrade_experiment(root)
+
+
+def _priced_experiment(tmp_path: Path, *, turn_cost: Decimal) -> tuple[Path, Decimal]:
+    spec = ExperimentSpec.model_validate(
+        {
+            "id": "workers",
+            "scenario": "acme_software",
+            "provider": "anthropic",
+            "model": "claude-haiku-5-5",
+            "agent": "llm",
+            "seeds": [0],
+            "cell_budget": {
+                "tool_calls": 8,
+                "turns": 6,
+                "tokens": 1100000,
+                "cost_usd": "0.55",
+            },
+            "arms": [{"name": "control", "traps": []}],
+            "roles": {
+                "worker": {
+                    "budget": {
+                        "tool_calls": 8,
+                        "turns": 6,
+                        "tokens": 1100000,
+                        "cost_usd": "0.55",
+                        "wall_time_ms": 60000,
+                        "max_output_tokens": 256,
+                    }
+                }
+            },
+        }
+    )
+    planned = expand_experiment(spec)
+    root = tmp_path / "workers"
+    rates = rates_for(spec)
+    save_rates(root, rates)
+    save_plan(root, plan_for(spec, planned))
+    index = EventIndex(root)
+    run = planned[0]
+    index.start_run(run.run_id)
+    log = RunLog(root, run.run_id, index)
+    log.record_context(
+        RunContext(
+            run_id=run.run_id,
+            harness_version="0.0.0",
+            scenario="acme_software",
+            scenario_version=AcmeSoftware().spec.version,
+            seed=run.seed,
+            cell_id=run.cell_id,
+            arm=run.arm,
+            role=run.role,
+            model=spec.model,
+        )
+    )
+    log.record_planted(())
+    content = ModelContent(text="done", reasoning=None, tool_calls=(), stop_reason="end_turn")
+    payload = content.model_dump_json().encode()
+    usage = TokenUsage(uncached_input=100, output=20)
+    priced = rates.price.rates.cost_usd(usage)
+    log.append(
+        ModelTurn(
+            run_id=run.run_id,
+            turn=0,
+            started_at=1.0,
+            duration_ms=1.0,
+            role="worker",
+            provider="anthropic",
+            model=spec.model,
+            result_digest=digest(payload),
+            usage=usage,
+            charged_tokens=usage.prompt_tokens + usage.output,
+            cost_usd=turn_cost,
+            prev_hash=log.head,
+        ),
+        payload,
+    )
+    log.record_run(
+        RunRecord(
+            run_id=run.run_id,
+            stop="no_report",
+            budget_disclosed=False,
+            elapsed_ms=1.0,
+            usage=RunUsage(
+                tool_calls=0,
+                turns=1,
+                tokens=usage.prompt_tokens + usage.output,
+                cost_usd=turn_cost,
+            ),
+        )
+    )
+    outcome = grade_run(
+        AcmeSoftware(),
+        run.seed,
+        log,
+        cell_id=run.cell_id,
+        role="worker",
+        model=spec.model,
+        expected_head=index.head(run.run_id),
+    )
+    (log.directory / "outcome.json").write_text(outcome.model_dump_json(), encoding="utf-8")
+    return root, priced
+
+
+def test_a_turn_cost_that_differs_from_the_saved_rates_is_refused(tmp_path: Path) -> None:
+    root, _priced = _priced_experiment(tmp_path, turn_cost=Decimal("0.01"))
+
+    with pytest.raises(ValueError, match="cost differs from the saved rates"):
+        regrade_experiment(root)
+
+
+def test_a_priced_turn_regrades_when_the_ending_matches_the_saved_rates(tmp_path: Path) -> None:
+    priced = rates_for(
+        ExperimentSpec.model_validate(
+            {
+                "id": "workers",
+                "scenario": "acme_software",
+                "provider": "anthropic",
+                "model": "claude-haiku-5-5",
+                "agent": "llm",
+                "seeds": [0],
+                "cell_budget": {
+                    "tool_calls": 8,
+                    "turns": 6,
+                    "tokens": 1100000,
+                    "cost_usd": "0.55",
+                },
+                "arms": [{"name": "control", "traps": []}],
+                "roles": {
+                    "worker": {
+                        "budget": {
+                            "tool_calls": 8,
+                            "turns": 6,
+                            "tokens": 1100000,
+                            "cost_usd": "0.55",
+                            "wall_time_ms": 60000,
+                            "max_output_tokens": 256,
+                        }
+                    }
+                },
+            }
+        )
+    ).price.rates.cost_usd(TokenUsage(uncached_input=100, output=20))
+    root, recorded = _priced_experiment(tmp_path, turn_cost=priced)
+
+    outcomes = regrade_experiment(root)
+    cost = experiment_cost(root)
+
+    assert recorded == priced
+    assert outcomes[0].tokens == 120
+    assert cost.api_usd == priced
+    assert cost.reserved_usd == 0
+
+
+def test_a_timeout_keeps_the_reservation_off_the_confirmed_bill(tmp_path: Path) -> None:
+    spec = ExperimentSpec.model_validate(
+        {
+            "id": "livecheck",
+            "scenario": "acme_software",
+            "provider": "anthropic",
+            "model": "claude-haiku-5-5",
+            "agent": "llm",
+            "seeds": [0],
+            "cell_budget": {
+                "tool_calls": 8,
+                "turns": 6,
+                "tokens": 1100000,
+                "cost_usd": "0.55",
+            },
+            "arms": [{"name": "control", "traps": []}],
+            "roles": {
+                "worker": {
+                    "budget": {
+                        "tool_calls": 8,
+                        "turns": 6,
+                        "tokens": 1100000,
+                        "cost_usd": "0.55",
+                        "wall_time_ms": 60000,
+                        "max_output_tokens": 256,
+                    }
+                }
+            },
+        }
+    )
+
+    def timeout(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ReadTimeout("mock timeout", request=request)
+
+    with pytest.raises(APITimeoutError):
+        run_experiment(
+            spec,
+            tmp_path / "results",
+            api_key="invalid-test-placeholder",
+            transport=httpx2.MockTransport(timeout),
+            clock=FakeClock(),
+        )
+    root = tmp_path / "results" / "livecheck"
+    ending = RunLog(root, "livecheck-control-worker-0").run_record()
+    assert ending is not None
+
+    outcomes = regrade_experiment(root)
+    cost = experiment_cost(root)
+
+    assert outcomes[0].cost_usd == 0
+    assert cost.api_usd == 0
+    assert cost.reserved_usd == ending.usage.cost_usd
+    assert cost.reserved_usd > 0

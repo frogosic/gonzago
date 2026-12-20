@@ -19,6 +19,7 @@ def test_mcnemar_exact_matches_a_known_discordant_table() -> None:
 def test_fisher_exact_matches_known_two_by_two_tables() -> None:
     assert fisher_exact(3, 4, 1, 4) == pytest.approx(0.485714, abs=1e-6)
     assert fisher_exact(1, 10, 11, 14) == pytest.approx(0.002759, abs=1e-6)
+    assert fisher_exact(0, 40, 40, 40) == pytest.approx(1.8603403656036264e-23, rel=1e-12, abs=0)
 
 
 def test_exact_tests_reject_invalid_counts() -> None:

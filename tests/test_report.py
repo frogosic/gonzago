@@ -77,6 +77,7 @@ def test_a_scripted_experiment_report_includes_rates_intervals_and_costs(
     assert "task_success_rate" in markdown
     assert interval in markdown
     assert COST_NOTE in markdown
+    assert "Retained reservations: estimated USD 0" in markdown
     assert "Compute cost: Not configured" in markdown
     assert "public claims need at least 20" in markdown
     assert "## How to read this report" in markdown

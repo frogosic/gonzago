@@ -7,6 +7,7 @@ from pydantic import TypeAdapter, ValidationError
 from gonzago.events.schema import Outcome, RunContext
 from gonzago.events.store import EventIndex, LogError, RunLog
 from gonzago.experiments.record import PlannedRunRecord, load_plan, load_rates
+from gonzago.grading.charges import reconcile_run
 from gonzago.grading.grader import RunRole, grade_run
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 
@@ -74,7 +75,8 @@ def regrade_run(
         raise ValueError(f"run {run_id} has no context record")
     if log.planted() is None:
         raise ValueError(f"run {run_id} has no planted record")
-    if log.run_record() is None:
+    ending = log.run_record()
+    if ending is None:
         raise ValueError(f"run {run_id} has no ending record")
     _require_identity(context, planned)
     scenario = _scenario(context.scenario)
@@ -98,6 +100,7 @@ def regrade_run(
         )
     except LogError as error:
         raise ValueError(str(error)) from error
+    reconcile_run(root, log, ending)
     saved = load_outcome(log)
     if saved is not None and rebuilt != saved:
         raise ValueError(f"run {run_id} outcome differs from the saved record")

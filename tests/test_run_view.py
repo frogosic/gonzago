@@ -112,6 +112,8 @@ def test_a_scripted_run_view_shows_steps_grade_and_unconfigured_compute(tmp_path
     assert "Estimates based on the experiment's saved rates, not provider invoices." in view
     assert "Compute cost: Not configured" in view
     assert "https://platform.claude.com/docs/en/about-claude/pricing" in view
+    assert cost.api_usd == 0
+    assert cost.reserved_usd == 0
     assert cost.compute_usd is None
     assert cost.compute_label == "Not configured"
     assert reasoning_coverage(root) == ()
@@ -156,4 +158,7 @@ def test_missing_reasoning_on_model_turns_is_not_captured(tmp_path: Path) -> Non
 
     assert "reasoning: not captured" in view
     assert reasoning_coverage(root)[0].captured == 0
-    assert experiment_cost(root).api_usd > 0
+    cost = experiment_cost(root)
+    assert cost.api_usd > 0
+    assert cost.reserved_usd == 0
+    assert "Retained reservations: estimated USD 0" in view

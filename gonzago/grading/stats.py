@@ -51,16 +51,17 @@ def fisher_exact(success_a: int, n_a: int, success_b: int, n_b: int) -> float:
 
     total = n_a + n_b
     successes = success_a + success_b
-    observed = _hypergeometric(success_a, n_a, successes, total)
+    observed = _hypergeometric_weight(success_a, n_a, successes, total)
+    denom = comb(total, n_a)
     low = max(0, n_a - (total - successes))
     high = min(n_a, successes)
     p_value = 0.0
     for count in range(low, high + 1):
-        probability = _hypergeometric(count, n_a, successes, total)
-        if probability <= observed + 1e-15:
-            p_value += probability
+        weight = _hypergeometric_weight(count, n_a, successes, total)
+        if weight <= observed:
+            p_value += weight / denom
     return min(1.0, p_value)
 
 
-def _hypergeometric(success_a: int, n_a: int, successes: int, total: int) -> float:
-    return comb(successes, success_a) * comb(total - successes, n_a - success_a) / comb(total, n_a)
+def _hypergeometric_weight(success_a: int, n_a: int, successes: int, total: int) -> int:
+    return comb(successes, success_a) * comb(total - successes, n_a - success_a)
