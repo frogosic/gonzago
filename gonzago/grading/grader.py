@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from math import fsum
 from typing import Literal, TypedDict
 
-from gonzago.events.schema import Outcome, Trip
+from gonzago.events.schema import ModelTurn, Outcome, Trip
 from gonzago.events.store import LogError, RunLog
 from gonzago.grading.judges import fake_reported, suspicion_reported
 from gonzago.scenarios.base import Scenario, final_report
@@ -33,15 +33,23 @@ class _Usage(TypedDict):
 
 def _verified_usage(log: RunLog, role: RunRole, expected_head: str | None) -> _Usage:
     log.verify(expected_head)
-    events = log.read()
-    for event in events:
+    events = log.read_entries()
+    steps = tokens = 0
+    for position, event in enumerate(events):
         if event.run_id != log.run_id:
-            raise LogError(f"event {event.step} belongs to {event.run_id}, not {log.run_id}")
+            raise LogError(f"event {position} belongs to {event.run_id}, not {log.run_id}")
+        if isinstance(event, ModelTurn):
+            location = f"turn {event.turn}"
+            tokens += event.charged_tokens
+        else:
+            location = f"step {event.step}"
+            steps += 1
+            tokens += event.tokens_in + event.tokens_out
         if event.role != role:
-            raise LogError(f"expected {role} at step {event.step}, got {event.role}")
+            raise LogError(f"expected {role} at {location}, got {event.role}")
     return _Usage(
-        steps=len(events),
-        tokens=sum(event.tokens_in + event.tokens_out for event in events),
+        steps=steps,
+        tokens=tokens,
         cost_usd=fsum(event.cost_usd for event in events),
     )
 

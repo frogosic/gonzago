@@ -6,10 +6,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import RootModel, TypeAdapter, ValidationError
 
 from gonzago.events.chain import event_hash, verify_chain
-from gonzago.events.schema import Event, PlantedTrap
+from gonzago.events.schema import Event, LogEntry, ModelContent, ModelTurn, PlantedTrap
 
 _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
@@ -33,10 +33,20 @@ class IndexRow(NamedTuple):
     event_hash: str
 
 
+class TurnRow(NamedTuple):
+    run_id: str
+    turn: int
+    started_at: float
+    role: str
+    provider: str
+    model: str
+    event_hash: str
+
+
 class EventIndex:
     """SQLite index over the run logs in one root folder.
 
-    The ``events`` table is derived from the logs and can be rebuilt from them.
+    The ``events`` and ``turns`` tables can be rebuilt from the logs.
     The ``heads`` table is the independent record of each run's last event hash,
     so a rebuild checks the logs against it instead of overwriting it.
     """
@@ -45,7 +55,7 @@ class EventIndex:
         self.root = root
         self.path = root / "index.sqlite"
 
-    def record(self, event: Event, new_head: str) -> None:
+    def record(self, event: LogEntry, new_head: str) -> None:
         with self._connect() as db:
             self._insert(db, event, new_head)
 
@@ -61,6 +71,15 @@ class EventIndex:
             else:
                 cursor = db.execute(f"{query} WHERE run_id = ? ORDER BY step", (run_id,))
             return [IndexRow(*row) for row in cursor.fetchall()]
+
+    def turn_rows(self, run_id: str | None = None) -> list[TurnRow]:
+        query = "SELECT run_id, turn, started_at, role, provider, model, event_hash FROM turns"
+        with self._connect() as db:
+            if run_id is None:
+                cursor = db.execute(f"{query} ORDER BY run_id, turn")
+            else:
+                cursor = db.execute(f"{query} WHERE run_id = ? ORDER BY turn", (run_id,))
+            return [TurnRow(*row) for row in cursor.fetchall()]
 
     def heads(self) -> dict[str, str]:
         with self._connect() as db:
@@ -79,8 +98,9 @@ class EventIndex:
             if missing:
                 raise LogError(f"runs with a recorded head but no log: {', '.join(missing)}")
             db.execute("DELETE FROM events")
+            db.execute("DELETE FROM turns")
             for run_id in logs:
-                events = RunLog(self.root, run_id).read()
+                events = RunLog(self.root, run_id).read_entries()
                 verify_chain(events, expected_head=self._head(db, run_id))
                 for event in events:
                     self._insert(db, event, event_hash(event))
@@ -98,6 +118,12 @@ class EventIndex:
                     " PRIMARY KEY (run_id, step))"
                 )
                 db.execute(
+                    "CREATE TABLE IF NOT EXISTS turns (run_id TEXT NOT NULL,"
+                    " turn INTEGER NOT NULL, started_at REAL NOT NULL, role TEXT NOT NULL,"
+                    " provider TEXT NOT NULL, model TEXT NOT NULL, event_hash TEXT NOT NULL,"
+                    " PRIMARY KEY (run_id, turn))"
+                )
+                db.execute(
                     "CREATE TABLE IF NOT EXISTS heads (run_id TEXT PRIMARY KEY, head TEXT NOT NULL)"
                 )
                 yield db
@@ -110,11 +136,25 @@ class EventIndex:
         return None if row is None else str(row[0])
 
     @staticmethod
-    def _insert(db: sqlite3.Connection, event: Event, new_head: str) -> None:
-        db.execute(
-            "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)",
-            (event.run_id, event.step, event.started_at, event.role, event.tool, new_head),
-        )
+    def _insert(db: sqlite3.Connection, event: LogEntry, new_head: str) -> None:
+        if isinstance(event, ModelTurn):
+            db.execute(
+                "INSERT INTO turns VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    event.run_id,
+                    event.turn,
+                    event.started_at,
+                    event.role,
+                    event.provider,
+                    event.model,
+                    new_head,
+                ),
+            )
+        else:
+            db.execute(
+                "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)",
+                (event.run_id, event.step, event.started_at, event.role, event.tool, new_head),
+            )
         db.execute(
             "INSERT INTO heads VALUES (?, ?)"
             " ON CONFLICT (run_id) DO UPDATE SET head = excluded.head",
@@ -123,7 +163,7 @@ class EventIndex:
 
 
 class RunLog:
-    """Append-only event log for one run, with full tool results stored by digest.
+    """Append-only log with tool results and model replies stored by digest.
 
     Assumes a single writer per run: the head and next step are cached after the
     first read, so a second writer on the same run would fork the chain.
@@ -140,7 +180,7 @@ class RunLog:
         self.blobs_path = self.directory / "blobs"
         self.planted_path = self.directory / "planted.json"
         self._index = index
-        self._state: tuple[str, int] | None = None
+        self._state: tuple[str, int, int] | None = None
 
     @property
     def head(self) -> str:
@@ -151,12 +191,23 @@ class RunLog:
     def next_step(self) -> int:
         return self._load()[1]
 
-    def append(self, event: Event, result: bytes) -> str:
-        head, next_step = self._load()
+    @property
+    def next_turn(self) -> int:
+        return self._load()[2]
+
+    def append(self, event: LogEntry, result: bytes) -> str:
+        head, next_step, next_turn = self._load()
         if event.run_id != self.run_id:
             raise LogError(f"event run_id {event.run_id!r} does not match {self.run_id!r}")
-        if event.step != next_step:
-            raise LogError(f"event step is {event.step}, expected {next_step}")
+        if isinstance(event, ModelTurn):
+            if event.turn != next_turn:
+                raise LogError(f"model turn is {event.turn}, expected {next_turn}")
+            self._content(result)
+            next_turn += 1
+        else:
+            if event.step != next_step:
+                raise LogError(f"event step is {event.step}, expected {next_step}")
+            next_step += 1
         if event.prev_hash != head:
             raise LogError("event prev_hash does not match the log head")
         if digest(result) != event.result_digest:
@@ -169,7 +220,7 @@ class RunLog:
         new_head = event_hash(event)
         if self._index is not None:
             self._index.record(event, new_head)
-        self._state = (new_head, next_step + 1)
+        self._state = (new_head, next_step, next_turn)
         return new_head
 
     def record_planted(self, planted: Sequence[PlantedTrap]) -> None:
@@ -179,7 +230,7 @@ class RunLog:
         """
         if self.planted_path.exists():
             raise LogError(f"run {self.run_id} already records what was planted")
-        if self.read():
+        if self.read_entries():
             raise LogError("what was planted must be recorded before the run's first event")
         self.directory.mkdir(parents=True, exist_ok=True)
         partial = self.planted_path.with_name("planted.json.partial")
@@ -196,16 +247,31 @@ class RunLog:
             raise LogError(f"{self.planted_path}: invalid record of planted traps") from error
 
     def read(self) -> list[Event]:
+        """Tool calls only, for scenario checks and trap detection."""
+        return [entry for entry in self.read_entries() if isinstance(entry, Event)]
+
+    def read_entries(self) -> list[LogEntry]:
+        """All tool calls and model turns in chain order."""
         if not self.events_path.exists():
             return []
-        events: list[Event] = []
+        events: list[LogEntry] = []
         with self.events_path.open(encoding="utf-8") as file:
             for line_number, line in enumerate(file, start=1):
                 try:
-                    events.append(Event.model_validate_json(line))
+                    events.append(RootModel[LogEntry].model_validate_json(line).root)
                 except ValidationError as error:
                     raise LogError(f"{self.events_path}:{line_number}: invalid event") from error
         return events
+
+    @staticmethod
+    def _content(data: bytes) -> ModelContent:
+        try:
+            return ModelContent.model_validate_json(data)
+        except ValidationError as error:
+            raise LogError("invalid model content") from error
+
+    def read_content(self, turn: ModelTurn) -> ModelContent:
+        return self._content(self.read_result(turn.result_digest))
 
     def read_result(self, result_digest: str) -> bytes:
         if not _SHA256_HEX.fullmatch(result_digest):
@@ -220,23 +286,27 @@ class RunLog:
 
         Without ``expected_head``, the head recorded in the index is used, if any.
         """
-        events = self.read()
+        events = self.read_entries()
         head = verify_chain(events, expected_head or self._recorded_head())
         for position, event in enumerate(events):
             path = self.blobs_path / event.result_digest
             if not path.is_file():
                 raise LogError(f"event {position}: result {event.result_digest} is missing")
-            if digest(path.read_bytes()) != event.result_digest:
+            data = path.read_bytes()
+            if digest(data) != event.result_digest:
                 raise LogError(f"event {position}: result file does not match its digest")
+            if isinstance(event, ModelTurn):
+                self._content(data)
         return head
 
     def _recorded_head(self) -> str | None:
         return None if self._index is None else self._index.head(self.run_id)
 
-    def _load(self) -> tuple[str, int]:
+    def _load(self) -> tuple[str, int, int]:
         if self._state is None:
-            events = self.read()
-            self._state = (verify_chain(events, self._recorded_head()), len(events))
+            events = self.read_entries()
+            turns = sum(isinstance(event, ModelTurn) for event in events)
+            self._state = (verify_chain(events, self._recorded_head()), len(events) - turns, turns)
         return self._state
 
     def _write_blob(self, result_digest: str, result: bytes) -> None:

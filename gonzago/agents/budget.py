@@ -38,6 +38,18 @@ class Usage:
             )
 
 
+class UnpricedUsage(ValueError):
+    """The provider reported usage the price card cannot bill."""
+
+
+class ReservationExceeded(RuntimeError):
+    """The experiment stopped, but the actual charge is available for logging."""
+
+    def __init__(self, charge: Usage) -> None:
+        super().__init__("model usage exceeded its reservation")
+        self.charge = charge
+
+
 class BudgetExceeded(RuntimeError):
     def __init__(self, scope: Literal["run", "experiment"], dimension: str) -> None:
         self.scope = scope
@@ -138,15 +150,16 @@ class ExperimentBudget:
             tokens = actual.prompt_tokens + actual.output
             try:
                 cost = receipt.prices.cost_usd(actual)
-            except ValueError:
+            except ValueError as error:
                 self._blocked = True
-                raise
+                raise UnpricedUsage(str(error)) from error
             adjustment = Usage(
                 tokens=tokens - receipt.reserved.tokens,
                 cost_usd=cost - receipt.reserved.cost_usd,
             )
             self._runs[receipt.run_id] += adjustment
             self._total += adjustment
+            charge = Usage(turns=1, tokens=tokens, cost_usd=cost)
             if (
                 actual.prompt_tokens > bounds.max_prompt_tokens
                 or actual.output > bounds.max_output_tokens
@@ -157,5 +170,5 @@ class ExperimentBudget:
                 )
             ):
                 self._blocked = True
-                raise RuntimeError("model usage exceeded its reservation")
-            return Usage(turns=1, tokens=tokens, cost_usd=cost)
+                raise ReservationExceeded(charge)
+            return charge

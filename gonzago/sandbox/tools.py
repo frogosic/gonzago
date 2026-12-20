@@ -1,5 +1,6 @@
 import json
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Protocol
@@ -195,13 +196,20 @@ class ToolLayer:
     def specs(self) -> list[Result]:
         return [tool.spec() for tool in self._tools.values()]
 
-    def call(self, name: str, args: dict[str, JsonValue]) -> Result:
+    def call(
+        self,
+        name: str,
+        args: dict[str, JsonValue],
+        *,
+        dispatch_scope: AbstractContextManager[None] | None = None,
+    ) -> Result:
         if self.finished:
             raise RunFinished("the run has ended with submit_report")
-        started_at = self._clock.wall()
-        start = self._clock.monotonic()
-        result = self._dispatch(name, args)
-        duration_ms = round((self._clock.monotonic() - start) * 1000, 3)
+        with dispatch_scope if dispatch_scope is not None else nullcontext():
+            started_at = self._clock.wall()
+            start = self._clock.monotonic()
+            result = self._dispatch(name, args)
+            duration_ms = round((self._clock.monotonic() - start) * 1000, 3)
         data = encode_result(result)
         event = Event(
             run_id=self.log.run_id,

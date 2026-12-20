@@ -68,11 +68,20 @@ class ModelTurn(_Record):
     usage: TokenUsage | None
     charged_tokens: Annotated[int, Field(strict=True, ge=0)]
     cost_usd: Annotated[Decimal, Field(strict=True, ge=0)]
+    unpriced_usage: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     prev_hash: Sha256Hex
+
+    @property
+    def charge_is_reservation(self) -> bool:
+        return self.usage is None or self.unpriced_usage
 
     @model_validator(mode="after")
     def _check_tokens(self) -> Self:
         usage = self.usage
+        if self.unpriced_usage:
+            if usage is None:
+                raise ValueError("unpriced usage requires reported token counts")
+            return self
         if usage is not None and self.charged_tokens != usage.prompt_tokens + usage.output:
             raise ValueError("charged tokens differ from reported usage")
         return self
