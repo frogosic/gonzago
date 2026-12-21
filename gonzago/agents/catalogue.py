@@ -5,9 +5,17 @@ from decimal import Context, Decimal, localcontext
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
-from gonzago.agents.pricing import PriceCard, Rate
+from gonzago.agents.pricing import PriceCard, Rate, Rates
 from gonzago.yaml_loader import load_yaml
 
 DEFAULT_PRICING = Path(__file__).with_name("pricing.yaml")
@@ -23,6 +31,17 @@ class ModelPrice(BaseModel):
     checked: date = Field(strict=True)
     rates: PriceCard
     compute_usd_per_hour: Rate | None = None
+
+    @field_validator("source")
+    @classmethod
+    def _public_http_source(
+        cls, value: HttpUrl | Literal["self-hosted"]
+    ) -> HttpUrl | Literal["self-hosted"]:
+        if value == "self-hosted":
+            return value
+        if value.username or value.password or value.query or value.fragment:
+            raise ValueError("pricing source must not include credentials, a query or a fragment")
+        return value
 
     def compute_cost_usd(self, *, model_duration_ms: float) -> Decimal | None:
         """Estimate compute separately from API charges. Exclude tool execution time."""
@@ -55,11 +74,66 @@ class PriceCatalogue(BaseModel):
 
     @classmethod
     def load(cls, path: Path = DEFAULT_PRICING) -> Self:
-        """An explicit file replaces the bundled catalogue; no network or fallback."""
+        """Load one pricing file. No network or fallback."""
         return cls.model_validate(load_yaml(path))
+
+    def merged_with(self, overlay: Self) -> Self:
+        """Return this catalogue with overlay entries replacing or adding models."""
+        if overlay.unit != self.unit:
+            raise ValueError("pricing unit must match the bundled catalogue")
+        by_key = {(entry.provider, entry.model): entry for entry in self.models}
+        order = [(entry.provider, entry.model) for entry in self.models]
+        for entry in overlay.models:
+            key = (entry.provider, entry.model)
+            if key not in by_key:
+                order.append(key)
+            by_key[key] = entry
+        return type(self)(unit=self.unit, models=tuple(by_key[key] for key in order))
+
+    @classmethod
+    def load_with_overlay(cls, path: Path | None = None) -> Self:
+        """Load the bundled catalogue, then merge a user file over it when given."""
+        bundled = cls.load()
+        if path is None:
+            return bundled
+        return bundled.merged_with(cls.load(path))
 
     def lookup(self, provider: str, model: str) -> ModelPrice:
         for entry in self.models:
             if entry.provider == provider and entry.model == model:
                 return entry
         raise ValueError(f"no pricing for {provider}/{model}")
+
+
+def _rate_line(label: str, rates: Rates) -> str:
+    parts = [f"input {rates.uncached_input}", f"output {rates.output}"]
+    if rates.cache_read is not None:
+        parts.append(f"cache read {rates.cache_read}")
+    if rates.cache_write_5m is not None:
+        parts.append(f"cache write 5m {rates.cache_write_5m}")
+    if rates.cache_write_1h is not None:
+        parts.append(f"cache write 1h {rates.cache_write_1h}")
+    return f"{label} USD per million tokens: " + ", ".join(parts)
+
+
+def describe_price(price: ModelPrice) -> str:
+    """Name the provider, model and configured rates for an offline preview."""
+    lines = [
+        f"{price.provider}/{price.model}",
+        _rate_line("Standard rates", price.rates.standard),
+    ]
+    if price.rates.long_prompt is not None:
+        lines.append(_rate_line("Long-prompt rates", price.rates.long_prompt))
+    lines.append(f"Rates checked {price.checked}: {public_source(price.source)}")
+    return "\n".join(lines)
+
+
+def public_source(source: HttpUrl | Literal["self-hosted"] | str) -> str:
+    """Return a publication-safe pricing source, or redact credential-bearing URLs."""
+    text = str(source)
+    if text == "self-hosted":
+        return text
+    url = HttpUrl(text)
+    if url.username or url.password or url.query or url.fragment:
+        return "redacted"
+    return text

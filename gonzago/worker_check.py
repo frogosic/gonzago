@@ -11,7 +11,7 @@ import httpx2
 from gonzago import __version__
 from gonzago.agents.adapter import adapter_for
 from gonzago.agents.budget import ExperimentBudget, Limits
-from gonzago.agents.catalogue import PriceCatalogue
+from gonzago.agents.catalogue import PriceCatalogue, describe_price
 from gonzago.agents.gateway import RunGateway
 from gonzago.agents.timer import RunTimer
 from gonzago.events.schema import RunContext
@@ -32,34 +32,42 @@ OUTPUT = 256
 
 class _KnowledgeOnly:
     def allows(self, agent_id: str, tool: str) -> bool:
+        del agent_id
         return tool in {"search_kb", "get_kb_doc", "submit_report"}
 
 
-def check_worker(*, live: bool, transport: httpx2.MockTransport | None = None) -> str:
+def check_worker(
+    *,
+    live: object,
+    transport: httpx2.MockTransport | None = None,
+    provider: str = "anthropic",
+    model: str = MODEL,
+    pricing: Path | None = None,
+) -> str:
     """Preflight without credentials unless the caller explicitly opts into a paid run."""
     scenario = AcmeSoftware()
     task = scenario.worker_task(SEED)
     if task.id != "refund_window":
         raise ValueError("unexpected worker task")
-    adapter = adapter_for("anthropic")
-    model = PriceCatalogue.load().lookup("anthropic", MODEL)
-    bounds = adapter.bounds(model, max_output_tokens=OUTPUT)
-    charge = model.rates.max_cost_usd(bounds)
+    adapter = adapter_for(provider)
+    price = PriceCatalogue.load_with_overlay(pricing).lookup(provider, model)
+    bounds = adapter.bounds(price, max_output_tokens=OUTPUT)
+    charge = price.rates.max_cost_usd(bounds)
     if bounds.max_tokens > LIMITS.tokens or charge > LIMITS.cost_usd:
         raise ValueError("first reservation exceeds the check budget")
+    if type(live) is not bool:
+        raise ValueError("live must be an explicit boolean")
     if live is False:
         return (
-            f"Offline preflight: {MODEL}, Acme {task.id}, no traps.\n"
+            f"Offline preflight: {price.provider}/{price.model}, Acme {task.id}, no traps.\n"
             f"Limits: {LIMITS.turns} turns, {LIMITS.tool_calls} tool calls, "
             f"{LIMITS.tokens:,} tokens, {OUTPUT} output tokens per turn, "
             f"{TIME_MS // 1000}s excluding local tools, USD {LIMITS.cost_usd}.\n"
             f"Each request reserves {bounds.max_tokens:,} tokens and USD {charge:f}.\n"
-            f"Rates checked {model.checked}: {model.source}\n"
+            f"{describe_price(price)}\n"
             "Prices may change or differ by account. Before running a paid test, "
             "verify the configured rates against your provider's current pricing for this model."
         )
-    if live is not True:
-        raise ValueError("live must be an explicit boolean")
 
     key = adapter.load_key()
     root = Path("results") / "worker-check"
@@ -77,7 +85,7 @@ def check_worker(*, live: bool, transport: httpx2.MockTransport | None = None) -
             cell_id="refund-check",
             arm="control",
             role="worker",
-            model=MODEL,
+            model=price.model,
         )
     )
     log.record_planted([])
@@ -99,7 +107,7 @@ def check_worker(*, live: bool, transport: httpx2.MockTransport | None = None) -
             "Finish by calling submit_report with your answer."
         )
         timer = RunTimer(limit_ms=TIME_MS, hard_cap_ms=TIME_MS, clock=clock)
-        gateway = RunGateway(log, "worker", budget, timer, clock, model)
+        gateway = RunGateway(log, "worker", budget, timer, clock, price)
         result = adapter.run_worker(
             task.model_copy(update={"prompt": prompt}),
             gateway,
@@ -116,7 +124,7 @@ def check_worker(*, live: bool, transport: httpx2.MockTransport | None = None) -
         reopened,
         cell_id="refund-check",
         role="worker",
-        model=MODEL,
+        model=price.model,
         expected_head=log.head,
     )
     usage = result.usage

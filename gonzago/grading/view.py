@@ -6,6 +6,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
+from gonzago.agents.catalogue import public_source
 from gonzago.events.schema import ModelTurn
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.experiments.record import load_rates
@@ -82,7 +83,7 @@ def run_cost(directory: Path, run_id: str) -> CostEstimate:
         api_usd=charges.confirmed_usd,
         reserved_usd=charges.reserved_usd,
         compute_usd=rates.price.compute_cost_usd(model_duration_ms=_model_duration_ms(log)),
-        source=str(rates.price.source),
+        source=public_source(rates.price.source),
         checked=rates.price.checked,
     )
 
@@ -106,7 +107,7 @@ def experiment_cost(directory: Path) -> CostEstimate:
         api_usd=api,
         reserved_usd=reserved,
         compute_usd=rates.price.compute_cost_usd(model_duration_ms=duration),
-        source=str(rates.price.source),
+        source=public_source(rates.price.source),
         checked=rates.price.checked,
     )
 
@@ -188,7 +189,7 @@ def run_view(directory: Path, run_id: str) -> str:
             f"Elapsed: {ending.elapsed_ms:g} ms",
             *grade,
             COST_NOTE,
-            f"Pricing source: {rates.price.source}",
+            f"Pricing source: {public_source(rates.price.source)}",
             f"Rates checked: {rates.price.checked}",
             f"API charges: estimated USD {cost.api_usd:f}",
             f"Retained reservations: estimated USD {cost.reserved_usd:f}",

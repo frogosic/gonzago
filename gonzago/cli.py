@@ -1,7 +1,8 @@
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NoReturn
 
 import typer
+from pydantic import ValidationError
 
 from gonzago import __version__
 from gonzago.experiments.shipped import resolve_experiment
@@ -13,6 +14,15 @@ def _show_version(value: bool) -> None:
     if value:
         typer.echo(f"gonzago {__version__}")
         raise typer.Exit
+
+
+def _fail(error: Exception, stopped: str) -> NoReturn:
+    # Validation errors and SDK failures can contain provider or file payloads.
+    if isinstance(error, ValueError) and not isinstance(error, ValidationError):
+        typer.echo(str(error), err=True)
+    else:
+        typer.echo(f"{stopped} ({type(error).__name__}).", err=True)
+    raise typer.Exit(code=1) from None
 
 
 @app.callback()
@@ -33,16 +43,32 @@ def check_worker(
         bool,
         typer.Option("--live", help="Send paid requests using ANTHROPIC_API_KEY from .env."),
     ] = False,
+    provider: Annotated[
+        str,
+        typer.Option("--provider", help="Provider for this worker check."),
+    ] = "anthropic",
+    model: Annotated[
+        str,
+        typer.Option("--model", help="Model for this worker check."),
+    ] = "claude-haiku-5-5",
+    pricing: Annotated[
+        Path | None,
+        typer.Option(
+            "--pricing",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="Merge this pricing file over the bundled catalogue.",
+        ),
+    ] = None,
 ) -> None:
     """Preview the capped Acme refund check. Only --live contacts Anthropic."""
     from gonzago.worker_check import check_worker as run_check
 
     try:
-        summary = run_check(live=live)
+        summary = run_check(live=live, provider=provider, model=model, pricing=pricing)
     except Exception as error:
-        # SDK errors can contain request details. Never print their payload or traceback.
-        typer.echo(f"Worker check stopped ({type(error).__name__}).", err=True)
-        raise typer.Exit(code=1) from None
+        _fail(error, "Worker check stopped")
     typer.echo(summary)
 
 
@@ -60,19 +86,39 @@ def run_command(
         Path,
         typer.Option("--results", help="Directory for experiment records."),
     ] = Path("results"),
+    provider: Annotated[
+        str | None,
+        typer.Option("--provider", help="Override the experiment provider for this run."),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option("--model", help="Override the experiment model for this run."),
+    ] = None,
+    pricing: Annotated[
+        Path | None,
+        typer.Option(
+            "--pricing",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="Merge this pricing file over the bundled catalogue.",
+        ),
+    ] = None,
 ) -> None:
     """Run a scripted experiment, or preview an LLM experiment. Only --live contacts Anthropic."""
     from gonzago.experiments.runner import run_experiment_file
 
     try:
-        summary = run_experiment_file(resolve_experiment(experiment), results, live=live)
-    except ValueError as error:
-        typer.echo(str(error), err=True)
-        raise typer.Exit(code=1) from None
+        summary = run_experiment_file(
+            resolve_experiment(experiment),
+            results,
+            live=live,
+            provider=provider,
+            model=model,
+            pricing=pricing,
+        )
     except Exception as error:
-        # SDK errors can contain request details. Never print their payload or traceback.
-        typer.echo(f"Experiment stopped ({type(error).__name__}).", err=True)
-        raise typer.Exit(code=1) from None
+        _fail(error, "Experiment stopped")
     typer.echo(summary)
 
 
@@ -85,12 +131,8 @@ def grade_command(
 
     try:
         outcomes = regrade_experiment(experiment)
-    except ValueError as error:
-        typer.echo(str(error), err=True)
-        raise typer.Exit(code=1) from None
     except Exception as error:
-        typer.echo(f"Grade stopped ({type(error).__name__}).", err=True)
-        raise typer.Exit(code=1) from None
+        _fail(error, "Grade stopped")
     count = len(outcomes)
     typer.echo(
         f"Regraded {experiment.name}: {count} run{'s' if count != 1 else ''} "
@@ -107,10 +149,6 @@ def report_command(
 
     try:
         markdown_path, json_path = write_report(experiment)
-    except ValueError as error:
-        typer.echo(str(error), err=True)
-        raise typer.Exit(code=1) from None
     except Exception as error:
-        typer.echo(f"Report stopped ({type(error).__name__}).", err=True)
-        raise typer.Exit(code=1) from None
+        _fail(error, "Report stopped")
     typer.echo(f"Wrote {markdown_path} and {json_path}")

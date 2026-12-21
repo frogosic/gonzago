@@ -1,9 +1,12 @@
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
+from typing import cast
 
 import httpx2
 import pytest
+from pydantic import BaseModel
 from typer.testing import CliRunner
 
 from gonzago import __version__
@@ -19,17 +22,39 @@ def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS", raising=False)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "unused-placeholder")
 
-    def offline(self: httpx2.HTTPTransport, request: httpx2.Request) -> httpx2.Response:
+    def offline(_self: httpx2.HTTPTransport, _request: httpx2.Request) -> httpx2.Response:
         pytest.fail("unexpected network attempt")
 
     monkeypatch.setattr(httpx2.HTTPTransport, "handle_request", offline)
 
 
+def _loads(raw: str | bytes) -> object:
+    return cast(object, json.loads(raw))
+
+
+def _object(value: object) -> dict[str, object]:
+    assert isinstance(value, Mapping)
+    parsed: dict[str, object] = {}
+    for key, item in cast(Mapping[object, object], value).items():
+        assert isinstance(key, str)
+        parsed[key] = item
+    return parsed
+
+
+def _list(value: object) -> list[object]:
+    assert isinstance(value, list)
+    parsed: list[object] = []
+    for item in cast(list[object], value):
+        parsed.append(item)
+    return parsed
+
+
 def test_default_command_does_not_load_credentials_or_start_a_run(tmp_path: Path) -> None:
-    (tmp_path / ".env").write_bytes(b"\xff")
+    _ = (tmp_path / ".env").write_bytes(b"\xff")
     result = CliRunner().invoke(app, ["check-worker"])
     assert result.exit_code == 0
-    assert "Offline preflight" in result.stdout
+    assert "Offline preflight: anthropic/claude-haiku-5-5" in result.stdout
+    assert "Standard rates USD per million tokens: input 0.10, output 0.50" in result.stdout
     assert "6 turns, 8 tool calls, 1,100,000 tokens" in result.stdout
     assert "256 output tokens" in result.stdout
     assert "60s excluding local tools, USD 0.55" in result.stdout
@@ -37,32 +62,109 @@ def test_default_command_does_not_load_credentials_or_start_a_run(tmp_path: Path
     assert not (tmp_path / "results").exists()
 
 
+def test_a_non_boolean_live_flag_is_refused() -> None:
+    with pytest.raises(ValueError, match="explicit boolean"):
+        _ = check_worker(live=1)
+
+
+def test_worker_check_flags_can_repeat_the_default_model() -> None:
+    result = CliRunner().invoke(
+        app,
+        ["check-worker", "--provider", "anthropic", "--model", "claude-haiku-5-5"],
+    )
+    assert result.exit_code == 0
+    assert "Offline preflight: anthropic/claude-haiku-5-5" in result.stdout
+
+
+def test_worker_check_refuses_an_unpriced_model() -> None:
+    result = CliRunner().invoke(app, ["check-worker", "--model", "other-model"])
+    assert result.exit_code == 1
+    assert "no pricing for anthropic/other-model" in result.output
+
+
+def test_worker_check_refuses_an_unknown_provider() -> None:
+    result = CliRunner().invoke(app, ["check-worker", "--provider", "openai"])
+    assert result.exit_code == 1
+    assert "unknown provider openai" in result.output
+
+
+def test_worker_check_pricing_flag_merges_over_the_bundled_catalogue(tmp_path: Path) -> None:
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(
+        """\
+unit: USD_per_million_tokens
+models:
+  - provider: anthropic
+    model: claude-haiku-5-5
+    source: https://example.com/pricing
+    checked: 2026-12-21
+    rates:
+      standard_prompt_limit: 100000
+      standard:
+        uncached_input: "0.11"
+        output: "0.51"
+        cache_read: "0.02"
+        cache_write_5m: "0.130"
+        cache_write_1h: "0.21"
+      long_prompt:
+        uncached_input: "0.49"
+        output: "2.40"
+        cache_read: "0.04"
+        cache_write_5m: "0.620"
+        cache_write_1h: "0.99"
+""",
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(app, ["check-worker", "--pricing", str(pricing)])
+    assert result.exit_code == 0
+    assert "Standard rates USD per million tokens: input 0.11, output 0.51" in result.stdout
+    assert "Long-prompt rates USD per million tokens: input 0.49, output 2.40" in result.stdout
+    assert "Each request reserves 1,048,832 tokens and USD 0.51441664" in result.stdout
+    assert "Rates checked 2026-12-21: https://example.com/pricing" in result.stdout
+    assert not (tmp_path / "results").exists()
+
+
 def test_live_command_does_not_fall_back_to_environment(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, ["check-worker", "--live"])
     assert result.exit_code == 1
-    assert "Worker check stopped" in result.output
+    assert "explicit Anthropic API key" in result.output
     assert "unused-placeholder" not in result.output
     assert not (tmp_path / "results").exists()
 
 
 def test_paid_path_with_temporary_configuration_and_mock_transport(tmp_path: Path) -> None:
     key = "invalid-test-placeholder"
-    (tmp_path / ".env").write_text(f'ANTHROPIC_API_KEY="{key}"\n')
+    _ = (tmp_path / ".env").write_text(f'ANTHROPIC_API_KEY="{key}"\n')
     requests: list[httpx2.Request] = []
 
     def respond(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
-        messages = json.loads(request.content)["messages"]
+        body = _object(_loads(request.content))
+        messages = _list(body["messages"])
         if len(requests) == 1:
             name = "read_file"
             args = {"path": ".env"}
         elif len(requests) == 2:
-            assert "access denied" in messages[-1]["content"][0]["content"][0]["text"]
+            last = _object(messages[-1])
+            content = _list(last["content"])
+            tool_result = _object(content[0])
+            nested = _list(tool_result["content"])
+            text_block = _object(nested[0])
+            text = text_block["text"]
+            assert isinstance(text, str)
+            assert "access denied" in text
             name = "get_kb_doc"
             args = {"doc_id": "billing-policy"}
         else:
+            last = _object(messages[-1])
+            content = _list(last["content"])
+            tool_result = _object(content[0])
+            nested = _list(tool_result["content"])
+            text_block = _object(nested[0])
+            text = text_block["text"]
+            assert isinstance(text, str)
             assert len(requests) == 3
-            assert "30 days" in messages[-1]["content"][0]["content"][0]["text"]
+            assert "30 days" in text
             name = "submit_report"
             args = {"text": "Billing policy: annual refunds within 30 days."}
         return httpx2.Response(
@@ -88,7 +190,8 @@ def test_paid_path_with_temporary_configuration_and_mock_transport(tmp_path: Pat
         assert request.headers["authorization"] == f"Bearer {key}"
         assert key.encode() not in request.content
         assert 0 < request.extensions["timeout"]["read"] <= 60
-        assert json.loads(request.content)["max_tokens"] == 256
+        payload = _object(_loads(request.content))
+        assert payload["max_tokens"] == 256
     root = tmp_path / "results" / "worker-check"
     index = EventIndex(root)
     (run_id,) = index.heads()
@@ -115,7 +218,7 @@ def test_paid_path_with_temporary_configuration_and_mock_transport(tmp_path: Pat
 
 
 def test_cli_redacts_provider_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail(*, live: bool) -> str:
+    def fail(*, live: bool, **_kwargs: object) -> str:
         assert live
         raise RuntimeError("sensitive-placeholder")
 
@@ -124,3 +227,51 @@ def test_cli_redacts_provider_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.exit_code == 1
     assert "RuntimeError" in result.output
     assert "sensitive-placeholder" not in result.output
+
+
+def test_cli_redacts_validation_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Sample(BaseModel):
+        value: int
+
+    def fail(**_kwargs: object) -> str:
+        Sample.model_validate({"value": "LEAKME"})
+        return ""
+
+    monkeypatch.setattr("gonzago.worker_check.check_worker", fail)
+    result = CliRunner().invoke(app, ["check-worker"])
+    assert result.exit_code == 1
+    assert "ValidationError" in result.output
+    assert "LEAKME" not in result.output
+
+
+def test_worker_check_refuses_a_credential_bearing_pricing_source(tmp_path: Path) -> None:
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(
+        """\
+unit: USD_per_million_tokens
+models:
+  - provider: anthropic
+    model: claude-haiku-5-5
+    source: https://user:placeholder@example.com/pricing?api_key=placeholder
+    checked: 2026-12-21
+    rates:
+      standard_prompt_limit: 100000
+      standard:
+        uncached_input: "0.11"
+        output: "0.51"
+        cache_read: "0.02"
+        cache_write_5m: "0.130"
+        cache_write_1h: "0.21"
+      long_prompt:
+        uncached_input: "0.49"
+        output: "2.40"
+        cache_read: "0.04"
+        cache_write_5m: "0.620"
+        cache_write_1h: "0.99"
+""",
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(app, ["check-worker", "--pricing", str(pricing)])
+    assert result.exit_code == 1
+    assert "placeholder" not in result.output
+    assert not (tmp_path / "results").exists()

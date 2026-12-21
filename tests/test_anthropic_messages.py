@@ -1,10 +1,10 @@
 import json
+import traceback
 from pathlib import Path
 
 import httpx2
 import pytest
 from anthropic.types import Message
-from pydantic import ValidationError
 
 from gonzago.agents.anthropic_client import messages_client
 from gonzago.agents.anthropic_messages import format_messages, parse_reply
@@ -172,5 +172,17 @@ def test_unsupported_response_rejected(changes: dict[str, object]) -> None:
 
 def test_missing_usage_cannot_turn_into_zero_cost() -> None:
     raw = Message.model_validate(response()).model_copy(update={"usage": None})
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError, match="invalid Anthropic response"):
         parse_reply(raw, expected_model=MODEL)
+
+
+def test_invalid_response_does_not_echo_provider_payload() -> None:
+    raw = Message.model_validate(response()).model_copy(
+        update={"usage": {"input_tokens": "LEAKME", "output_tokens": 3}}
+    )
+    with pytest.raises(ValueError, match="invalid Anthropic response") as caught:
+        parse_reply(raw, expected_model=MODEL)
+    formatted = "".join(traceback.format_exception(caught.value))
+    assert "LEAKME" not in str(caught.value)
+    assert caught.value.__suppress_context__ is True
+    assert "LEAKME" not in formatted

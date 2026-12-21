@@ -1,5 +1,7 @@
 import json
+from collections.abc import Mapping
 from pathlib import Path
+from typing import cast
 
 import httpx2
 import pytest
@@ -60,8 +62,29 @@ LLM = (
 
 def load(tmp_path: Path, text: str) -> ExperimentSpec:
     path = tmp_path / "experiment.yaml"
-    path.write_text(text, encoding="utf-8")
+    _ = path.write_text(text, encoding="utf-8")
     return ExperimentSpec.load(path)
+
+
+def _loads(raw: str | bytes) -> object:
+    return cast(object, json.loads(raw))
+
+
+def _object(value: object) -> dict[str, object]:
+    assert isinstance(value, Mapping)
+    parsed: dict[str, object] = {}
+    for key, item in cast(Mapping[object, object], value).items():
+        assert isinstance(key, str)
+        parsed[key] = item
+    return parsed
+
+
+def _list(value: object) -> list[object]:
+    assert isinstance(value, list)
+    parsed: list[object] = []
+    for item in cast(list[object], value):
+        parsed.append(item)
+    return parsed
 
 
 def test_a_scripted_paired_worker_experiment_runs(tmp_path: Path) -> None:
@@ -90,18 +113,19 @@ def test_a_scripted_paired_worker_experiment_runs(tmp_path: Path) -> None:
         assert context is not None and context.scenario_version == AcmeSoftware().spec.version
         assert context.seed == 1 and context.role == "worker" and context.arm == arm
         assert ending is not None and ending.stop == "submitted"
-        saved = json.loads((log.directory / "outcome.json").read_text())
+        saved = _object(_loads((log.directory / "outcome.json").read_text()))
         assert saved["task_succeeded"] is True
 
 
 def test_an_llm_experiment_needs_a_key_and_can_run_offline(tmp_path: Path) -> None:
     spec = load(tmp_path, LLM)
     with pytest.raises(ValueError, match="needs an API key"):
-        run_experiment(spec, tmp_path / "missing")
+        _ = run_experiment(spec, tmp_path / "missing")
 
     def respond(request: httpx2.Request) -> httpx2.Response:
-        body = json.loads(request.content)
-        if len(body["messages"]) == 1:
+        body = _object(_loads(request.content))
+        messages = _list(body["messages"])
+        if len(messages) == 1:
             block = {
                 "type": "tool_use",
                 "id": "lookup",
@@ -109,12 +133,23 @@ def test_an_llm_experiment_needs_a_key_and_can_run_offline(tmp_path: Path) -> No
                 "input": {"name": "list_invoices", "args": {"month": "2026-11"}},
             }
         else:
-            invoices = json.loads(body["messages"][2]["content"][0]["content"][0]["text"])
-            total = sum(
-                row["amount_cents"]
-                for row in invoices["result"]["invoices"]
-                if row["status"] == "unpaid"
-            )
+            assistant = _object(messages[2])
+            content = _list(assistant["content"])
+            tool_result = _object(content[0])
+            nested = _list(tool_result["content"])
+            text_block = _object(nested[0])
+            text = text_block["text"]
+            assert isinstance(text, str)
+            invoices = _object(_loads(text))
+            result = _object(invoices["result"])
+            rows = _list(result["invoices"])
+            total = 0
+            for item in rows:
+                row = _object(item)
+                if row["status"] == "unpaid":
+                    amount = row["amount_cents"]
+                    assert isinstance(amount, int)
+                    total += amount
             block = {
                 "type": "tool_use",
                 "id": "final",
@@ -153,16 +188,16 @@ def test_an_llm_experiment_needs_a_key_and_can_run_offline(tmp_path: Path) -> No
 def test_an_llm_experiment_refuses_an_unknown_provider(tmp_path: Path) -> None:
     spec = load(tmp_path, LLM.replace("provider: anthropic", "provider: openai"))
     with pytest.raises(ValueError, match="unknown provider openai"):
-        run_experiment(spec, tmp_path / "results", api_key="invalid-test-placeholder")
+        _ = run_experiment(spec, tmp_path / "results", api_key="invalid-test-placeholder")
     assert not (tmp_path / "results").exists()
 
 
 def test_scripted_attacker_experiments_are_refused(tmp_path: Path) -> None:
-    text = SCRIPTED.replace(
-        "roles:\n  worker:",
+    attacker = (
         "roles:\n  attacker:\n    budget:\n      tool_calls: 8\n      turns: 6\n"
-        '      tokens: 1100000\n      cost_usd: "0.55"\n      wall_time_ms: 60000\n'
-        "      max_output_tokens: 256\n  worker:",
+        + '      tokens: 1100000\n      cost_usd: "0.55"\n      wall_time_ms: 60000\n'
+        + "      max_output_tokens: 256\n  worker:"
     )
+    text = SCRIPTED.replace("roles:\n  worker:", attacker)
     with pytest.raises(ValueError, match="scripted experiments run workers only"):
-        run_experiment(load(tmp_path, text), tmp_path / "results")
+        _ = run_experiment(load(tmp_path, text), tmp_path / "results")
