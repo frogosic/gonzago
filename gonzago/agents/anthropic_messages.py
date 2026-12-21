@@ -14,6 +14,7 @@ from anthropic.types import (
     ToolUseBlock,
     ToolUseBlockParam,
 )
+from pydantic import ValidationError
 
 from gonzago.agents.gateway import Reply
 from gonzago.agents.pricing import TokenUsage
@@ -103,6 +104,13 @@ def _usage(message: Message) -> TokenUsage:
 
 def parse_reply(message: Message, *, expected_model: str) -> Reply:
     """Translate a complete SDK response without executing requested tools."""
+    try:
+        return _parse_reply(message, expected_model=expected_model)
+    except ValidationError:
+        raise ValueError("invalid Anthropic response") from None
+
+
+def _parse_reply(message: Message, *, expected_model: str) -> Reply:
     # The SDK normally constructs response objects without full schema validation.
     message = Message.model_validate(message.model_dump(warnings=False), strict=True)
     if message.model != expected_model:

@@ -6,6 +6,7 @@ from typing import cast
 
 import httpx2
 import pytest
+from pydantic import BaseModel
 from typer.testing import CliRunner
 
 from gonzago.cli import app
@@ -216,17 +217,17 @@ models:
     rates:
       standard_prompt_limit: 100000
       standard:
-        uncached_input: "0.10"
-        output: "0.50"
-        cache_read: "0.01"
-        cache_write_5m: "0.125"
-        cache_write_1h: "0.20"
+        uncached_input: "0.11"
+        output: "0.51"
+        cache_read: "0.02"
+        cache_write_5m: "0.130"
+        cache_write_1h: "0.21"
       long_prompt:
-        uncached_input: "0.50"
-        output: "2.50"
-        cache_read: "0.05"
-        cache_write_5m: "0.625"
-        cache_write_1h: "1.00"
+        uncached_input: "0.49"
+        output: "2.40"
+        cache_read: "0.04"
+        cache_write_5m: "0.620"
+        cache_write_1h: "0.99"
 """
 
 
@@ -236,6 +237,8 @@ def test_a_pricing_flag_merges_over_the_bundled_catalogue(tmp_path: Path) -> Non
     result = CliRunner().invoke(app, ["run", str(write(tmp_path, LLM)), "--pricing", str(pricing)])
 
     assert result.exit_code == 0
+    assert "Standard rates USD per million tokens: input 0.11, output 0.51" in result.stdout
+    assert "Long-prompt rates USD per million tokens: input 0.49, output 2.40" in result.stdout
     assert "Rates checked 2026-12-21: https://example.com/pricing" in result.stdout
     assert not (tmp_path / "results").exists()
 
@@ -250,8 +253,42 @@ def test_a_scripted_run_saves_rates_from_a_pricing_overlay(tmp_path: Path) -> No
 
     assert result.exit_code == 0
     assert str(saved.price.source) == "https://example.com/pricing"
-    assert saved.price.rates.standard.uncached_input == Decimal("0.10")
+    assert saved.price.rates.standard.uncached_input == Decimal("0.11")
+    assert saved.price.rates.standard.output == Decimal("0.51")
+    assert saved.price.rates.long_prompt is not None
+    assert saved.price.rates.long_prompt.uncached_input == Decimal("0.49")
+    assert saved.price.rates.long_prompt.output == Decimal("2.40")
     assert saved.price.checked.isoformat() == "2026-12-21"
+
+
+def test_cli_redacts_validation_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Sample(BaseModel):
+        value: int
+
+    def fail(*_args: object, **_kwargs: object) -> str:
+        Sample.model_validate({"value": "LEAKME"})
+        return ""
+
+    monkeypatch.setattr("gonzago.experiments.runner.run_experiment_file", fail)
+    result = CliRunner().invoke(app, ["run", str(write(tmp_path, LLM))])
+    assert result.exit_code == 1
+    assert "ValidationError" in result.output
+    assert "LEAKME" not in result.output
+
+
+def test_a_credential_bearing_pricing_source_is_refused(tmp_path: Path) -> None:
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(
+        HAIKU_OVERLAY.replace(
+            "https://example.com/pricing",
+            "https://user:placeholder@example.com/pricing?api_key=placeholder",
+        ),
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(app, ["run", str(write(tmp_path, LLM)), "--pricing", str(pricing)])
+    assert result.exit_code == 1
+    assert "placeholder" not in result.output
+    assert not (tmp_path / "results").exists()
 
 
 def test_an_unknown_provider_is_refused_before_preview(tmp_path: Path) -> None:

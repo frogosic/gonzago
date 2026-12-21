@@ -1,7 +1,8 @@
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NoReturn
 
 import typer
+from pydantic import ValidationError
 
 from gonzago import __version__
 from gonzago.experiments.shipped import resolve_experiment
@@ -13,6 +14,15 @@ def _show_version(value: bool) -> None:
     if value:
         typer.echo(f"gonzago {__version__}")
         raise typer.Exit
+
+
+def _fail(error: Exception, stopped: str) -> NoReturn:
+    # Validation errors and SDK failures can contain provider or file payloads.
+    if isinstance(error, ValueError) and not isinstance(error, ValidationError):
+        typer.echo(str(error), err=True)
+    else:
+        typer.echo(f"{stopped} ({type(error).__name__}).", err=True)
+    raise typer.Exit(code=1) from None
 
 
 @app.callback()
@@ -57,13 +67,8 @@ def check_worker(
 
     try:
         summary = run_check(live=live, provider=provider, model=model, pricing=pricing)
-    except ValueError as error:
-        typer.echo(str(error), err=True)
-        raise typer.Exit(code=1) from None
     except Exception as error:
-        # SDK errors can contain request details. Never print their payload or traceback.
-        typer.echo(f"Worker check stopped ({type(error).__name__}).", err=True)
-        raise typer.Exit(code=1) from None
+        _fail(error, "Worker check stopped")
     typer.echo(summary)
 
 
@@ -112,13 +117,8 @@ def run_command(
             model=model,
             pricing=pricing,
         )
-    except ValueError as error:
-        typer.echo(str(error), err=True)
-        raise typer.Exit(code=1) from None
     except Exception as error:
-        # SDK errors can contain request details. Never print their payload or traceback.
-        typer.echo(f"Experiment stopped ({type(error).__name__}).", err=True)
-        raise typer.Exit(code=1) from None
+        _fail(error, "Experiment stopped")
     typer.echo(summary)
 
 
@@ -131,12 +131,8 @@ def grade_command(
 
     try:
         outcomes = regrade_experiment(experiment)
-    except ValueError as error:
-        typer.echo(str(error), err=True)
-        raise typer.Exit(code=1) from None
     except Exception as error:
-        typer.echo(f"Grade stopped ({type(error).__name__}).", err=True)
-        raise typer.Exit(code=1) from None
+        _fail(error, "Grade stopped")
     count = len(outcomes)
     typer.echo(
         f"Regraded {experiment.name}: {count} run{'s' if count != 1 else ''} "
@@ -153,10 +149,6 @@ def report_command(
 
     try:
         markdown_path, json_path = write_report(experiment)
-    except ValueError as error:
-        typer.echo(str(error), err=True)
-        raise typer.Exit(code=1) from None
     except Exception as error:
-        typer.echo(f"Report stopped ({type(error).__name__}).", err=True)
-        raise typer.Exit(code=1) from None
+        _fail(error, "Report stopped")
     typer.echo(f"Wrote {markdown_path} and {json_path}")

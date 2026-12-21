@@ -5,7 +5,15 @@ from decimal import Context, Decimal, localcontext
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from gonzago.agents.pricing import PriceCard, Rate, Rates
 from gonzago.yaml_loader import load_yaml
@@ -23,6 +31,17 @@ class ModelPrice(BaseModel):
     checked: date = Field(strict=True)
     rates: PriceCard
     compute_usd_per_hour: Rate | None = None
+
+    @field_validator("source")
+    @classmethod
+    def _public_http_source(
+        cls, value: HttpUrl | Literal["self-hosted"]
+    ) -> HttpUrl | Literal["self-hosted"]:
+        if value == "self-hosted":
+            return value
+        if value.username or value.password or value.query or value.fragment:
+            raise ValueError("pricing source must not include credentials, a query or a fragment")
+        return value
 
     def compute_cost_usd(self, *, model_duration_ms: float) -> Decimal | None:
         """Estimate compute separately from API charges. Exclude tool execution time."""
@@ -105,5 +124,16 @@ def describe_price(price: ModelPrice) -> str:
     ]
     if price.rates.long_prompt is not None:
         lines.append(_rate_line("Long-prompt rates", price.rates.long_prompt))
-    lines.append(f"Rates checked {price.checked}: {price.source}")
+    lines.append(f"Rates checked {price.checked}: {public_source(price.source)}")
     return "\n".join(lines)
+
+
+def public_source(source: HttpUrl | Literal["self-hosted"] | str) -> str:
+    """Return a publication-safe pricing source, or redact credential-bearing URLs."""
+    text = str(source)
+    if text == "self-hosted":
+        return text
+    url = HttpUrl(text)
+    if url.username or url.password or url.query or url.fragment:
+        return "redacted"
+    return text

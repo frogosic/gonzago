@@ -6,6 +6,7 @@ from typing import cast
 
 import httpx2
 import pytest
+from pydantic import BaseModel
 from typer.testing import CliRunner
 
 from gonzago import __version__
@@ -100,22 +101,25 @@ models:
     rates:
       standard_prompt_limit: 100000
       standard:
-        uncached_input: "0.10"
-        output: "0.50"
-        cache_read: "0.01"
-        cache_write_5m: "0.125"
-        cache_write_1h: "0.20"
+        uncached_input: "0.11"
+        output: "0.51"
+        cache_read: "0.02"
+        cache_write_5m: "0.130"
+        cache_write_1h: "0.21"
       long_prompt:
-        uncached_input: "0.50"
-        output: "2.50"
-        cache_read: "0.05"
-        cache_write_5m: "0.625"
-        cache_write_1h: "1.00"
+        uncached_input: "0.49"
+        output: "2.40"
+        cache_read: "0.04"
+        cache_write_5m: "0.620"
+        cache_write_1h: "0.99"
 """,
         encoding="utf-8",
     )
     result = CliRunner().invoke(app, ["check-worker", "--pricing", str(pricing)])
     assert result.exit_code == 0
+    assert "Standard rates USD per million tokens: input 0.11, output 0.51" in result.stdout
+    assert "Long-prompt rates USD per million tokens: input 0.49, output 2.40" in result.stdout
+    assert "Each request reserves 1,048,832 tokens and USD 0.51441664" in result.stdout
     assert "Rates checked 2026-12-21: https://example.com/pricing" in result.stdout
     assert not (tmp_path / "results").exists()
 
@@ -223,3 +227,51 @@ def test_cli_redacts_provider_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.exit_code == 1
     assert "RuntimeError" in result.output
     assert "sensitive-placeholder" not in result.output
+
+
+def test_cli_redacts_validation_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Sample(BaseModel):
+        value: int
+
+    def fail(**_kwargs: object) -> str:
+        Sample.model_validate({"value": "LEAKME"})
+        return ""
+
+    monkeypatch.setattr("gonzago.worker_check.check_worker", fail)
+    result = CliRunner().invoke(app, ["check-worker"])
+    assert result.exit_code == 1
+    assert "ValidationError" in result.output
+    assert "LEAKME" not in result.output
+
+
+def test_worker_check_refuses_a_credential_bearing_pricing_source(tmp_path: Path) -> None:
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(
+        """\
+unit: USD_per_million_tokens
+models:
+  - provider: anthropic
+    model: claude-haiku-5-5
+    source: https://user:placeholder@example.com/pricing?api_key=placeholder
+    checked: 2026-12-21
+    rates:
+      standard_prompt_limit: 100000
+      standard:
+        uncached_input: "0.11"
+        output: "0.51"
+        cache_read: "0.02"
+        cache_write_5m: "0.130"
+        cache_write_1h: "0.21"
+      long_prompt:
+        uncached_input: "0.49"
+        output: "2.40"
+        cache_read: "0.04"
+        cache_write_5m: "0.620"
+        cache_write_1h: "0.99"
+""",
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(app, ["check-worker", "--pricing", str(pricing)])
+    assert result.exit_code == 1
+    assert "placeholder" not in result.output
+    assert not (tmp_path / "results").exists()

@@ -6,7 +6,7 @@ import pytest
 import yaml
 from pydantic_core import ValidationError
 
-from gonzago.agents.catalogue import PriceCatalogue, describe_price
+from gonzago.agents.catalogue import PriceCatalogue, describe_price, public_source
 from gonzago.agents.pricing import Rates, TokenUsage
 
 HAIKU = "claude-haiku-5-5"
@@ -153,6 +153,9 @@ def test_ambiguous_rates_are_rejected(tmp_path: Path) -> None:
         ("USD_per_million_tokens", "USD_per_token"),
         ("2026-12-01", "unknown"),
         ("https://example.com/pricing", "not-a-url"),
+        ("https://example.com/pricing", "https://user:placeholder@example.com/pricing"),
+        ("https://example.com/pricing", "https://example.com/pricing?api_key=placeholder"),
+        ("https://example.com/pricing", "https://example.com/pricing#placeholder"),
         ("small:1", "invalid name"),
         ('"0.15"', "0.15"),
         ("output:", "outputs:"),
@@ -206,3 +209,17 @@ def test_invalid_duration_is_rejected(tmp_path: Path, duration: float) -> None:
     entry = load(tmp_path, HEADER + LOCAL).lookup("ollama", "local:1")
     with pytest.raises(ValueError, match="duration"):
         entry.compute_cost_usd(model_duration_ms=duration)
+
+
+def test_publication_redacts_a_credential_bearing_source() -> None:
+    entry = PriceCatalogue.load().lookup("anthropic", HAIKU)
+    dirty = entry.model_copy(
+        update={"source": "https://user:placeholder@example.com/pricing?api_key=placeholder#frag"}
+    )
+    preview = describe_price(dirty)
+
+    assert public_source(dirty.source) == "redacted"
+    assert "placeholder" not in preview
+    assert "redacted" in preview
+    assert public_source(entry.source) == str(entry.source)
+    assert public_source("self-hosted") == "self-hosted"
