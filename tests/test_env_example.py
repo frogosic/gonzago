@@ -1,0 +1,20 @@
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLE = ROOT / ".env.example"
+PLACEHOLDER = "ANTHROPIC_API_KEY=replace-with-your-anthropic-key"
+
+
+def test_env_example_lists_the_live_key_placeholder() -> None:
+    text = EXAMPLE.read_text(encoding="utf-8")
+    lines = [line for line in text.splitlines() if line and not line.startswith("#")]
+
+    assert lines == [PLACEHOLDER]
+    assert "sk-" not in text
+
+
+def test_gitignore_keeps_dotenv_out_of_git() -> None:
+    ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+
+    assert ".env" in ignored
+    assert ".env.example" not in ignored

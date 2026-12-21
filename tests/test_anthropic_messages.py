@@ -6,8 +6,8 @@ import httpx2
 import pytest
 from anthropic.types import Message
 
-from gonzago.agents.anthropic_client import messages_client
-from gonzago.agents.anthropic_messages import format_messages, parse_reply
+from gonzago.agents.anthropic.client import messages_client
+from gonzago.agents.anthropic.messages import format_messages, parse_reply
 from gonzago.agents.pricing import TokenUsage
 from gonzago.agents.worker import Exchange, ToolReply, WorkerContext, run_worker_turn
 from gonzago.events.schema import ModelTurn, RequestedTool

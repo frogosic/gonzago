@@ -70,7 +70,7 @@ The command line is then `gonzago`.
 
 From a clone, prefix these commands with `uv run`.
 
-A live run reads `ANTHROPIC_API_KEY` from `.env` only. Without `--live`, LLM commands stay offline and write no results.
+Copy `.env.example` to `.env` and set `ANTHROPIC_API_KEY`. A live run reads that key from `.env` only. Without `--live`, LLM commands stay offline and write no results.
 
 Results go to `results/<experiment-id>/`. Records are write-once: a second run of the same experiment into the same folder stops before it overwrites anything. Use `--results` to write somewhere else, or remove the old folder first.
 

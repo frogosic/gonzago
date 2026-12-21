@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from gonzago.agents.anthropic_worker import run_anthropic_worker
+from gonzago.agents.anthropic.worker import run_anthropic_worker
 from gonzago.agents.budget import ExperimentBudget, Limits, Usage
 from gonzago.agents.catalogue import PriceCatalogue
 from gonzago.agents.gateway import RunGateway

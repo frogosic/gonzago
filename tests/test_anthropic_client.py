@@ -3,7 +3,7 @@ import pytest
 from anthropic import Anthropic, APIConnectionError, APIStatusError, APITimeoutError
 from anthropic.types import Message
 
-from gonzago.agents.anthropic_client import messages_client
+from gonzago.agents.anthropic.client import messages_client
 
 PLACEHOLDER = "invalid-test-placeholder"
 

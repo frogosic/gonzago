@@ -6,8 +6,8 @@ from typing import Protocol
 import httpx2
 from dotenv import dotenv_values
 
-from gonzago.agents.anthropic_client import validate_client_config
-from gonzago.agents.anthropic_worker import anthropic_bounds, run_anthropic_worker
+from gonzago.agents.anthropic.client import validate_client_config
+from gonzago.agents.anthropic.worker import anthropic_bounds, run_anthropic_worker
 from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.gateway import RunGateway
 from gonzago.agents.pricing import CallBounds
