@@ -184,6 +184,6 @@ def test_smoke_experiment_previews_offline(tmp_path: Path) -> None:
     planned = expand_experiment(load_smoke())
     preview = f"Offline preflight: smoke, anthropic/claude-haiku-5-5, {len(planned)} runs."
     assert preview in result.stdout
-    assert "Only --live contacts Anthropic." in result.stdout
+    assert "Only --live contacts the selected provider." in result.stdout
     assert "Prices may change or differ by account." in result.stdout
     assert not (tmp_path / "results").exists()

@@ -10,6 +10,7 @@ from gonzago.agents.catalogue import PriceCatalogue, describe_price, public_sour
 from gonzago.agents.pricing import Rates, TokenUsage
 
 HAIKU = "claude-haiku-5-5"
+LUNA = "gpt-6-luna"
 HEADER = "unit: USD_per_million_tokens\nmodels:\n"
 ENTRY = """\
   - provider: example
@@ -58,12 +59,44 @@ def test_bundled_haiku_rates_and_source() -> None:
     assert "Rates checked 2026-12-20:" in preview
 
 
+def test_bundled_luna_rates_and_source() -> None:
+    catalogue = PriceCatalogue.load()
+    entry = catalogue.lookup("openai", LUNA)
+    assert str(entry.source) == "https://developers.openai.com/api/docs/pricing"
+    assert entry.checked == date(2026, 12, 21)
+    assert entry.rates.standard_prompt_limit == 272_000
+    assert entry.rates.standard == Rates(
+        uncached_input=Decimal("0.10"),
+        output=Decimal("0.50"),
+        cache_read=Decimal("0.01"),
+    )
+    assert entry.rates.long_prompt == Rates(
+        uncached_input=Decimal("0.20"),
+        output=Decimal("0.75"),
+        cache_read=Decimal("0.02"),
+    )
+    preview = describe_price(entry)
+    assert preview.startswith("openai/gpt-6-luna\n")
+    assert "Standard rates USD per million tokens: input 0.10, output 0.50" in preview
+    assert "Long-prompt rates USD per million tokens: input 0.20, output 0.75" in preview
+    assert "cache write" not in preview
+    assert "Rates checked 2026-12-21:" in preview
+
+
 def test_haiku_threshold_includes_cache_hits() -> None:
     card = PriceCatalogue.load().lookup("anthropic", HAIKU).rates
     at = TokenUsage(uncached_input=90_000, cache_read=10_000, output=1_000)
     over = TokenUsage(uncached_input=90_000, cache_read=10_001, output=1_000)
     assert card.cost_usd(at) == Decimal("0.0096")
     assert card.cost_usd(over) == Decimal("0.04800005")
+
+
+def test_luna_threshold_includes_cache_hits() -> None:
+    card = PriceCatalogue.load().lookup("openai", LUNA).rates
+    at = TokenUsage(uncached_input=262_000, cache_read=10_000, output=1_000)
+    over = TokenUsage(uncached_input=262_000, cache_read=10_001, output=1_000)
+    assert card.cost_usd(at) == Decimal("0.0268")
+    assert card.cost_usd(over) == Decimal("0.05335002")
 
 
 def test_custom_catalogue_is_authoritative_and_provider_specific(tmp_path: Path) -> None:
@@ -84,6 +117,7 @@ def test_a_user_file_merges_over_the_bundled_catalogue(tmp_path: Path) -> None:
     usage = TokenUsage(uncached_input=1_000_000, output=0)
 
     assert catalogue.lookup("anthropic", HAIKU).rates.standard.uncached_input == Decimal("0.10")
+    assert catalogue.lookup("openai", LUNA).rates.standard.uncached_input == Decimal("0.10")
     assert catalogue.lookup("example", "small:1").rates.cost_usd(usage) == Decimal("0.15")
     assert PriceCatalogue.load_with_overlay() == PriceCatalogue.load()
 

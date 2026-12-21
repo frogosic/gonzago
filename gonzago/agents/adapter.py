@@ -6,10 +6,12 @@ from typing import Protocol
 import httpx2
 from dotenv import dotenv_values
 
-from gonzago.agents.anthropic.client import validate_client_config
+from gonzago.agents.anthropic.client import validate_client_config as validate_anthropic_key
 from gonzago.agents.anthropic.worker import anthropic_bounds, run_anthropic_worker
 from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.gateway import RunGateway
+from gonzago.agents.openai.client import validate_client_config as validate_openai_key
+from gonzago.agents.openai.worker import openai_bounds, run_openai_worker
 from gonzago.agents.pricing import CallBounds
 from gonzago.agents.worker import WorkerRun
 from gonzago.sandbox.tools import ToolLayer
@@ -48,7 +50,7 @@ class AnthropicAdapter:
 
     def load_key(self) -> str:
         key = dotenv_values(Path(".env"), interpolate=False).get("ANTHROPIC_API_KEY") or ""
-        validate_client_config(key)
+        validate_anthropic_key(key)
         return key
 
     def run_worker(
@@ -73,7 +75,45 @@ class AnthropicAdapter:
         )
 
 
-_ADAPTERS: dict[str, ModelAdapter] = {"anthropic": AnthropicAdapter()}
+class OpenAIAdapter:
+    """Direct OpenAI Responses backend. GPT-6 Luna is the only accepted model."""
+
+    provider: str = "openai"
+
+    def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
+        return openai_bounds(model, max_output_tokens=max_output_tokens)
+
+    def load_key(self) -> str:
+        key = dotenv_values(Path(".env"), interpolate=False).get("OPENAI_API_KEY") or ""
+        validate_openai_key(key)
+        return key
+
+    def run_worker(
+        self,
+        task: Task,
+        gateway: RunGateway,
+        tools: ToolLayer,
+        *,
+        api_key: str,
+        max_output_tokens: int,
+        disclose_budget: bool = False,
+        transport: httpx2.MockTransport | None = None,
+    ) -> WorkerRun:
+        return run_openai_worker(
+            task,
+            gateway,
+            tools,
+            api_key=api_key,
+            max_output_tokens=max_output_tokens,
+            disclose_budget=disclose_budget,
+            transport=transport,
+        )
+
+
+_ADAPTERS: dict[str, ModelAdapter] = {
+    "anthropic": AnthropicAdapter(),
+    "openai": OpenAIAdapter(),
+}
 
 
 def adapter_for(provider: str) -> ModelAdapter:

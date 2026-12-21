@@ -125,7 +125,7 @@ def test_llm_command_defaults_to_offline_preflight(tmp_path: Path) -> None:
     assert "Offline preflight: livecheck, anthropic/claude-haiku-5-5, 1 run." in result.stdout
     assert "anthropic/claude-haiku-5-5" in result.stdout
     assert "Standard rates USD per million tokens: input 0.10, output 0.50" in result.stdout
-    assert "Only --live contacts Anthropic." in result.stdout
+    assert "Only --live contacts the selected provider." in result.stdout
     assert "Prices may change or differ by account." in result.stdout
     assert not (tmp_path / "results").exists()
 
@@ -200,10 +200,24 @@ def test_a_model_flag_without_rates_is_refused(tmp_path: Path) -> None:
 
 
 def test_a_provider_flag_for_an_unknown_backend_is_refused(tmp_path: Path) -> None:
-    result = CliRunner().invoke(app, ["run", str(write(tmp_path, LLM)), "--provider", "openai"])
+    result = CliRunner().invoke(app, ["run", str(write(tmp_path, LLM)), "--provider", "mistral"])
 
     assert result.exit_code == 1
-    assert "unknown provider openai" in result.output
+    assert "unknown provider mistral" in result.output
+    assert not (tmp_path / "results").exists()
+
+
+def test_an_openai_experiment_previews_offline(tmp_path: Path) -> None:
+    text = LLM.replace("provider: anthropic", "provider: openai").replace(
+        "model: claude-haiku-5-5", "model: gpt-6-luna"
+    )
+    _ = (tmp_path / ".env").write_bytes(b"\xff")
+    result = CliRunner().invoke(app, ["run", str(write(tmp_path, text))])
+
+    assert result.exit_code == 0
+    assert "Offline preflight: livecheck, openai/gpt-6-luna, 1 run." in result.stdout
+    assert "Long-prompt rates USD per million tokens: input 0.20, output 0.75" in result.stdout
+    assert "Only --live contacts the selected provider." in result.stdout
     assert not (tmp_path / "results").exists()
 
 
@@ -292,11 +306,11 @@ def test_a_credential_bearing_pricing_source_is_refused(tmp_path: Path) -> None:
 
 
 def test_an_unknown_provider_is_refused_before_preview(tmp_path: Path) -> None:
-    text = LLM.replace("provider: anthropic", "provider: openai")
+    text = LLM.replace("provider: anthropic", "provider: mistral")
     result = CliRunner().invoke(app, ["run", str(write(tmp_path, text))])
 
     assert result.exit_code == 1
-    assert "unknown provider openai" in result.output
+    assert "unknown provider mistral" in result.output
     assert not (tmp_path / "results").exists()
 
 

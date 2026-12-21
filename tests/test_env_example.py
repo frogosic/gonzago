@@ -2,14 +2,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / ".env.example"
-PLACEHOLDER = "ANTHROPIC_API_KEY=replace-with-your-anthropic-key"
+PLACEHOLDERS = (
+    "ANTHROPIC_API_KEY=replace-with-your-anthropic-key",
+    "OPENAI_API_KEY=replace-with-your-openai-key",
+)
 
 
-def test_env_example_lists_the_live_key_placeholder() -> None:
+def test_env_example_lists_the_live_key_placeholders() -> None:
     text = EXAMPLE.read_text(encoding="utf-8")
     lines = [line for line in text.splitlines() if line and not line.startswith("#")]
 
-    assert lines == [PLACEHOLDER]
+    assert lines == list(PLACEHOLDERS)
     assert "sk-" not in text
 
 

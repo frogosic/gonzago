@@ -50,7 +50,7 @@ def test_packaged_smoke_previews_offline(tmp_path: Path, monkeypatch: pytest.Mon
     preview = f"Offline preflight: smoke, anthropic/claude-haiku-5-5, {len(planned)} runs."
     assert preview in result.stdout
     assert "Standard rates USD per million tokens: input 0.10, output 0.50" in result.stdout
-    assert "Only --live contacts Anthropic." in result.stdout
+    assert "Only --live contacts the selected provider." in result.stdout
     assert not (tmp_path / "results").exists()
 
 

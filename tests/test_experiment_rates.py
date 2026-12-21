@@ -58,7 +58,7 @@ def test_saved_rates_survive_a_later_catalogue_edit(tmp_path: Path) -> None:
 
     catalogue_path.write_text(
         catalogue_path.read_text(encoding="utf-8").replace(
-            'uncached_input: "0.10"', 'uncached_input: "9.99"'
+            'uncached_input: "0.10"', 'uncached_input: "9.99"', 1
         ),
         encoding="utf-8",
     )
