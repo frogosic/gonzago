@@ -1,6 +1,7 @@
 import json
 import traceback
 from pathlib import Path
+from typing import cast
 
 import httpx2
 import pytest
@@ -270,6 +271,45 @@ def test_refusal_content_maps_to_refusal(tmp_path: Path) -> None:
 def test_unsupported_response_rejected(changes: dict[str, object]) -> None:
     raw = Response.model_validate(response(**changes))
     with pytest.raises(ValueError):
+        parse_reply(raw, expected_model=MODEL)
+
+
+def _zero_tool_usage() -> dict[str, object]:
+    return {
+        "image_gen": {
+            "input_tokens": 0,
+            "input_tokens_details": {"image_tokens": 0, "text_tokens": 0},
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "cached_tokens": 0,
+            "cached_tokens_details": {"cached_image_tokens": 0, "cached_text_tokens": 0},
+            "output_tokens_details": {"image_tokens": 0, "text_tokens": 0},
+        },
+        "web_search": {"num_requests": 0},
+    }
+
+
+def test_zero_hosted_tool_usage_is_unused() -> None:
+    raw = Response.model_validate(response(tool_usage=_zero_tool_usage()))
+    reply = parse_reply(raw, expected_model=MODEL)
+    assert reply.usage == TokenUsage(uncached_input=5, output=3)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["image_gen.input_tokens", "image_gen.cached_tokens", "web_search.num_requests"],
+)
+def test_nonzero_hosted_tool_usage_is_refused(path: str) -> None:
+    usage = _zero_tool_usage()
+    cursor: dict[str, object] = usage
+    names = path.split(".")
+    for name in names[:-1]:
+        nested = cursor[name]
+        assert isinstance(nested, dict)
+        cursor = cast(dict[str, object], nested)
+    cursor[names[-1]] = 1
+    raw = Response.model_validate(response(tool_usage=usage))
+    with pytest.raises(ValueError, match="unexpected hosted tool usage"):
         parse_reply(raw, expected_model=MODEL)
 
 

@@ -75,6 +75,21 @@ def format_request(context: WorkerContext) -> WorkerRequest:
     return WorkerRequest(items, [_tool(spec) for spec in context.tools])
 
 
+def _zero_counts(value: object) -> bool:
+    """True when a hosted-usage report contains only zeros and empty nests."""
+    if value is None:
+        return True
+    if type(value) is int:
+        return value == 0
+    if type(value) is dict:
+        mapping = cast(dict[object, object], value)
+        return all(_zero_counts(item) for item in mapping.values())
+    if type(value) is list:
+        items = cast(list[object], value)
+        return all(_zero_counts(item) for item in items)
+    return False
+
+
 def _usage(response: Response) -> TokenUsage:
     usage = response.usage
     if usage is None:
@@ -85,7 +100,8 @@ def _usage(response: Response) -> TokenUsage:
     cached = details.cached_tokens
     if cached > usage.input_tokens:
         raise ValueError("cached tokens exceed input tokens")
-    if response.tool_usage is not None:
+    hosted = response.tool_usage
+    if hosted is not None and not _zero_counts(hosted.model_dump()):
         raise ValueError("unexpected hosted tool usage")
     if response.service_tier not in (None, "auto", "default"):
         raise ValueError("unsupported billing tier")
