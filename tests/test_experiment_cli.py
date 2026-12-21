@@ -112,6 +112,15 @@ def test_live_command_does_not_fall_back_to_environment(tmp_path: Path) -> None:
     assert not (tmp_path / "results").exists()
 
 
+def test_an_unknown_provider_is_refused_before_preview(tmp_path: Path) -> None:
+    text = LLM.replace("provider: anthropic", "provider: openai")
+    result = CliRunner().invoke(app, ["run", str(write(tmp_path, text))])
+
+    assert result.exit_code == 1
+    assert "unknown provider openai" in result.output
+    assert not (tmp_path / "results").exists()
+
+
 def test_an_over_cap_experiment_is_refused(tmp_path: Path) -> None:
     text = SCRIPTED.replace("tool_calls: 8", "tool_calls: 51").replace(
         'tool_calls: 51\n  turns: 6\n  tokens: 1100000\n  cost_usd: "0.55"\narms:',

@@ -7,11 +7,9 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import httpx2
-from dotenv import dotenv_values
 
 from gonzago import __version__
-from gonzago.agents.anthropic_client import validate_client_config
-from gonzago.agents.anthropic_worker import anthropic_bounds, run_anthropic_worker
+from gonzago.agents.adapter import adapter_for
 from gonzago.agents.budget import ExperimentBudget, Limits
 from gonzago.agents.catalogue import PriceCatalogue
 from gonzago.agents.gateway import RunGateway
@@ -43,8 +41,9 @@ def check_worker(*, live: bool, transport: httpx2.MockTransport | None = None) -
     task = scenario.worker_task(SEED)
     if task.id != "refund_window":
         raise ValueError("unexpected worker task")
+    adapter = adapter_for("anthropic")
     model = PriceCatalogue.load().lookup("anthropic", MODEL)
-    bounds = anthropic_bounds(model, max_output_tokens=OUTPUT)
+    bounds = adapter.bounds(model, max_output_tokens=OUTPUT)
     charge = model.rates.max_cost_usd(bounds)
     if bounds.max_tokens > LIMITS.tokens or charge > LIMITS.cost_usd:
         raise ValueError("first reservation exceeds the check budget")
@@ -62,8 +61,7 @@ def check_worker(*, live: bool, transport: httpx2.MockTransport | None = None) -
     if live is not True:
         raise ValueError("live must be an explicit boolean")
 
-    key = dotenv_values(Path(".env"), interpolate=False).get("ANTHROPIC_API_KEY") or ""
-    validate_client_config(key)
+    key = adapter.load_key()
     root = Path("results") / "worker-check"
     run_id = uuid4().hex
     index = EventIndex(root)
@@ -102,7 +100,7 @@ def check_worker(*, live: bool, transport: httpx2.MockTransport | None = None) -
         )
         timer = RunTimer(limit_ms=TIME_MS, hard_cap_ms=TIME_MS, clock=clock)
         gateway = RunGateway(log, "worker", budget, timer, clock, model)
-        result = run_anthropic_worker(
+        result = adapter.run_worker(
             task.model_copy(update={"prompt": prompt}),
             gateway,
             tools,

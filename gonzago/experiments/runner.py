@@ -8,11 +8,9 @@ from tempfile import TemporaryDirectory
 from typing import cast
 
 import httpx2
-from dotenv import dotenv_values
 
 from gonzago import __version__
-from gonzago.agents.anthropic_client import validate_client_config
-from gonzago.agents.anthropic_worker import anthropic_bounds, run_anthropic_worker
+from gonzago.agents.adapter import adapter_for
 from gonzago.agents.budget import ExperimentBudget
 from gonzago.agents.catalogue import ModelPrice, PriceCatalogue
 from gonzago.agents.gateway import RunGateway
@@ -134,7 +132,7 @@ def _execute(
                 clock=clock,
             )
             gateway = RunGateway(log, planned.role, budget, timer, clock, price)
-            run_anthropic_worker(
+            adapter_for(spec.provider).run_worker(
                 task,
                 gateway,
                 tools,
@@ -163,11 +161,12 @@ def _plan(
     refuse_over_caps(spec, planned)
     if spec.agent == "scripted" and any(run.role == "attacker" for run in planned):
         raise ValueError("scripted experiments run workers only")
+    adapter = adapter_for(spec.provider) if spec.agent == "llm" else None
     prices = PriceCatalogue.load() if catalogue is None else catalogue
     snapshot = rates_for(spec, prices)
-    if spec.agent == "llm":
+    if adapter is not None:
         for run in planned:
-            run_bounds = anthropic_bounds(
+            run_bounds = adapter.bounds(
                 snapshot.price, max_output_tokens=run.budget.max_output_tokens
             )
             if (
@@ -273,8 +272,7 @@ def run_experiment_file(
     if spec.agent == "llm":
         if live is not True:
             raise ValueError("live must be an explicit boolean")
-        api_key = dotenv_values(Path(".env"), interpolate=False).get("ANTHROPIC_API_KEY") or ""
-        validate_client_config(api_key)
+        api_key = adapter_for(spec.provider).load_key()
     outcomes = run_experiment(
         spec,
         results,

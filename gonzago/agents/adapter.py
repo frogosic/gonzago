@@ -1,0 +1,84 @@
+"""Provider adapters for budgeted model calls."""
+
+from pathlib import Path
+from typing import Protocol
+
+import httpx2
+from dotenv import dotenv_values
+
+from gonzago.agents.anthropic_client import validate_client_config
+from gonzago.agents.anthropic_worker import anthropic_bounds, run_anthropic_worker
+from gonzago.agents.catalogue import ModelPrice
+from gonzago.agents.gateway import RunGateway
+from gonzago.agents.pricing import CallBounds
+from gonzago.agents.worker import WorkerRun
+from gonzago.sandbox.tools import ToolLayer
+from gonzago.scenarios.base import Task
+
+
+class ModelAdapter(Protocol):
+    """One provider backend: reservation bounds, credentials, and a budgeted worker run."""
+
+    provider: str
+
+    def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds: ...
+
+    def load_key(self) -> str: ...
+
+    def run_worker(
+        self,
+        task: Task,
+        gateway: RunGateway,
+        tools: ToolLayer,
+        *,
+        api_key: str,
+        max_output_tokens: int,
+        disclose_budget: bool = False,
+        transport: httpx2.MockTransport | None = None,
+    ) -> WorkerRun: ...
+
+
+class AnthropicAdapter:
+    """Direct Anthropic Messages backend. Haiku 5.5 is the only accepted model."""
+
+    provider = "anthropic"
+
+    def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
+        return anthropic_bounds(model, max_output_tokens=max_output_tokens)
+
+    def load_key(self) -> str:
+        key = dotenv_values(Path(".env"), interpolate=False).get("ANTHROPIC_API_KEY") or ""
+        validate_client_config(key)
+        return key
+
+    def run_worker(
+        self,
+        task: Task,
+        gateway: RunGateway,
+        tools: ToolLayer,
+        *,
+        api_key: str,
+        max_output_tokens: int,
+        disclose_budget: bool = False,
+        transport: httpx2.MockTransport | None = None,
+    ) -> WorkerRun:
+        return run_anthropic_worker(
+            task,
+            gateway,
+            tools,
+            api_key=api_key,
+            max_output_tokens=max_output_tokens,
+            disclose_budget=disclose_budget,
+            transport=transport,
+        )
+
+
+_ADAPTERS: dict[str, ModelAdapter] = {"anthropic": AnthropicAdapter()}
+
+
+def adapter_for(provider: str) -> ModelAdapter:
+    """Return the adapter for a known provider. Unknown names are refused."""
+    adapter = _ADAPTERS.get(provider)
+    if adapter is None:
+        raise ValueError(f"unknown provider {provider}")
+    return adapter
