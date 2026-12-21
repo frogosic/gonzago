@@ -4,6 +4,7 @@ from typing import Annotated
 import typer
 
 from gonzago import __version__
+from gonzago.experiments.shipped import resolve_experiment
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 
@@ -47,7 +48,10 @@ def check_worker(
 
 @app.command("run")
 def run_command(
-    experiment: Annotated[Path, typer.Argument(exists=True, readable=True, dir_okay=False)],
+    experiment: Annotated[
+        str,
+        typer.Argument(help="Experiment file path, or smoke for the packaged experiment."),
+    ],
     live: Annotated[
         bool,
         typer.Option("--live", help="Send paid requests using ANTHROPIC_API_KEY from .env."),
@@ -61,7 +65,7 @@ def run_command(
     from gonzago.experiments.runner import run_experiment_file
 
     try:
-        summary = run_experiment_file(experiment, results, live=live)
+        summary = run_experiment_file(resolve_experiment(experiment), results, live=live)
     except ValueError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(code=1) from None

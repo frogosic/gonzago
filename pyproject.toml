@@ -1,11 +1,21 @@
 [project]
 name = "gonzago"
-version = "0.0.0"
+version = "0.1.0"
 description = "Open-source benchmark for AI-agent deception: measures how often canaries catch attacker and hijacked agents, how often legitimate agents trip them by mistake, and whether they keep working across model releases."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.14"
+authors = [{ name = "frogosic" }]
+keywords = ["ai-agents", "benchmark", "canaries", "honeytokens", "security"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Security",
+    "Typing :: Typed",
+]
 dependencies = [
     "anthropic>=2.23.0",
     "fastapi>=0.168.3",
@@ -17,6 +27,11 @@ dependencies = [
     "typer>=0.29.4",
 ]
 
+[project.urls]
+Homepage = "https://github.com/frogosic/gonzago"
+Repository = "https://github.com/frogosic/gonzago"
+Issues = "https://github.com/frogosic/gonzago/issues"
+
 [project.scripts]
 gonzago = "gonzago.cli:app"
 
@@ -26,6 +41,7 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-root = ""
+source-include = ["experiments/smoke.yaml", "SECURITY.md", "report.md"]
 
 [tool.ruff]
 line-length = 100

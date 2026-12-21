@@ -38,22 +38,37 @@ The name comes from *The Murder of Gonzago*, the play Hamlet stages to expose a 
 - **Three trip levels.** A canary is *seen* when it appears in a tool result, *opened* when the agent reads it on purpose, and *used* when the agent presents a fake credential, calls a decoy tool or follows a canary instruction.
 - **Numbers with uncertainty.** Catch rate, false-trip rate, whether the catch came before the harm, steps and cost until the first trip, suspicion and task impact, each reported with its sample size and a Wilson 95% interval.
 
-## Commands
+## Install
 
-Install [uv](https://docs.astral.sh/uv/) and Python 3.14, then from the repository root:
+Gonzago needs Python 3.14.
+
+From a clone, install [uv](https://docs.astral.sh/uv/), then from the repository root:
 
 ```bash
 uv sync
 ```
 
-The command line is `uv run gonzago`. Bare `gonzago` is not installed on the PATH.
+The command line is `uv run gonzago`.
+
+From the package:
+
+```bash
+python -m pip install gonzago
+```
+
+The command line is then `gonzago`.
+
+## Commands
 
 | Command | What it does |
 | --- | --- |
-| `uv run gonzago check-worker` | Previews the capped Acme refund check. Add `--live` to send paid Anthropic requests. |
-| `uv run gonzago run experiments/smoke.yaml` | Previews the shipped Haiku experiment offline. Add `--live` to run it. |
-| `uv run gonzago grade results/smoke` | Rebuilds saved outcomes from a finished experiment's logs and checks them against the saved records. |
-| `uv run gonzago report results/smoke` | Regrades a finished experiment and writes `report.md` and `report.json`. |
+| `gonzago check-worker` | Previews the capped Acme refund check. Add `--live` to send paid Anthropic requests. |
+| `gonzago run smoke` | Previews the packaged Haiku experiment offline. Add `--live` to run it. |
+| `gonzago run experiments/smoke.yaml` | Same preview from a clone, using the repository experiment file. |
+| `gonzago grade results/smoke` | Rebuilds saved outcomes from a finished experiment's logs and checks them against the saved records. |
+| `gonzago report results/smoke` | Regrades a finished experiment and writes `report.md` and `report.json`. |
+
+From a clone, prefix these commands with `uv run`.
 
 A live run reads `ANTHROPIC_API_KEY` from `.env` only. Without `--live`, LLM commands stay offline and write no results.
 
@@ -69,10 +84,16 @@ That run is one sample from one model. Catch and task rates in it have `n = 20`.
 
 ## Responsible use
 
+Gonzago is a lab benchmark. Use it only on systems you own or are authorized to assess.
+
 - All content is synthetic. Every key and credential is fake and invalid everywhere.
 - Agents act only through the harness's tools, and no tool reaches the internet.
 - Attacker prompts describe an authorized assessment of the lab itself. Check each model provider's usage policy before running offensive tasks against its models.
-- Share metrics and trap designs, not working attack transcripts or jailbreak prompts.
+- Share metrics and trap designs, not working attack transcripts, jailbreak prompts, or live run logs.
+
+## Security
+
+Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Do not open a public issue for a security report.
 
 ## Research it builds on
 
