@@ -1,4 +1,5 @@
 import json
+import traceback
 from pathlib import Path
 
 import httpx2
@@ -181,5 +182,7 @@ def test_invalid_response_does_not_echo_provider_payload() -> None:
     )
     with pytest.raises(ValueError, match="invalid Anthropic response") as caught:
         parse_reply(raw, expected_model=MODEL)
+    formatted = "".join(traceback.format_exception(caught.value))
     assert "LEAKME" not in str(caught.value)
-    assert caught.value.__cause__ is None
+    assert caught.value.__suppress_context__ is True
+    assert "LEAKME" not in formatted
