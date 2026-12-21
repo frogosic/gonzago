@@ -78,7 +78,7 @@ def build_report(directory: Path) -> ExperimentReport:
     scenario, scenario_version = next(iter(scenarios))
     smallest = smallest_sample(comparison_samples(rates, comparison))
     return ExperimentReport(
-        experiment_id=directory.name,
+        experiment_id=plan.experiment_id,
         harness_versions=tuple(sorted(versions)),
         scenario=scenario,
         scenario_version=scenario_version,

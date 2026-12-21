@@ -190,8 +190,10 @@ def _reading_guide() -> list[str]:
         "## How to read this report",
         "",
         "`n` is the sample size in that row. The unit column says whether `n` counts runs "
-        "or pairs. A McNemar comparison counts assessed pairs. Other rows count runs. A run "
-        "whose assessment is unknown is left out of `n`.",
+        "or pairs. McNemar comparisons and post-trip spend rows count assessed pairs. Other "
+        "rows count runs. A mean difference uses the smaller arm size, which is the number "
+        "of runs in each arm when both arms are complete. A run whose assessment is unknown "
+        "is left out of `n`.",
         "",
         "`Rate` is successes divided by `n`. `Wilson 95%` is the range of rates still "
         "compatible with that sample. A small `n` gives a wide range. Five runs per cell "

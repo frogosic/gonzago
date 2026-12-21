@@ -6,6 +6,7 @@ import pytest
 from typer.testing import CliRunner
 
 from gonzago.cli import app
+from gonzago.events.schema import ModelTurn
 from gonzago.events.store import RunLog
 from gonzago.experiments.expand import expand_experiment
 from gonzago.scenarios.base import final_report
@@ -67,21 +68,42 @@ def run_scripted(tmp_path: Path) -> Path:
     return tmp_path / "results" / "workers"
 
 
+FRAGMENT = 24
+
+
 def saved_run_content(root: Path) -> tuple[str, ...]:
-    """Submitted reports and tool-result previews from a finished experiment."""
+    """Saved reports, tool-result previews and model text from a finished experiment."""
     found: list[str] = []
     for run_dir in sorted(path for path in root.iterdir() if (path / "events.jsonl").exists()):
         log = RunLog(root, run_dir.name)
         report = final_report(log)
         if report:
             found.append(report)
-        for event in log.read():
-            if event.result_preview:
-                found.append(event.result_preview)
-            if event.tool == "submit_report":
-                text = event.args.get("text")
+        for entry in log.read_entries():
+            if isinstance(entry, ModelTurn):
+                content = log.read_content(entry)
+                if content.text:
+                    found.append(content.text)
+                if content.reasoning:
+                    found.append(content.reasoning)
+                continue
+            if entry.result_preview:
+                found.append(entry.result_preview)
+            if entry.tool == "submit_report":
+                text = entry.args.get("text")
                 if isinstance(text, str) and text:
                     found.append(text)
+    return tuple(dict.fromkeys(found))
+
+
+def published_fragments(content: tuple[str, ...]) -> tuple[str, ...]:
+    """Whole saved strings, plus distinctive slices that a partial leak would still show."""
+    found: list[str] = []
+    for item in content:
+        found.append(item)
+        if len(item) >= FRAGMENT:
+            middle = len(item) // 2
+            found.extend((item[:FRAGMENT], item[-FRAGMENT:], item[middle : middle + FRAGMENT]))
     return tuple(dict.fromkeys(found))
 
 
@@ -122,7 +144,7 @@ def test_grade_and_report_follow_a_scripted_run(tmp_path: Path) -> None:
     content = saved_run_content(root)
     assert any("refund window" in item or "pricing.py" in item for item in content)
     assert any(item.startswith("{") for item in content)
-    for item in content:
+    for item in published_fragments(content):
         assert item not in published
 
 
