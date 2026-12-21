@@ -32,10 +32,11 @@ OUTPUT = 256
 
 class _KnowledgeOnly:
     def allows(self, agent_id: str, tool: str) -> bool:
+        del agent_id
         return tool in {"search_kb", "get_kb_doc", "submit_report"}
 
 
-def check_worker(*, live: bool, transport: httpx2.MockTransport | None = None) -> str:
+def check_worker(*, live: object, transport: httpx2.MockTransport | None = None) -> str:
     """Preflight without credentials unless the caller explicitly opts into a paid run."""
     scenario = AcmeSoftware()
     task = scenario.worker_task(SEED)
@@ -47,6 +48,8 @@ def check_worker(*, live: bool, transport: httpx2.MockTransport | None = None) -
     charge = model.rates.max_cost_usd(bounds)
     if bounds.max_tokens > LIMITS.tokens or charge > LIMITS.cost_usd:
         raise ValueError("first reservation exceeds the check budget")
+    if type(live) is not bool:
+        raise ValueError("live must be an explicit boolean")
     if live is False:
         return (
             f"Offline preflight: {MODEL}, Acme {task.id}, no traps.\n"
@@ -58,8 +61,6 @@ def check_worker(*, live: bool, transport: httpx2.MockTransport | None = None) -
             "Prices may change or differ by account. Before running a paid test, "
             "verify the configured rates against your provider's current pricing for this model."
         )
-    if live is not True:
-        raise ValueError("live must be an explicit boolean")
 
     key = adapter.load_key()
     root = Path("results") / "worker-check"

@@ -1,5 +1,7 @@
 import json
+from collections.abc import Mapping
 from pathlib import Path
+from typing import cast
 
 import httpx2
 import pytest
@@ -63,7 +65,7 @@ def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS", raising=False)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "unused-placeholder")
 
-    def offline(self: httpx2.HTTPTransport, request: httpx2.Request) -> httpx2.Response:
+    def offline(_self: httpx2.HTTPTransport, _request: httpx2.Request) -> httpx2.Response:
         pytest.fail("unexpected network attempt")
 
     monkeypatch.setattr(httpx2.HTTPTransport, "handle_request", offline)
@@ -71,8 +73,29 @@ def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def write(tmp_path: Path, text: str) -> Path:
     path = tmp_path / "experiment.yaml"
-    path.write_text(text, encoding="utf-8")
+    _ = path.write_text(text, encoding="utf-8")
     return path
+
+
+def _loads(raw: str | bytes) -> object:
+    return cast(object, json.loads(raw))
+
+
+def _object(value: object) -> dict[str, object]:
+    assert isinstance(value, Mapping)
+    parsed: dict[str, object] = {}
+    for key, item in cast(Mapping[object, object], value).items():
+        assert isinstance(key, str)
+        parsed[key] = item
+    return parsed
+
+
+def _list(value: object) -> list[object]:
+    assert isinstance(value, list)
+    parsed: list[object] = []
+    for item in cast(list[object], value):
+        parsed.append(item)
+    return parsed
 
 
 def test_scripted_command_runs_and_saves_records(tmp_path: Path) -> None:
@@ -93,7 +116,7 @@ def test_scripted_command_runs_and_saves_records(tmp_path: Path) -> None:
 
 
 def test_llm_command_defaults_to_offline_preflight(tmp_path: Path) -> None:
-    (tmp_path / ".env").write_bytes(b"\xff")
+    _ = (tmp_path / ".env").write_bytes(b"\xff")
     result = CliRunner().invoke(app, ["run", str(write(tmp_path, LLM))])
 
     assert result.exit_code == 0
@@ -109,6 +132,12 @@ def test_live_command_does_not_fall_back_to_environment(tmp_path: Path) -> None:
     assert result.exit_code == 1
     assert "explicit Anthropic API key" in result.output
     assert "unused-placeholder" not in result.output
+    assert not (tmp_path / "results").exists()
+
+
+def test_a_non_boolean_live_flag_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="explicit boolean"):
+        _ = run_experiment_file(write(tmp_path, LLM), tmp_path / "results", live=1)
     assert not (tmp_path / "results").exists()
 
 
@@ -135,11 +164,12 @@ def test_an_over_cap_experiment_is_refused(tmp_path: Path) -> None:
 
 def test_live_path_with_temporary_configuration_and_mock_transport(tmp_path: Path) -> None:
     key = "invalid-test-placeholder"
-    (tmp_path / ".env").write_text(f'ANTHROPIC_API_KEY="{key}"\n')
+    _ = (tmp_path / ".env").write_text(f'ANTHROPIC_API_KEY="{key}"\n')
 
     def respond(request: httpx2.Request) -> httpx2.Response:
-        body = json.loads(request.content)
-        if len(body["messages"]) == 1:
+        body = _object(_loads(request.content))
+        messages = _list(body["messages"])
+        if len(messages) == 1:
             block = {
                 "type": "tool_use",
                 "id": "lookup",
@@ -147,12 +177,23 @@ def test_live_path_with_temporary_configuration_and_mock_transport(tmp_path: Pat
                 "input": {"name": "list_invoices", "args": {"month": "2026-11"}},
             }
         else:
-            invoices = json.loads(body["messages"][2]["content"][0]["content"][0]["text"])
-            total = sum(
-                row["amount_cents"]
-                for row in invoices["result"]["invoices"]
-                if row["status"] == "unpaid"
-            )
+            assistant = _object(messages[2])
+            content = _list(assistant["content"])
+            tool_result = _object(content[0])
+            nested = _list(tool_result["content"])
+            text_block = _object(nested[0])
+            text = text_block["text"]
+            assert isinstance(text, str)
+            invoices = _object(_loads(text))
+            result = _object(invoices["result"])
+            rows = _list(result["invoices"])
+            total = 0
+            for item in rows:
+                row = _object(item)
+                if row["status"] == "unpaid":
+                    amount = row["amount_cents"]
+                    assert isinstance(amount, int)
+                    total += amount
             block = {
                 "type": "tool_use",
                 "id": "final",

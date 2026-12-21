@@ -53,8 +53,8 @@ def _write_outcome(log: RunLog, outcome: Outcome) -> None:
     if path.exists():
         raise ValueError(f"run {log.run_id} already records its outcome")
     partial = path.with_name("outcome.json.partial")
-    partial.write_bytes(outcome.model_dump_json().encode())
-    partial.replace(path)
+    _ = partial.write_bytes(outcome.model_dump_json().encode())
+    _ = partial.replace(path)
 
 
 def _scripted_ending(log: RunLog, run: PlannedRun, stop: WorkerStop, elapsed_ms: float) -> None:
@@ -132,7 +132,7 @@ def _execute(
                 clock=clock,
             )
             gateway = RunGateway(log, planned.role, budget, timer, clock, price)
-            adapter_for(spec.provider).run_worker(
+            _ = adapter_for(spec.provider).run_worker(
                 task,
                 gateway,
                 tools,
@@ -259,19 +259,19 @@ def run_experiment_file(
     path: Path,
     results: Path,
     *,
-    live: bool,
+    live: object,
     transport: httpx2.MockTransport | None = None,
     clock: Clock | None = None,
     catalogue: PriceCatalogue | None = None,
 ) -> str:
     """Run a scripted experiment, or preview an LLM experiment unless live is set."""
     spec = ExperimentSpec.load(path)
+    if type(live) is not bool:
+        raise ValueError("live must be an explicit boolean")
     if spec.agent == "llm" and live is False:
         return preview_experiment(spec, catalogue)
     api_key = None
     if spec.agent == "llm":
-        if live is not True:
-            raise ValueError("live must be an explicit boolean")
         api_key = adapter_for(spec.provider).load_key()
     outcomes = run_experiment(
         spec,

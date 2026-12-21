@@ -41,7 +41,7 @@ class ModelAdapter(Protocol):
 class AnthropicAdapter:
     """Direct Anthropic Messages backend. Haiku 5.5 is the only accepted model."""
 
-    provider = "anthropic"
+    provider: str = "anthropic"
 
     def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
         return anthropic_bounds(model, max_output_tokens=max_output_tokens)
