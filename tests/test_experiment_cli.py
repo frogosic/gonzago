@@ -1,5 +1,6 @@
 import json
 from collections.abc import Mapping
+from decimal import Decimal
 from pathlib import Path
 from typing import cast
 
@@ -120,7 +121,9 @@ def test_llm_command_defaults_to_offline_preflight(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, ["run", str(write(tmp_path, LLM))])
 
     assert result.exit_code == 0
-    assert "Offline preflight: livecheck, claude-haiku-5-5, 1 run." in result.stdout
+    assert "Offline preflight: livecheck, anthropic/claude-haiku-5-5, 1 run." in result.stdout
+    assert "anthropic/claude-haiku-5-5" in result.stdout
+    assert "Standard rates USD per million tokens: input 0.10, output 0.50" in result.stdout
     assert "Only --live contacts Anthropic." in result.stdout
     assert "Prices may change or differ by account." in result.stdout
     assert not (tmp_path / "results").exists()
@@ -135,10 +138,120 @@ def test_live_command_does_not_fall_back_to_environment(tmp_path: Path) -> None:
     assert not (tmp_path / "results").exists()
 
 
+def test_live_flags_still_need_the_dotenv_key(tmp_path: Path) -> None:
+    result = CliRunner().invoke(
+        app,
+        [
+            "run",
+            str(write(tmp_path, LLM)),
+            "--live",
+            "--provider",
+            "anthropic",
+            "--model",
+            "claude-haiku-5-5",
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "explicit Anthropic API key" in result.output
+    assert not (tmp_path / "results").exists()
+
+
 def test_a_non_boolean_live_flag_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="explicit boolean"):
         _ = run_experiment_file(write(tmp_path, LLM), tmp_path / "results", live=1)
     assert not (tmp_path / "results").exists()
+
+
+def test_provider_and_model_flags_can_repeat_the_file_values(tmp_path: Path) -> None:
+    result = CliRunner().invoke(
+        app,
+        [
+            "run",
+            str(write(tmp_path, LLM)),
+            "--provider",
+            "anthropic",
+            "--model",
+            "claude-haiku-5-5",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert "Offline preflight: livecheck, anthropic/claude-haiku-5-5, 1 run." in result.stdout
+    assert not (tmp_path / "results").exists()
+
+
+def test_a_copied_experiment_file_keeps_the_same_preview(tmp_path: Path) -> None:
+    copied = tmp_path / "copied.yaml"
+    _ = copied.write_text(LLM, encoding="utf-8")
+    result = CliRunner().invoke(app, ["run", str(copied)])
+
+    assert result.exit_code == 0
+    assert "Offline preflight: livecheck, anthropic/claude-haiku-5-5, 1 run." in result.stdout
+
+
+def test_a_model_flag_without_rates_is_refused(tmp_path: Path) -> None:
+    result = CliRunner().invoke(app, ["run", str(write(tmp_path, LLM)), "--model", "other-model"])
+
+    assert result.exit_code == 1
+    assert "no pricing for anthropic/other-model" in result.output
+    assert not (tmp_path / "results").exists()
+
+
+def test_a_provider_flag_for_an_unknown_backend_is_refused(tmp_path: Path) -> None:
+    result = CliRunner().invoke(app, ["run", str(write(tmp_path, LLM)), "--provider", "openai"])
+
+    assert result.exit_code == 1
+    assert "unknown provider openai" in result.output
+    assert not (tmp_path / "results").exists()
+
+
+HAIKU_OVERLAY = """\
+unit: USD_per_million_tokens
+models:
+  - provider: anthropic
+    model: claude-haiku-5-5
+    source: https://example.com/pricing
+    checked: 2026-12-21
+    rates:
+      standard_prompt_limit: 100000
+      standard:
+        uncached_input: "0.10"
+        output: "0.50"
+        cache_read: "0.01"
+        cache_write_5m: "0.125"
+        cache_write_1h: "0.20"
+      long_prompt:
+        uncached_input: "0.50"
+        output: "2.50"
+        cache_read: "0.05"
+        cache_write_5m: "0.625"
+        cache_write_1h: "1.00"
+"""
+
+
+def test_a_pricing_flag_merges_over_the_bundled_catalogue(tmp_path: Path) -> None:
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(HAIKU_OVERLAY, encoding="utf-8")
+    result = CliRunner().invoke(app, ["run", str(write(tmp_path, LLM)), "--pricing", str(pricing)])
+
+    assert result.exit_code == 0
+    assert "Rates checked 2026-12-21: https://example.com/pricing" in result.stdout
+    assert not (tmp_path / "results").exists()
+
+
+def test_a_scripted_run_saves_rates_from_a_pricing_overlay(tmp_path: Path) -> None:
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(HAIKU_OVERLAY, encoding="utf-8")
+    result = CliRunner().invoke(
+        app, ["run", str(write(tmp_path, SCRIPTED)), "--pricing", str(pricing)]
+    )
+    saved = load_rates(tmp_path / "results" / "workers")
+
+    assert result.exit_code == 0
+    assert str(saved.price.source) == "https://example.com/pricing"
+    assert saved.price.rates.standard.uncached_input == Decimal("0.10")
+    assert saved.price.checked.isoformat() == "2026-12-21"
 
 
 def test_an_unknown_provider_is_refused_before_preview(tmp_path: Path) -> None:

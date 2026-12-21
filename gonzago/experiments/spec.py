@@ -120,6 +120,17 @@ class ExperimentSpec(_Spec):
     def load(cls, path: Path) -> ExperimentSpec:
         return cls.model_validate(load_yaml(path))
 
+    def selected(self, *, provider: str | None = None, model: str | None = None) -> ExperimentSpec:
+        """Return this experiment with an optional provider or model override."""
+        if provider is None and model is None:
+            return self
+        data = self.model_dump()
+        if provider is not None:
+            data["provider"] = provider
+        if model is not None:
+            data["model"] = model
+        return ExperimentSpec.model_validate(data)
+
     @model_validator(mode="after")
     def _unique_seeds_and_arms(self) -> Self:
         if len(set(self.seeds)) != len(self.seeds):

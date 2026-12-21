@@ -70,7 +70,7 @@ _PLAN = TypeAdapter(ExperimentPlan)
 
 def rates_for(spec: ExperimentSpec, catalogue: PriceCatalogue | None = None) -> ExperimentRates:
     """Look up the rates this experiment will use, from the catalogue in force now."""
-    prices = PriceCatalogue.load() if catalogue is None else catalogue
+    prices = PriceCatalogue.load_with_overlay() if catalogue is None else catalogue
     return ExperimentRates(
         experiment_id=spec.id,
         unit=prices.unit,

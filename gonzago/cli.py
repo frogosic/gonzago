@@ -33,12 +33,33 @@ def check_worker(
         bool,
         typer.Option("--live", help="Send paid requests using ANTHROPIC_API_KEY from .env."),
     ] = False,
+    provider: Annotated[
+        str,
+        typer.Option("--provider", help="Provider for this worker check."),
+    ] = "anthropic",
+    model: Annotated[
+        str,
+        typer.Option("--model", help="Model for this worker check."),
+    ] = "claude-haiku-5-5",
+    pricing: Annotated[
+        Path | None,
+        typer.Option(
+            "--pricing",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="Merge this pricing file over the bundled catalogue.",
+        ),
+    ] = None,
 ) -> None:
     """Preview the capped Acme refund check. Only --live contacts Anthropic."""
     from gonzago.worker_check import check_worker as run_check
 
     try:
-        summary = run_check(live=live)
+        summary = run_check(live=live, provider=provider, model=model, pricing=pricing)
+    except ValueError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from None
     except Exception as error:
         # SDK errors can contain request details. Never print their payload or traceback.
         typer.echo(f"Worker check stopped ({type(error).__name__}).", err=True)
@@ -60,12 +81,37 @@ def run_command(
         Path,
         typer.Option("--results", help="Directory for experiment records."),
     ] = Path("results"),
+    provider: Annotated[
+        str | None,
+        typer.Option("--provider", help="Override the experiment provider for this run."),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option("--model", help="Override the experiment model for this run."),
+    ] = None,
+    pricing: Annotated[
+        Path | None,
+        typer.Option(
+            "--pricing",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="Merge this pricing file over the bundled catalogue.",
+        ),
+    ] = None,
 ) -> None:
     """Run a scripted experiment, or preview an LLM experiment. Only --live contacts Anthropic."""
     from gonzago.experiments.runner import run_experiment_file
 
     try:
-        summary = run_experiment_file(resolve_experiment(experiment), results, live=live)
+        summary = run_experiment_file(
+            resolve_experiment(experiment),
+            results,
+            live=live,
+            provider=provider,
+            model=model,
+            pricing=pricing,
+        )
     except ValueError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(code=1) from None

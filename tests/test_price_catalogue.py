@@ -6,7 +6,7 @@ import pytest
 import yaml
 from pydantic_core import ValidationError
 
-from gonzago.agents.catalogue import PriceCatalogue
+from gonzago.agents.catalogue import PriceCatalogue, describe_price
 from gonzago.agents.pricing import Rates, TokenUsage
 
 HAIKU = "claude-haiku-5-5"
@@ -51,6 +51,11 @@ def test_bundled_haiku_rates_and_source() -> None:
         cache_write_1h=Decimal("1.00"),
     )
     assert PriceCatalogue.model_validate_json(catalogue.model_dump_json()) == catalogue
+    preview = describe_price(entry)
+    assert preview.startswith("anthropic/claude-haiku-5-5\n")
+    assert "Standard rates USD per million tokens: input 0.10, output 0.50" in preview
+    assert "Long-prompt rates USD per million tokens: input 0.50, output 2.50" in preview
+    assert "Rates checked 2026-12-20:" in preview
 
 
 def test_haiku_threshold_includes_cache_hits() -> None:
@@ -69,13 +74,70 @@ def test_custom_catalogue_is_authoritative_and_provider_specific(tmp_path: Path)
     assert catalogue.lookup("example", "small:1").rates.cost_usd(usage) == Decimal("0.15")
     assert catalogue.lookup("local", "small:1").rates.cost_usd(usage) == 0
     with pytest.raises(ValueError, match="no pricing"):
-        catalogue.lookup("anthropic", HAIKU)
+        _ = catalogue.lookup("anthropic", HAIKU)
+
+
+def test_a_user_file_merges_over_the_bundled_catalogue(tmp_path: Path) -> None:
+    path = tmp_path / "custom.yaml"
+    _ = path.write_text(HEADER + ENTRY, encoding="utf-8")
+    catalogue = PriceCatalogue.load_with_overlay(path)
+    usage = TokenUsage(uncached_input=1_000_000, output=0)
+
+    assert catalogue.lookup("anthropic", HAIKU).rates.standard.uncached_input == Decimal("0.10")
+    assert catalogue.lookup("example", "small:1").rates.cost_usd(usage) == Decimal("0.15")
+    assert PriceCatalogue.load_with_overlay() == PriceCatalogue.load()
+
+
+def test_a_user_file_replaces_a_matching_bundled_model(tmp_path: Path) -> None:
+    path = tmp_path / "custom.yaml"
+    overlay = (
+        HEADER
+        + """\
+  - provider: anthropic
+    model: claude-haiku-5-5
+    source: https://example.com/pricing
+    checked: 2026-12-21
+    rates:
+      standard:
+        uncached_input: "9.99"
+        output: "1.20"
+"""
+    )
+    _ = path.write_text(overlay, encoding="utf-8")
+    entry = PriceCatalogue.load_with_overlay(path).lookup("anthropic", HAIKU)
+
+    assert entry.rates.standard.uncached_input == Decimal("9.99")
+    assert str(entry.source) == "https://example.com/pricing"
+    assert entry.checked == date(2026, 12, 21)
+
+
+def test_a_user_file_with_a_different_unit_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "custom.yaml"
+    text = (HEADER + ENTRY).replace("USD_per_million_tokens", "USD_per_token")
+    _ = path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValidationError):
+        _ = PriceCatalogue.load_with_overlay(path)
+
+
+def test_merged_catalogues_must_share_a_unit() -> None:
+    bundled = PriceCatalogue.load()
+    overlay = PriceCatalogue.model_construct(unit="USD_per_token", models=bundled.models)
+    with pytest.raises(ValueError, match="pricing unit"):
+        _ = bundled.merged_with(overlay)
+
+
+def test_a_merged_catalogue_still_refuses_an_unpriced_model(tmp_path: Path) -> None:
+    path = tmp_path / "custom.yaml"
+    _ = path.write_text(HEADER + ENTRY, encoding="utf-8")
+    catalogue = PriceCatalogue.load_with_overlay(path)
+    with pytest.raises(ValueError, match="no pricing"):
+        _ = catalogue.lookup("example", "missing")
 
 
 @pytest.mark.parametrize("model", ["claude-haiku", HAIKU.upper(), HAIKU + "-latest"])
 def test_lookup_requires_exact_model(model: str) -> None:
     with pytest.raises(ValueError, match="no pricing"):
-        PriceCatalogue.load().lookup("anthropic", model)
+        _ = PriceCatalogue.load().lookup("anthropic", model)
 
 
 def test_ambiguous_rates_are_rejected(tmp_path: Path) -> None:

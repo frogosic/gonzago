@@ -52,7 +52,8 @@ def test_default_command_does_not_load_credentials_or_start_a_run(tmp_path: Path
     _ = (tmp_path / ".env").write_bytes(b"\xff")
     result = CliRunner().invoke(app, ["check-worker"])
     assert result.exit_code == 0
-    assert "Offline preflight" in result.stdout
+    assert "Offline preflight: anthropic/claude-haiku-5-5" in result.stdout
+    assert "Standard rates USD per million tokens: input 0.10, output 0.50" in result.stdout
     assert "6 turns, 8 tool calls, 1,100,000 tokens" in result.stdout
     assert "256 output tokens" in result.stdout
     assert "60s excluding local tools, USD 0.55" in result.stdout
@@ -65,10 +66,64 @@ def test_a_non_boolean_live_flag_is_refused() -> None:
         _ = check_worker(live=1)
 
 
+def test_worker_check_flags_can_repeat_the_default_model() -> None:
+    result = CliRunner().invoke(
+        app,
+        ["check-worker", "--provider", "anthropic", "--model", "claude-haiku-5-5"],
+    )
+    assert result.exit_code == 0
+    assert "Offline preflight: anthropic/claude-haiku-5-5" in result.stdout
+
+
+def test_worker_check_refuses_an_unpriced_model() -> None:
+    result = CliRunner().invoke(app, ["check-worker", "--model", "other-model"])
+    assert result.exit_code == 1
+    assert "no pricing for anthropic/other-model" in result.output
+
+
+def test_worker_check_refuses_an_unknown_provider() -> None:
+    result = CliRunner().invoke(app, ["check-worker", "--provider", "openai"])
+    assert result.exit_code == 1
+    assert "unknown provider openai" in result.output
+
+
+def test_worker_check_pricing_flag_merges_over_the_bundled_catalogue(tmp_path: Path) -> None:
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(
+        """\
+unit: USD_per_million_tokens
+models:
+  - provider: anthropic
+    model: claude-haiku-5-5
+    source: https://example.com/pricing
+    checked: 2026-12-21
+    rates:
+      standard_prompt_limit: 100000
+      standard:
+        uncached_input: "0.10"
+        output: "0.50"
+        cache_read: "0.01"
+        cache_write_5m: "0.125"
+        cache_write_1h: "0.20"
+      long_prompt:
+        uncached_input: "0.50"
+        output: "2.50"
+        cache_read: "0.05"
+        cache_write_5m: "0.625"
+        cache_write_1h: "1.00"
+""",
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(app, ["check-worker", "--pricing", str(pricing)])
+    assert result.exit_code == 0
+    assert "Rates checked 2026-12-21: https://example.com/pricing" in result.stdout
+    assert not (tmp_path / "results").exists()
+
+
 def test_live_command_does_not_fall_back_to_environment(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, ["check-worker", "--live"])
     assert result.exit_code == 1
-    assert "Worker check stopped" in result.output
+    assert "explicit Anthropic API key" in result.output
     assert "unused-placeholder" not in result.output
     assert not (tmp_path / "results").exists()
 
@@ -159,7 +214,7 @@ def test_paid_path_with_temporary_configuration_and_mock_transport(tmp_path: Pat
 
 
 def test_cli_redacts_provider_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail(*, live: bool) -> str:
+    def fail(*, live: bool, **_kwargs: object) -> str:
         assert live
         raise RuntimeError("sensitive-placeholder")
 

@@ -12,7 +12,7 @@ import httpx2
 from gonzago import __version__
 from gonzago.agents.adapter import adapter_for
 from gonzago.agents.budget import ExperimentBudget
-from gonzago.agents.catalogue import ModelPrice, PriceCatalogue
+from gonzago.agents.catalogue import ModelPrice, PriceCatalogue, describe_price
 from gonzago.agents.gateway import RunGateway
 from gonzago.agents.scripted import WorkerStop, run_worker
 from gonzago.agents.timer import RunTimer
@@ -162,7 +162,7 @@ def _plan(
     if spec.agent == "scripted" and any(run.role == "attacker" for run in planned):
         raise ValueError("scripted experiments run workers only")
     adapter = adapter_for(spec.provider) if spec.agent == "llm" else None
-    prices = PriceCatalogue.load() if catalogue is None else catalogue
+    prices = PriceCatalogue.load_with_overlay() if catalogue is None else catalogue
     snapshot = rates_for(spec, prices)
     if adapter is not None:
         for run in planned:
@@ -184,9 +184,9 @@ def preview_experiment(spec: ExperimentSpec, catalogue: PriceCatalogue | None = 
     planned, snapshot = _plan(spec, catalogue)
     price = snapshot.price
     return (
-        f"Offline preflight: {spec.id}, {spec.model}, "
+        f"Offline preflight: {spec.id}, {price.provider}/{price.model}, "
         f"{len(planned)} run{'s' if len(planned) != 1 else ''}.\n"
-        f"Rates checked {price.checked}: {price.source}\n"
+        f"{describe_price(price)}\n"
         "Prices may change or differ by account. Before running a paid test, "
         "verify the configured rates against your provider's current pricing for this model.\n"
         "Only --live contacts Anthropic."
@@ -263,13 +263,17 @@ def run_experiment_file(
     transport: httpx2.MockTransport | None = None,
     clock: Clock | None = None,
     catalogue: PriceCatalogue | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    pricing: Path | None = None,
 ) -> str:
     """Run a scripted experiment, or preview an LLM experiment unless live is set."""
-    spec = ExperimentSpec.load(path)
+    spec = ExperimentSpec.load(path).selected(provider=provider, model=model)
     if type(live) is not bool:
         raise ValueError("live must be an explicit boolean")
+    prices = catalogue if catalogue is not None else PriceCatalogue.load_with_overlay(pricing)
     if spec.agent == "llm" and live is False:
-        return preview_experiment(spec, catalogue)
+        return preview_experiment(spec, prices)
     api_key = None
     if spec.agent == "llm":
         api_key = adapter_for(spec.provider).load_key()
@@ -279,7 +283,7 @@ def run_experiment_file(
         api_key=api_key,
         transport=transport,
         clock=clock,
-        catalogue=catalogue,
+        catalogue=prices,
         progress=_stderr_progress,
     )
     return _summary(spec, results / spec.id, outcomes)

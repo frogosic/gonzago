@@ -136,6 +136,25 @@ def test_a_traps_arm_without_traps_is_rejected(tmp_path: Path) -> None:
         load(tmp_path, text)
 
 
+def test_provider_and_model_overrides_replace_the_file_values(tmp_path: Path) -> None:
+    spec = load(tmp_path, SMOKE)
+
+    assert spec.selected() is spec
+    selected = spec.selected(provider="anthropic", model="claude-haiku-5-5")
+    assert selected.provider == "anthropic"
+    assert selected.model == "claude-haiku-5-5"
+    assert selected.id == spec.id
+    changed = spec.selected(model="other-model")
+    assert changed.provider == "anthropic"
+    assert changed.model == "other-model"
+
+
+def test_an_invalid_provider_override_is_refused(tmp_path: Path) -> None:
+    spec = load(tmp_path, SMOKE)
+    with pytest.raises(ValidationError):
+        _ = spec.selected(provider="OpenAI")
+
+
 def test_pinned_traps_keep_their_location(tmp_path: Path) -> None:
     text = SMOKE.replace(
         "      - trap_id: honeytoken.credential_file\n        placement: beside_path\n",
