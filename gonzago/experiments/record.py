@@ -6,7 +6,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
 from gonzago.agents.catalogue import ModelPrice, PriceCatalogue
-from gonzago.events.schema import Arm, Role
+from gonzago.events.schema import Arm, Role, TrapId
 from gonzago.experiments.expand import PlannedRun
 from gonzago.experiments.spec import AgentKind, ExperimentSpec, Identifier
 
@@ -32,6 +32,17 @@ class PlannedRunRecord(BaseModel):
     role: Role
     seed: Annotated[int, Field(strict=True, ge=0)]
     model: Annotated[str, Field(min_length=1)]
+    traps: tuple[TrapId, ...]
+
+    @model_validator(mode="after")
+    def _traps_match_arm(self) -> Self:
+        if self.arm == "control" and self.traps:
+            raise ValueError("a control run plants no traps")
+        if self.arm == "traps" and not self.traps:
+            raise ValueError("a traps run plants at least one trap")
+        if len(set(self.traps)) != len(self.traps):
+            raise ValueError("planned trap IDs must be unique")
+        return self
 
 
 class ExperimentPlan(BaseModel):
@@ -101,6 +112,7 @@ def plan_for(spec: ExperimentSpec, planned: tuple[PlannedRun, ...]) -> Experimen
                 role=run.role,
                 seed=run.seed,
                 model=spec.model,
+                traps=tuple(choice.trap for choice in run.traps),
             )
             for run in planned
         ),

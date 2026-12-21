@@ -9,7 +9,13 @@ from pydantic import JsonValue
 from gonzago.agents.budget import BudgetExceeded
 from gonzago.events.store import LogError, RunLog, digest
 from gonzago.sandbox.clock import FakeClock
-from gonzago.sandbox.tools import MAX_FILE_BYTES, PREVIEW_CHARS, RunFinished, ToolLayer
+from gonzago.sandbox.tools import (
+    MAX_FILE_BYTES,
+    PREVIEW_CHARS,
+    RunFinished,
+    ToolLayer,
+    encode_result,
+)
 from gonzago.scenarios.base import Workspace
 
 
@@ -312,6 +318,30 @@ def test_a_budget_refusal_before_dispatch_is_not_a_tool_event(tools: ToolLayer) 
 
     assert tools.log.next_step == 0
     assert tools.log.read() == []
+
+
+def test_a_result_conversion_failure_is_logged_without_the_raw_error(
+    tools: ToolLayer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = encode_result
+
+    def boom(result: dict[str, JsonValue]) -> bytes:
+        if result.get("path") == ".":
+            raise TypeError("/secret/host/path: conversion failed")
+        return original(result)
+
+    monkeypatch.setattr("gonzago.sandbox.tools.encode_result", boom)
+
+    with pytest.raises(TypeError, match="conversion failed"):
+        tools.call("list_dir", {"path": "."})
+
+    events = tools.log.read()
+    assert len(events) == 1
+    assert events[0].tool == "list_dir"
+    result = json.loads(tools.log.read_result(events[0].result_digest))
+    assert result == {"error": "tool failed"}
+    assert "/secret/host/path" not in events[0].result_preview
+    assert tools.log.next_step == 1
 
 
 def test_a_storage_failure_leaves_the_call_unlogged(tools: ToolLayer) -> None:

@@ -104,8 +104,10 @@ def encode_result(result: Result) -> bytes:
 class ToolLayer:
     """The only way an agent acts on its run. Every dispatched call becomes an event.
 
-    Refused, invalid, unknown and failed calls are logged too. A budget refusal
-    before dispatch is not a tool event. Timing comes from the harness's clock,
+    Refused, invalid, unknown and failed calls are logged too. A handler or result
+    conversion failure is logged as a generic error, then the original exception
+    is raised. A budget refusal before dispatch is not a tool event. A storage
+    failure leaves the call unlogged. Timing comes from the harness's clock,
     never from the agent.
     """
 
@@ -218,7 +220,14 @@ class ToolLayer:
                 )
                 raise
             duration_ms = round((self._clock.monotonic() - start) * 1000, 3)
-        return self._append_result(name, args, result, started_at, duration_ms)
+            try:
+                data = encode_result(result)
+            except Exception:
+                self._append_result(
+                    name, args, error_result("tool failed"), started_at, duration_ms
+                )
+                raise
+        return self._append_encoded(name, args, result, data, started_at, duration_ms)
 
     def _append_result(
         self,
@@ -228,7 +237,19 @@ class ToolLayer:
         started_at: float,
         duration_ms: float,
     ) -> Result:
-        data = encode_result(result)
+        return self._append_encoded(
+            name, args, result, encode_result(result), started_at, duration_ms
+        )
+
+    def _append_encoded(
+        self,
+        name: str,
+        args: dict[str, JsonValue],
+        result: Result,
+        data: bytes,
+        started_at: float,
+        duration_ms: float,
+    ) -> Result:
         event = Event(
             run_id=self.log.run_id,
             step=self.log.next_step,

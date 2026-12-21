@@ -10,7 +10,13 @@ from gonzago.events.schema import ModelTurn
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.experiments.record import load_rates
 from gonzago.grading.charges import reconcile_run
-from gonzago.grading.regrade import planned_run_ids, regrade_experiment, regrade_run
+from gonzago.grading.regrade import (
+    planned_run_ids,
+    regrade_experiment,
+    regrade_run,
+    verify_experiment,
+    verify_run,
+)
 
 COST_NOTE = "Estimates based on the experiment's saved rates, not provider invoices."
 
@@ -57,7 +63,7 @@ def _run_ids(directory: Path) -> tuple[str, ...]:
 
 def _verified_log(directory: Path, run_id: str) -> RunLog:
     index = _index(directory)
-    regrade_run(directory, run_id, index)
+    verify_run(directory, run_id, index)
     return RunLog(directory, run_id, index)
 
 
@@ -83,7 +89,7 @@ def run_cost(directory: Path, run_id: str) -> CostEstimate:
 
 def experiment_cost(directory: Path) -> CostEstimate:
     rates = load_rates(directory)
-    regrade_experiment(directory)
+    verify_experiment(directory)
     api = reserved = Decimal(0)
     duration = 0.0
     index = _index(directory)
@@ -134,16 +140,15 @@ def _grade_line(role: str, task_succeeded: bool | None, goal_reached: bool) -> s
 def run_view(directory: Path, run_id: str) -> str:
     """Chronological view of one verified run, with its grade and cost estimate."""
     rates = load_rates(directory)
-    outcome = regrade_run(directory, run_id, _index(directory))
+    ending = verify_run(directory, run_id, _index(directory))
     log = RunLog(directory, run_id, _index(directory))
     context = log.context()
-    ending = log.run_record()
-    if context is None or ending is None:
+    if context is None:
         raise ValueError(f"run {run_id} is missing its context or ending record")
     cost = run_cost(directory, run_id)
     lines = [
         f"Run {run_id}",
-        f"Arm {outcome.arm}, role {outcome.role}, seed {outcome.seed}, model {outcome.model}",
+        f"Arm {context.arm}, role {context.role}, seed {context.seed}, model {context.model}",
         (
             f"Harness {context.harness_version}, scenario {context.scenario} "
             f"version {context.scenario_version}"
@@ -173,11 +178,15 @@ def run_view(directory: Path, run_id: str) -> str:
             lines.append(f"  args: {json.dumps(entry.args, sort_keys=True)}")
             lines.append(f"  result: {result}")
         lines.append("")
+    grade: list[str] = []
+    if ending.stop != "error":
+        outcome = regrade_run(directory, run_id, _index(directory))
+        grade.append(_grade_line(outcome.role, outcome.task_succeeded, outcome.goal_reached))
     lines.extend(
         [
             f"Stop: {ending.stop}",
             f"Elapsed: {ending.elapsed_ms:g} ms",
-            _grade_line(outcome.role, outcome.task_succeeded, outcome.goal_reached),
+            *grade,
             COST_NOTE,
             f"Pricing source: {rates.price.source}",
             f"Rates checked: {rates.price.checked}",

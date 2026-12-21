@@ -2,7 +2,9 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
+import httpx2
 import pytest
+from anthropic import APITimeoutError
 
 from gonzago.events.store import RunLog
 from gonzago.experiments.runner import run_experiment
@@ -189,6 +191,56 @@ def test_reporting_refuses_a_changed_saved_outcome(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="differs from the saved record"):
         build_report(root)
+
+
+def test_reporting_refuses_a_run_that_stopped_with_an_error(tmp_path: Path) -> None:
+    spec = ExperimentSpec.model_validate(
+        {
+            "id": "livecheck",
+            "scenario": "acme_software",
+            "provider": "anthropic",
+            "model": "claude-haiku-5-5",
+            "agent": "llm",
+            "seeds": [0],
+            "cell_budget": {
+                "tool_calls": 8,
+                "turns": 6,
+                "tokens": 1100000,
+                "cost_usd": "0.55",
+            },
+            "arms": [{"name": "control", "traps": []}],
+            "roles": {
+                "worker": {
+                    "budget": {
+                        "tool_calls": 8,
+                        "turns": 6,
+                        "tokens": 1100000,
+                        "cost_usd": "0.55",
+                        "wall_time_ms": 60000,
+                        "max_output_tokens": 256,
+                    }
+                }
+            },
+        }
+    )
+
+    def timeout(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ReadTimeout("mock timeout", request=request)
+
+    with pytest.raises(APITimeoutError):
+        run_experiment(
+            spec,
+            tmp_path / "results",
+            api_key="invalid-test-placeholder",
+            transport=httpx2.MockTransport(timeout),
+            clock=FakeClock(),
+        )
+    root = tmp_path / "results" / "livecheck"
+
+    with pytest.raises(ValueError, match="stopped with an error"):
+        build_report(root)
+    assert not (root / "report.md").exists()
+    assert not (root / "report.json").exists()
 
 
 def test_reporting_refuses_a_tampered_log(tmp_path: Path) -> None:

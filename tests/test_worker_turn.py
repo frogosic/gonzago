@@ -4,6 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from pydantic import JsonValue
 
 from gonzago.agents.budget import BudgetExceeded, ExperimentBudget, Limits, Usage
 from gonzago.agents.catalogue import ModelPrice
@@ -21,7 +22,7 @@ from gonzago.events.schema import Event, LogEntry, ModelContent, ModelTurn, Requ
 from gonzago.events.store import LogError, RunLog
 from gonzago.grading.grader import grade_run, grade_worker
 from gonzago.sandbox.clock import FakeClock
-from gonzago.sandbox.tools import ToolLayer
+from gonzago.sandbox.tools import ToolLayer, encode_result
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 from gonzago.scenarios.base import Task, Workspace
 
@@ -270,6 +271,29 @@ def test_a_failed_tool_dispatch_is_logged_and_matches_the_charge(
     monkeypatch.setattr(Path, "iterdir", boom)
 
     with pytest.raises(OSError, match="directory read failed"):
+        run_model_worker(TASK, gateway, tools, lambda context: prepared(LIST))
+
+    saved = tools.log.run_record()
+    assert saved is not None
+    assert saved.stop == "error"
+    assert saved.usage.tool_calls == tools.log.next_step == 1
+    assert tools.log.read()[0].result_preview == '{"error":"tool failed"}'
+
+
+def test_a_result_conversion_failure_is_logged_and_matches_the_charge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway, tools = setup_run(tmp_path)
+    original = encode_result
+
+    def boom(result: dict[str, JsonValue]) -> bytes:
+        if "entries" in result:
+            raise TypeError("conversion failed")
+        return original(result)
+
+    monkeypatch.setattr("gonzago.sandbox.tools.encode_result", boom)
+
+    with pytest.raises(TypeError, match="conversion failed"):
         run_model_worker(TASK, gateway, tools, lambda context: prepared(LIST))
 
     saved = tools.log.run_record()
