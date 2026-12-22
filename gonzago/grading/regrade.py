@@ -80,13 +80,21 @@ def _require_planting(log: RunLog, context: RunContext, planned: PlannedRunRecor
         raise ValueError(f"run {log.run_id} planting does not match the planned traps")
 
 
+def _saved_index(root: Path) -> EventIndex | None:
+    return EventIndex(root) if (root / "index.sqlite").exists() else None
+
+
 def verify_run(
     root: Path,
     run_id: str,
     index: EventIndex | None = None,
     planned: PlannedRunRecord | None = None,
 ) -> RunRecord:
-    """Check one run's records, verified log and ending without scoring it."""
+    """Check one run's records, verified log and ending without scoring it.
+
+    An index saved in ``root`` is used when the caller does not pass one.
+    """
+    index = _saved_index(root) if index is None else index
     log = RunLog(root, run_id, index)
     context = log.context()
     if context is None:
@@ -171,9 +179,7 @@ def _checked_plan(directory: Path) -> tuple[ExperimentPlan, EventIndex | None]:
         raise ValueError(f"{directory}: planned runs are missing: {', '.join(missing)}")
     if extra:
         raise ValueError(f"{directory}: unplanned runs are present: {', '.join(extra)}")
-    index_path = directory / "index.sqlite"
-    index = EventIndex(directory) if index_path.exists() else None
-    return plan, index
+    return plan, _saved_index(directory)
 
 
 def verify_experiment(directory: Path) -> None:

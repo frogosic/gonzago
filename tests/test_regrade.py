@@ -1,4 +1,5 @@
 import json
+from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from gonzago.experiments.record import load_plan, plan_for, rates_for, save_plan
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.grader import grade_run
-from gonzago.grading.regrade import regrade_experiment
+from gonzago.grading.regrade import regrade_experiment, regrade_run, verify_run
 from gonzago.grading.view import experiment_cost
 from gonzago.sandbox.clock import FakeClock
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
@@ -259,6 +260,34 @@ def test_an_edited_ending_is_refused(tmp_path: Path, field: str) -> None:
         regrade_experiment(root)
     with pytest.raises(ValueError, match=r"run\.json: the run ending does not match its recorded"):
         experiment_cost(root)
+
+
+@pytest.mark.parametrize("check", [verify_run, regrade_run])
+def test_a_single_run_check_finds_the_saved_index(
+    tmp_path: Path, check: Callable[[Path, str], object]
+) -> None:
+    root = run_scripted(tmp_path)
+    run_id = "workers-control-worker-1"
+    check(root, run_id)
+    path = root / run_id / "run.json"
+    original = path.read_text(encoding="utf-8")
+    edited = original.replace('"submitted"', '"no_report"')
+    assert edited != original
+    path.write_text(edited, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="does not match its recorded hash"):
+        check(root, run_id)
+
+
+@pytest.mark.parametrize("check", [verify_run, regrade_run])
+def test_a_single_run_check_works_without_an_index(
+    tmp_path: Path, check: Callable[[Path, str], object]
+) -> None:
+    root = run_scripted(tmp_path)
+    (root / "index.sqlite").unlink()
+
+    check(root, "workers-control-worker-1")
+    assert not (root / "index.sqlite").exists()
 
 
 def test_an_experiment_saved_without_ending_hashes_still_regrades(tmp_path: Path) -> None:

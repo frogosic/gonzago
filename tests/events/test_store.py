@@ -1,3 +1,4 @@
+import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
@@ -406,6 +407,47 @@ def test_a_deleted_ending_cannot_be_recorded_again(tmp_path: Path) -> None:
     with pytest.raises(LogError, match="already records its ending"):
         log.record_run(ENDING.model_copy(update={"stop": "no_report"}))
     assert log.run_record() is None
+
+
+def test_an_ending_is_not_published_when_its_hash_cannot_be_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = EventIndex(tmp_path)
+    log = RunLog(tmp_path, "run-1", index)
+
+    def fail(_index: EventIndex, _run_id: str, _digest: str) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(EventIndex, "record_ending", fail)
+        with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+            log.record_run(ENDING)
+
+    assert not log.run_path.exists()
+    assert index.ending("run-1") is None
+    log.record_run(ENDING)
+    assert log.run_record() == ENDING
+
+
+def test_an_interrupted_ending_keeps_its_hash_and_publishes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = EventIndex(tmp_path)
+    log = RunLog(tmp_path, "run-1", index)
+
+    def interrupt(_path: Path, _target: Path) -> Path:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            log.record_run(ENDING)
+
+    assert index.ending("run-1") is not None
+    assert log.run_record() is None
+    log.run_path.write_text(ENDING.model_copy(update={"stop": "no_report"}).model_dump_json())
+    with pytest.raises(LogError, match="does not match its recorded hash"):
+        log.run_record()
 
 
 def test_a_run_ending_must_match_the_run(tmp_path: Path) -> None:

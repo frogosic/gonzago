@@ -345,7 +345,11 @@ class RunLog:
         return record
 
     def record_run(self, record: RunRecord) -> None:
-        """Record how this run ended, once, after the worker stops."""
+        """Record how this run ended, once, after the worker stops.
+
+        The hash is recorded before the file is published, so an interruption
+        never leaves an ending without its hash.
+        """
         if record.run_id != self.run_id:
             raise LogError(f"run record {record.run_id!r} does not match {self.run_id!r}")
         if self.run_path.exists() or self._recorded_ending() is not None:
@@ -354,9 +358,9 @@ class RunLog:
         self.directory.mkdir(parents=True, exist_ok=True)
         partial = self.run_path.with_name("run.json.partial")
         partial.write_bytes(data)
-        partial.replace(self.run_path)
         if self._index is not None:
             self._index.record_ending(self.run_id, digest(data))
+        partial.replace(self.run_path)
 
     def run_record(self) -> RunRecord | None:
         """How this run ended, or None if the run has no ending record.
