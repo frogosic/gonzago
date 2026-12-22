@@ -7,7 +7,13 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from gonzago.agents.budget import ExperimentBudget, Limits, ReservationExceeded, Usage
+from gonzago.agents.budget import (
+    ExperimentBudget,
+    Limits,
+    ReservationExceeded,
+    UnpricedUsage,
+    Usage,
+)
 from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.gateway import RunGateway
 from gonzago.agents.mistral.messages import format_messages
@@ -273,6 +279,16 @@ def test_bounds_use_the_card_and_reject_a_zero_rate() -> None:
     assert (bounds.max_prompt_tokens, bounds.max_output_tokens) == (80, 40)
     single = model.model_copy(update={"rates": PriceCard(standard=model.rates.standard)})
     assert mistral_bounds(single, max_output_tokens=256).max_prompt_tokens == model.input_ceiling
+    cached = model.model_copy(
+        update={
+            "rates": PriceCard(
+                standard=model.rates.standard.model_copy(update={"cache_read": Decimal("0.10")})
+            )
+        }
+    )
+    assert mistral_bounds(cached, max_output_tokens=256).cache_categories == frozenset(
+        {"cache_read"}
+    )
     for change in ({"provider": "other"}, {"source": "self-hosted"}):
         with pytest.raises(ValueError, match="direct Mistral"):
             mistral_bounds(model.model_copy(update=change), max_output_tokens=256)
@@ -419,6 +435,49 @@ def test_growing_history_is_refused_before_the_second_request(tmp_path: Path) ->
         )
     assert len(seen) == 1
     assert gateway.budget.usage().turns == 1
+
+
+def test_cached_tokens_settle_when_the_card_prices_cache_reads(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    rates = gateway.model.rates.standard.model_copy(update={"cache_read": Decimal("0.10")})
+    gateway = replace(
+        gateway,
+        model=gateway.model.model_copy(update={"rates": PriceCard(standard=rates)}),
+    )
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        usage = USAGE | {"prompt_tokens_details": {"cached_tokens": 4}}
+        return httpx2.Response(200, json=mistral_response(usage=usage))
+
+    outcome = run_mistral_worker(
+        TASK,
+        gateway,
+        tools,
+        api_key=KEY,
+        max_output_tokens=256,
+        transport=httpx2.MockTransport(handle),
+    )
+    assert outcome.usage == Usage(tool_calls=1, turns=1, tokens=8, cost_usd=Decimal("0.000002"))
+
+
+def test_cached_tokens_without_a_cache_rate_stay_unpriced(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        usage = USAGE | {"prompt_tokens_details": {"cached_tokens": 4}}
+        return httpx2.Response(200, json=mistral_response(usage=usage))
+
+    with pytest.raises(UnpricedUsage, match="cache_read"):
+        run_mistral_worker(
+            TASK,
+            gateway,
+            tools,
+            api_key=KEY,
+            max_output_tokens=256,
+            transport=httpx2.MockTransport(handle),
+        )
+    saved = tools.log.run_record()
+    assert saved is not None and saved.stop == "error"
 
 
 def test_a_history_turn_at_the_grown_request_size_is_refused(tmp_path: Path) -> None:

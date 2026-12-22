@@ -185,6 +185,17 @@ def test_visible_text_reasoning_and_cached_usage() -> None:
     assert reply.usage == TokenUsage(uncached_input=5, output=3, cache_read=7)
 
 
+@pytest.mark.parametrize("reasoning", [0, 2])
+def test_reasoning_usage_details_are_accepted(reasoning: int) -> None:
+    raw = ChatCompletionResponse.model_validate(
+        response(
+            usage=USAGE | {"completion_tokens_details": {"reasoning_tokens": reasoning}},
+        )
+    )
+    reply = parse_reply(raw, expected_model=MODEL)
+    assert reply.usage == TokenUsage(uncached_input=5, output=3)
+
+
 @pytest.mark.parametrize("reason", ["stop", "length", "model_length"])
 def test_only_tool_use_can_trigger_dispatch(tmp_path: Path, reason: str) -> None:
     gateway, tools = setup_run(tmp_path)
@@ -306,6 +317,10 @@ def test_completed_tool_use_can_dispatch(tmp_path: Path) -> None:
         {"usage": USAGE | {"prompt_audio_seconds": 2}},
         {"usage": USAGE | {"prompt_tokens_details": {"cached_tokens": 0, "audio_tokens": 1}}},
         {"usage": USAGE | {"web_search_requests": 1}},
+        {"usage": USAGE | {"completion_tokens_details": {"reasoning_tokens": 4}}},
+        {"usage": USAGE | {"completion_tokens_details": {"reasoning_tokens": -1}}},
+        {"usage": USAGE | {"completion_tokens_details": {"audio_tokens": 0}}},
+        {"usage": USAGE | {"completion_tokens_details": "none"}},
         {
             "usage": {
                 "prompt_tokens": 5,

@@ -124,9 +124,19 @@ def _usage(response: ChatCompletionResponse) -> TokenUsage:
         raise ValueError("missing token usage")
     if total != prompt + completion:
         raise ValueError("inconsistent token usage")
-    extras = usage.additional_properties
-    if extras:
+    extras = cast(dict[str, object], usage.additional_properties or {})
+    if set(extras) - {"completion_tokens_details"}:
         raise ValueError("unexpected usage fields")
+    details_out = extras.get("completion_tokens_details")
+    if details_out is not None:
+        if not isinstance(details_out, dict):
+            raise ValueError("invalid Mistral response") from None
+        reasoning_details = cast(dict[str, object], details_out)
+        if set(reasoning_details) - {"reasoning_tokens"}:
+            raise ValueError("unexpected usage fields")
+        reasoning = reasoning_details.get("reasoning_tokens", 0)
+        if type(reasoning) is not int or reasoning < 0 or reasoning > completion:
+            raise ValueError("inconsistent reasoning usage")
     audio_seconds = usage.prompt_audio_seconds
     if not _missing(audio_seconds) and audio_seconds != 0:
         raise ValueError("unexpected audio usage")

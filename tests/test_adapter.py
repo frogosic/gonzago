@@ -8,24 +8,31 @@ from gonzago.agents.catalogue import PriceCatalogue
 MODEL = "claude-haiku-5-5"
 
 
-def test_anthropic_and_openai_are_registered() -> None:
+def test_anthropic_openai_and_mistral_are_registered() -> None:
     anthropic = adapter_for("anthropic")
     openai = adapter_for("openai")
+    mistral = adapter_for("mistral")
 
     assert anthropic.provider == "anthropic"
     assert openai.provider == "openai"
+    assert mistral.provider == "mistral"
     haiku = anthropic.bounds(
         PriceCatalogue.load().lookup("anthropic", MODEL), max_output_tokens=256
     )
     luna = openai.bounds(
         PriceCatalogue.load().lookup("openai", "gpt-6-luna"), max_output_tokens=256
     )
-    assert haiku.max_output_tokens == luna.max_output_tokens == 256
+    small = mistral.bounds(
+        PriceCatalogue.load().lookup("mistral", "mistral-small-2603"), max_output_tokens=256
+    )
+    assert haiku.max_output_tokens == luna.max_output_tokens == small.max_output_tokens == 256
     assert haiku.max_prompt_tokens == 1_048_576
     assert luna.max_prompt_tokens == 1_050_000
+    assert small.max_prompt_tokens == 262_144
+    assert small.cache_categories == frozenset({"cache_read"})
 
 
-@pytest.mark.parametrize("provider", ["mistral", "gemini", "local", "other"])
+@pytest.mark.parametrize("provider", ["gemini", "local", "other"])
 def test_an_unknown_provider_is_refused(provider: str) -> None:
     with pytest.raises(ValueError, match=f"unknown provider {provider}"):
         _ = adapter_for(provider)
@@ -36,6 +43,7 @@ def test_an_unknown_provider_is_refused(provider: str) -> None:
     [
         ("anthropic", MODEL, "direct Anthropic"),
         ("openai", "gpt-6-luna", "direct OpenAI"),
+        ("mistral", "mistral-small-2603", "direct Mistral"),
     ],
 )
 def test_bounds_follow_any_complete_card_for_that_provider(
@@ -79,4 +87,19 @@ def test_openai_load_key_reads_dotenv_only(tmp_path: Path, monkeypatch: pytest.M
         _ = adapter.load_key()
 
     _ = (tmp_path / ".env").write_text('OPENAI_API_KEY="invalid-test-placeholder"\n')
+    assert adapter.load_key() == "invalid-test-placeholder"
+
+
+def test_mistral_load_key_reads_dotenv_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("MISTRAL_SA_TOKEN_PATH", raising=False)
+    monkeypatch.setenv("MISTRAL_API_KEY", "unused-placeholder")
+    adapter = adapter_for("mistral")
+
+    with pytest.raises(ValueError, match="explicit Mistral API key"):
+        _ = adapter.load_key()
+
+    _ = (tmp_path / ".env").write_text('MISTRAL_API_KEY="invalid-test-placeholder"\n')
     assert adapter.load_key() == "invalid-test-placeholder"

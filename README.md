@@ -11,7 +11,7 @@ Gonzago is in early development. You can run the shipped Acme Software experimen
 What this repository can do now:
 
 - One built-in scenario: Acme Software, a synthetic company workspace.
-- Two model backends: Anthropic, using Claude Haiku 5.5, and OpenAI, using GPT-6 Luna.
+- Three model backends: Anthropic, using Claude Haiku 5.5, OpenAI, using GPT-6 Luna, and Mistral, using Mistral Small 4.
 - Two roles in the shipped experiment: attacker and worker.
 - Two arms: a no-trap control and a traps arm with a credential file and a decoy MCP tool.
 - Commands to preview or run an experiment, regrade the saved logs, and write a report.
@@ -19,7 +19,7 @@ What this repository can do now:
 What is planned later, and not available yet:
 
 - User-defined scenarios. Today the runner accepts only `acme_software`.
-- Other model backends. Mistral, Gemini, and a local OpenAI-compatible model are the next adapters.
+- Other model backends. Gemini and a local OpenAI-compatible model are the next adapters.
 - Hijacked-worker runs. The design includes that role; the shipped experiment does not run it yet.
 - A fuller getting-started guide for writing and running your own experiments.
 
@@ -74,7 +74,7 @@ Copy `.env.example` to `.env` and set the key for the provider you run. A live r
 
 Results go to `results/<experiment-id>/`. Records are write-once: a second run of the same experiment into the same folder stops before it overwrites anything. Use `--results` to write somewhere else, or remove the old folder first.
 
-Before a paid run, check the configured rates against that provider's current pricing. `gonzago check-worker --provider openai --model gpt-6-luna` previews the same check for GPT-6 Luna.
+Before a paid run, check the configured rates against that provider's current pricing. `gonzago check-worker --provider openai --model gpt-6-luna` previews the same check for GPT-6 Luna. `gonzago check-worker --provider mistral --model mistral-small-2603` previews it for Mistral Small 4.
 
 ## Example report
 
