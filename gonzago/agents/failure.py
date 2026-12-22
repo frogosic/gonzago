@@ -32,17 +32,26 @@ def describe_failure(run_id: str, error: BaseException) -> RunError:
     )
 
 
-def failure_record(root: Path) -> Path | None:
-    """Return the saved error record for a stopped experiment, if one exists."""
-    matches = sorted(path for path in root.glob("*/error.json") if path.is_file())
+def error_records(root: Path) -> frozenset[Path]:
+    """Return the error records already saved under an experiment directory."""
+    if not root.is_dir():
+        return frozenset()
+    return frozenset(path for path in root.glob("*/error.json") if path.is_file())
+
+
+def failure_record(root: Path, *, before: frozenset[Path] | None = None) -> Path | None:
+    """Return an error record written after `before`, if one exists."""
+    matches = sorted(error_records(root) - (before or frozenset()))
     if not matches:
         return None
     return matches[0]
 
 
-def stopped_run(root: Path, error: BaseException) -> BaseException:
-    """Point at the saved error record when a run wrote one."""
-    record = failure_record(root)
+def stopped_run(
+    root: Path, error: BaseException, *, before: frozenset[Path] | None = None
+) -> BaseException:
+    """Point at an error record written by the current invocation."""
+    record = failure_record(root, before=before)
     if record is None:
         return error
     return RunStopped(type(error).__name__, record)
@@ -106,12 +115,18 @@ def _message(error: BaseException) -> str | None:
     extracted = _message_from_body(getattr(error, "body", None))
     if extracted is not None:
         return extracted
+    if _provider_error(error):
+        return None
     message = getattr(error, "message", None)
-    if isinstance(message, str) and "Body:" not in message:
+    if isinstance(message, str):
         return _short_text(message)
-    if getattr(error, "body", None) is None and getattr(error, "status_code", None) is None:
-        return _short_text(str(error))
-    return None
+    return _short_text(str(error))
+
+
+def _provider_error(error: BaseException) -> bool:
+    body = getattr(error, "body", None)
+    status = getattr(error, "status_code", None)
+    return body is not None or status is not None
 
 
 def _message_from_body(body: object) -> str | None:

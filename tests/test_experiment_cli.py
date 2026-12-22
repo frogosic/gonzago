@@ -531,3 +531,34 @@ def test_live_server_error_points_at_the_saved_record(tmp_path: Path) -> None:
     assert saved.status == 500
     assert saved.request_id == "req_test_500"
     assert "The server had an error" not in str(caught.value)
+
+
+def test_retrying_a_failed_experiment_keeps_the_rates_error(tmp_path: Path) -> None:
+    key = "invalid-test-placeholder"
+    _ = (tmp_path / ".env").write_text(f'OPENAI_API_KEY="{key}"\n')
+    text = LLM.replace("provider: anthropic", "provider: openai").replace(
+        "model: claude-haiku-5-5", "model: gpt-6-luna"
+    )
+    path = write(tmp_path, text)
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        del request
+        return httpx2.Response(
+            500,
+            headers={"x-request-id": "req_test_500"},
+            json={"error": {"message": "The server had an error", "type": "server_error"}},
+        )
+
+    with pytest.raises(RunStopped):
+        _ = run_experiment_file(
+            path,
+            tmp_path / "results",
+            live=True,
+            transport=httpx2.MockTransport(handle),
+        )
+
+    result = CliRunner().invoke(app, ["run", str(path), "--live"])
+    assert result.exit_code == 1
+    assert "already records its rates" in result.output
+    assert "See " not in result.output
+    assert "InternalServerError" not in result.output

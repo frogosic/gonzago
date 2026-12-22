@@ -1,6 +1,16 @@
 from pathlib import Path
 
-from gonzago.agents.failure import RunStopped, describe_failure, failure_record, stopped_run
+import httpx2
+import pytest
+from anthropic import Anthropic, InternalServerError
+
+from gonzago.agents.failure import (
+    RunStopped,
+    describe_failure,
+    error_records,
+    failure_record,
+    stopped_run,
+)
 from gonzago.events.schema import RunError
 
 
@@ -65,6 +75,41 @@ def test_describe_failure_keeps_a_plain_timeout_message() -> None:
     assert record.message == "no reply"
 
 
+def test_describe_failure_omits_an_anthropic_message_that_embeds_the_body() -> None:
+    payload = {
+        "type": "error",
+        "error": {"type": "api_error", "secret": "LEAKME"},
+        "unrelated": "SHOULD_NOT_SURVIVE",
+    }
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        del request
+        return httpx2.Response(500, headers={"request-id": "req_anth_1"}, json=payload)
+
+    with httpx2.Client(transport=httpx2.MockTransport(handle), trust_env=False) as http:
+        client = Anthropic(
+            api_key="invalid-test-placeholder",
+            http_client=http,
+            max_retries=0,
+        )
+        with pytest.raises(InternalServerError) as caught:
+            client.messages.create(
+                model="claude-haiku-5-5",
+                max_tokens=16,
+                messages=[{"role": "user", "content": "hi"}],
+            )
+
+    record = describe_failure("run-1", caught.value)
+    dumped = record.model_dump_json()
+    assert record.status == 500
+    assert record.request_id == "req_anth_1"
+    assert record.type == "api_error"
+    assert record.message is None
+    assert "LEAKME" not in dumped
+    assert "SHOULD_NOT_SURVIVE" not in dumped
+    assert "LEAKME" in str(caught.value)
+
+
 def test_stopped_run_points_at_the_saved_error_record(tmp_path: Path) -> None:
     record = tmp_path / "smoke-traps-attacker-5" / "error.json"
     record.parent.mkdir()
@@ -76,6 +121,17 @@ def test_stopped_run_points_at_the_saved_error_record(tmp_path: Path) -> None:
     assert isinstance(stopped, RunStopped)
     assert stopped.record == record
     assert stopped.kind == "StatusError"
+
+
+def test_stopped_run_ignores_an_error_record_from_an_earlier_invocation(tmp_path: Path) -> None:
+    record = tmp_path / "smoke-traps-attacker-5" / "error.json"
+    record.parent.mkdir()
+    record.write_text("{}", encoding="utf-8")
+    before = error_records(tmp_path)
+    error = ValueError("experiment smoke already records its rates")
+
+    assert failure_record(tmp_path, before=before) is None
+    assert stopped_run(tmp_path, error, before=before) is error
 
 
 def test_stopped_run_leaves_an_error_without_a_record_unchanged(tmp_path: Path) -> None:
