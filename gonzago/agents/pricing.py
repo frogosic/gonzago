@@ -132,15 +132,16 @@ class PriceCard(BaseModel):
             return total / 1_000_000
 
 
-# A byte-level tokenizer uses at most one token per UTF-8 byte. The provider may
-# expand the JSON and add a wrapper around each message and each tool definition.
+# Local refusal check only. Settlement compares reported usage with the reserved
+# input ceiling. A byte-level tokenizer uses at most one token per UTF-8 byte of
+# the text it sees; the provider may still add formatting and tool wrappers.
 _EXPANSION = 2
 _ITEM_ALLOWANCE = 64
 _TOOL_ALLOWANCE = 512
 
 
 def input_upper_bound(payload: object, *, items: int, tools: int) -> int:
-    """Conservative upper bound on billed input tokens for one request."""
+    """Conservative local size check for one request."""
     if items < 0 or tools < 0:
         raise ValueError("item and tool counts must be non-negative")
     encoded = json.dumps(

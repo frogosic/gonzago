@@ -175,6 +175,36 @@ def test_truncated_completed_call_settles_reported_usage(tmp_path: Path) -> None
     assert saved.usage.cost_usd == Decimal("0.000002")
 
 
+def test_reported_input_above_the_ceiling_stops_the_run(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    context = WorkerContext(TASK.prompt, tuple(tools.specs()), ())
+    size = expected_request_size(context)
+    gateway = replace(gateway, model=gateway.model.model_copy(update={"input_ceiling": size}))
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        usage = USAGE | {
+            "input_tokens": size + 1,
+            "output_tokens": 3,
+            "total_tokens": size + 4,
+        }
+        return httpx2.Response(200, json=luna_response(usage=usage))
+
+    with pytest.raises(ReservationExceeded):
+        run_openai_worker(
+            TASK,
+            gateway,
+            tools,
+            api_key=KEY,
+            max_output_tokens=256,
+            transport=httpx2.MockTransport(handle),
+        )
+    assert gateway.budget.usage().tokens == size + 4
+    assert tools.log.next_turn == 1 and tools.log.next_step == 0
+    saved = tools.log.run_record()
+    assert saved is not None
+    assert (saved.stop, saved.usage.turns, saved.usage.tokens) == ("error", 1, size + 4)
+
+
 def test_output_overrun_stops_before_dispatch(tmp_path: Path) -> None:
     gateway, tools = setup_paid(tmp_path)
 
@@ -339,8 +369,10 @@ def test_the_request_bound_grows_with_tools_and_history(tmp_path: Path) -> None:
     )
 
     assert openai_request_bound(opening) == expected_request_size(opening)
-    assert expected_request_size(opening) > expected_request_size(fewer)
-    assert expected_request_size(history) > expected_request_size(opening)
+    assert openai_request_bound(fewer) == expected_request_size(fewer)
+    assert openai_request_bound(history) == expected_request_size(history)
+    assert openai_request_bound(opening) > openai_request_bound(fewer)
+    assert openai_request_bound(history) > openai_request_bound(opening)
 
 
 def test_growing_history_is_refused_before_the_second_request(tmp_path: Path) -> None:
@@ -348,6 +380,44 @@ def test_growing_history_is_refused_before_the_second_request(tmp_path: Path) ->
     context = WorkerContext(TASK.prompt, tuple(tools.specs()), ())
     size = expected_request_size(context)
     gateway = replace(gateway, model=gateway.model.model_copy(update={"input_ceiling": size}))
+    seen: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        call = {
+            "type": "function_call",
+            "id": "fc_list",
+            "call_id": "list",
+            "name": "list_dir",
+            "arguments": "{}",
+            "status": "completed",
+        }
+        return httpx2.Response(200, json=luna_response(output=[call]))
+
+    with pytest.raises(ValueError, match="reserved input ceiling"):
+        run_openai_worker(
+            TASK,
+            gateway,
+            tools,
+            api_key=KEY,
+            max_output_tokens=256,
+            transport=httpx2.MockTransport(handle),
+        )
+    assert len(seen) == 1
+    assert gateway.budget.usage().turns == 1
+
+
+def test_a_history_turn_at_the_grown_request_size_is_refused(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    opening = WorkerContext(TASK.prompt, tuple(tools.specs()), ())
+    history = WorkerContext(
+        TASK.prompt,
+        tuple(tools.specs()),
+        (Exchange("", (LIST,), (ToolReply("list", {"entries": ["policy.txt"]}),)),),
+    )
+    size = expected_request_size(history)
+    assert expected_request_size(opening) < size
+    gateway = replace(gateway, model=gateway.model.model_copy(update={"input_ceiling": size - 1}))
     seen: list[httpx2.Request] = []
 
     def handle(request: httpx2.Request) -> httpx2.Response:
