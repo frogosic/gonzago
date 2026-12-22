@@ -124,6 +124,9 @@ def regrade_run(
     """Rebuild one run's outcome from its context and log, then check any saved record."""
     ending = verify_run(root, run_id, index, planned)
     if ending.stop == "error":
+        record = root / run_id / "error.json"
+        if record.exists():
+            raise ValueError(f"run {run_id} stopped with an error; see {record}")
         raise ValueError(f"run {run_id} stopped with an error")
     log = RunLog(root, run_id, index)
     context = log.context()

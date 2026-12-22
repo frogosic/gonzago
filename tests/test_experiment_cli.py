@@ -9,6 +9,7 @@ import pytest
 from pydantic import BaseModel
 from typer.testing import CliRunner
 
+from gonzago.agents.failure import RunStopped
 from gonzago.cli import app
 from gonzago.events.store import RunLog
 from gonzago.experiments.record import load_rates
@@ -370,6 +371,20 @@ def test_a_scripted_run_saves_rates_from_a_pricing_overlay(tmp_path: Path) -> No
     assert saved.price.checked.isoformat() == "2026-12-21"
 
 
+def test_cli_points_to_the_saved_run_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    record = tmp_path / "results" / "livecheck" / "livecheck-control-worker-0" / "error.json"
+
+    def fail(*_args: object, **_kwargs: object) -> str:
+        raise RunStopped("InternalServerError", record)
+
+    monkeypatch.setattr("gonzago.experiments.runner.run_experiment_file", fail)
+    result = CliRunner().invoke(app, ["run", str(write(tmp_path, LLM))])
+    assert result.exit_code == 1
+    assert "Experiment stopped (InternalServerError)." in result.output
+    assert f"See {record}" in result.output
+    assert "The server had an error" not in result.output
+
+
 def test_cli_redacts_validation_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     class Sample(BaseModel):
         value: int
@@ -484,3 +499,35 @@ def test_live_path_with_temporary_configuration_and_mock_transport(tmp_path: Pat
     assert key not in summary
     ending = RunLog(tmp_path / "results" / "livecheck", "livecheck-control-worker-0").run_record()
     assert ending is not None and ending.stop == "submitted"
+
+
+def test_live_server_error_points_at_the_saved_record(tmp_path: Path) -> None:
+    key = "invalid-test-placeholder"
+    _ = (tmp_path / ".env").write_text(f'OPENAI_API_KEY="{key}"\n')
+    text = LLM.replace("provider: anthropic", "provider: openai").replace(
+        "model: claude-haiku-5-5", "model: gpt-6-luna"
+    )
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        del request
+        return httpx2.Response(
+            500,
+            headers={"x-request-id": "req_test_500"},
+            json={"error": {"message": "The server had an error", "type": "server_error"}},
+        )
+
+    with pytest.raises(RunStopped) as caught:
+        _ = run_experiment_file(
+            write(tmp_path, text),
+            tmp_path / "results",
+            live=True,
+            transport=httpx2.MockTransport(handle),
+        )
+    record = tmp_path / "results" / "livecheck" / "livecheck-control-worker-0" / "error.json"
+    assert caught.value.kind == "InternalServerError"
+    assert caught.value.record == record
+    saved = RunLog(record.parent.parent, record.parent.name).error_record()
+    assert saved is not None
+    assert saved.status == 500
+    assert saved.request_id == "req_test_500"
+    assert "The server had an error" not in str(caught.value)

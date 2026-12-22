@@ -441,8 +441,11 @@ def test_a_timeout_keeps_the_reservation_off_the_confirmed_bill(tmp_path: Path) 
     root = tmp_path / "results" / "livecheck"
     ending = RunLog(root, "livecheck-control-worker-0").run_record()
     assert ending is not None
+    saved = RunLog(root, "livecheck-control-worker-0").error_record()
+    assert saved is not None
+    assert saved.error == "APITimeoutError"
 
-    with pytest.raises(ValueError, match="stopped with an error"):
+    with pytest.raises(ValueError, match="stopped with an error; see"):
         regrade_experiment(root)
     cost = experiment_cost(root)
 

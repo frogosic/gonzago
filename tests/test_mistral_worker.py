@@ -6,6 +6,7 @@ from pathlib import Path
 
 import httpx2
 import pytest
+from mistralai.client.errors import MistralError, SDKError
 
 from gonzago.agents.budget import (
     ExperimentBudget,
@@ -141,6 +142,38 @@ def test_timeout_keeps_full_reservation(tmp_path: Path) -> None:
     )
     assert saved.usage.cost_usd == HELD.cost_usd
     assert saved.limit_scope is saved.limit_dimension is None
+
+
+def test_server_error_saves_a_sanitized_record(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        del request
+        return httpx2.Response(
+            500,
+            headers={"x-request-id": "mistral-req-1"},
+            json={"message": "upstream failed", "type": "server_error", "secret": "LEAKME"},
+        )
+
+    with pytest.raises((MistralError, SDKError)):
+        run_mistral_worker(
+            TASK,
+            gateway,
+            tools,
+            api_key=KEY,
+            max_output_tokens=256,
+            transport=httpx2.MockTransport(handle),
+        )
+    saved = tools.log.error_record()
+    assert saved is not None
+    assert saved.status == 500
+    assert saved.request_id == "mistral-req-1"
+    assert saved.message == "upstream failed"
+    dumped = tools.log.error_path.read_text(encoding="utf-8")
+    assert "LEAKME" not in dumped
+    assert "Body:" not in dumped
+    ending = tools.log.run_record()
+    assert ending is not None and ending.stop == "error"
 
 
 def test_truncated_call_settles_reported_usage(tmp_path: Path) -> None:

@@ -162,6 +162,18 @@ class RunRecord(_Record):
         return self
 
 
+class RunError(_Record):
+    """Sanitized failure details for a run that stopped with an error."""
+
+    run_id: str
+    error: Annotated[str, Field(min_length=1)]
+    status: Annotated[int, Field(strict=True, ge=100, le=599)] | None = None
+    request_id: str | None = None
+    code: str | None = None
+    type: str | None = None
+    message: str | None = None
+
+
 class Outcome(_Record):
     run_id: str
     cell_id: str

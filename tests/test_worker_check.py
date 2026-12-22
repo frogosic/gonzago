@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from typer.testing import CliRunner
 
 from gonzago import __version__
+from gonzago.agents.failure import RunStopped
 from gonzago.cli import app
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
@@ -356,6 +357,20 @@ def test_paid_path_with_temporary_configuration_and_mock_transport(tmp_path: Pat
     assert all(key.encode() not in p.read_bytes() for p in root.rglob("*") if p.is_file())
 
 
+def test_cli_points_to_the_saved_worker_check_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    record = Path("results/worker-check/example/error.json")
+
+    def fail(*, live: bool, **_kwargs: object) -> str:
+        assert live
+        raise RunStopped("InternalServerError", record)
+
+    monkeypatch.setattr("gonzago.worker_check.check_worker", fail)
+    result = CliRunner().invoke(app, ["check-worker", "--live"])
+    assert result.exit_code == 1
+    assert "Worker check stopped (InternalServerError)." in result.output
+    assert f"See {record}" in result.output
+
+
 def test_cli_redacts_provider_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     def fail(*, live: bool, **_kwargs: object) -> str:
         assert live
@@ -417,3 +432,26 @@ models:
     assert "placeholder" not in result.output
     assert not (tmp_path / "results").exists()
 
+
+def test_live_server_error_points_at_the_saved_record(tmp_path: Path) -> None:
+    key = "invalid-test-placeholder"
+    _ = (tmp_path / ".env").write_text(f'ANTHROPIC_API_KEY="{key}"\n')
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        del request
+        return httpx2.Response(
+            500,
+            headers={"request-id": "req_test_500"},
+            json={"error": {"message": "The server had an error", "type": "api_error"}},
+        )
+
+    with pytest.raises(RunStopped) as caught:
+        _ = check_worker(live=True, transport=httpx2.MockTransport(handle))
+    assert caught.value.kind == "InternalServerError"
+    assert caught.value.record.name == "error.json"
+    assert caught.value.record.exists()
+    log = RunLog(caught.value.record.parent.parent, caught.value.record.parent.name)
+    saved = log.error_record()
+    assert saved is not None
+    assert saved.status == 500
+    assert saved.request_id == "req_test_500"

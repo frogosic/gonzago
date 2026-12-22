@@ -13,6 +13,7 @@ from gonzago import __version__
 from gonzago.agents.adapter import ModelAdapter, adapter_for
 from gonzago.agents.budget import ExperimentBudget
 from gonzago.agents.catalogue import ModelPrice, PriceCatalogue, describe_price
+from gonzago.agents.failure import stopped_run
 from gonzago.agents.gateway import RunGateway
 from gonzago.agents.pricing import CallBounds
 from gonzago.agents.scripted import WorkerStop, run_worker
@@ -313,13 +314,19 @@ def run_experiment_file(
     api_key = None
     if spec.agent == "llm":
         api_key = adapter_for(spec.provider).load_key()
-    outcomes = run_experiment(
-        spec,
-        results,
-        api_key=api_key,
-        transport=transport,
-        clock=clock,
-        catalogue=prices,
-        progress=_stderr_progress,
-    )
+    try:
+        outcomes = run_experiment(
+            spec,
+            results,
+            api_key=api_key,
+            transport=transport,
+            clock=clock,
+            catalogue=prices,
+            progress=_stderr_progress,
+        )
+    except Exception as error:
+        stopped = stopped_run(results / spec.id, error)
+        if stopped is error:
+            raise
+        raise stopped from None
     return _summary(spec, results / spec.id, outcomes)

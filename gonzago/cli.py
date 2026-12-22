@@ -18,7 +18,12 @@ def _show_version(value: bool) -> None:
 
 def _fail(error: Exception, stopped: str) -> NoReturn:
     # Validation errors and SDK failures can contain provider or file payloads.
-    if isinstance(error, ValueError) and not isinstance(error, ValidationError):
+    from gonzago.agents.failure import RunStopped
+
+    if isinstance(error, RunStopped):
+        typer.echo(f"{stopped} ({error.kind}).", err=True)
+        typer.echo(f"See {error.record}", err=True)
+    elif isinstance(error, ValueError) and not isinstance(error, ValidationError):
         typer.echo(str(error), err=True)
     else:
         typer.echo(f"{stopped} ({type(error).__name__}).", err=True)

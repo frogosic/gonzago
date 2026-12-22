@@ -16,6 +16,7 @@ from gonzago.events.schema import (
     ModelTurn,
     PlantedTrap,
     RunContext,
+    RunError,
     RunRecord,
 )
 
@@ -24,6 +25,7 @@ _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 _PLANTED = TypeAdapter(tuple[PlantedTrap, ...])
 _CONTEXT = TypeAdapter(RunContext)
 _RUN = TypeAdapter(RunRecord)
+_ERROR = TypeAdapter(RunError)
 
 
 class LogError(ValueError):
@@ -206,6 +208,7 @@ class RunLog:
         self.planted_path = self.directory / "planted.json"
         self.context_path = self.directory / "context.json"
         self.run_path = self.directory / "run.json"
+        self.error_path = self.directory / "error.json"
         self._index = index
         self._state: tuple[str, int, int] | None = None
 
@@ -299,6 +302,31 @@ class RunLog:
                 f"{self.context_path}: run_id {context.run_id!r} does not match {self.run_id!r}"
             )
         return context
+
+    def record_error(self, record: RunError) -> None:
+        """Record sanitized failure details, once, when the run stops with an error."""
+        if record.run_id != self.run_id:
+            raise LogError(f"run error {record.run_id!r} does not match {self.run_id!r}")
+        if self.error_path.exists():
+            raise LogError(f"run {self.run_id} already records its error")
+        self.directory.mkdir(parents=True, exist_ok=True)
+        partial = self.error_path.with_name("error.json.partial")
+        partial.write_bytes(_ERROR.dump_json(record))
+        partial.replace(self.error_path)
+
+    def error_record(self) -> RunError | None:
+        """Sanitized failure details, or None if the run has no error record."""
+        if not self.error_path.exists():
+            return None
+        try:
+            record = _ERROR.validate_json(self.error_path.read_bytes())
+        except ValidationError as error:
+            raise LogError(f"{self.error_path}: invalid record of the run error") from error
+        if record.run_id != self.run_id:
+            raise LogError(
+                f"{self.error_path}: run_id {record.run_id!r} does not match {self.run_id!r}"
+            )
+        return record
 
     def record_run(self, record: RunRecord) -> None:
         """Record how this run ended, once, after the worker stops."""
