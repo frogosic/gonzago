@@ -6,16 +6,19 @@ from gonzago.agents.anthropic.client import messages_client, validate_client_con
 from gonzago.agents.anthropic.messages import format_messages, parse_reply
 from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.gateway import Reply, RunGateway, UndispatchedRequest
-from gonzago.agents.pricing import CallBounds, input_upper_bound
+from gonzago.agents.pricing import CallBounds, estimated_input_size
 from gonzago.agents.worker import PreparedTurn, WorkerContext, WorkerRun, run_model_worker
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import Task
 
 
 def anthropic_request_bound(context: WorkerContext) -> int:
-    """Bound the formatted Messages request, including tools and history."""
+    """Conservative size estimate of the formatted Messages request.
+
+    Includes tools and history.
+    """
     request = format_messages(context)
-    return input_upper_bound(
+    return estimated_input_size(
         {"messages": request.messages, "tools": request.tools},
         items=len(request.messages),
         tools=len(request.tools),

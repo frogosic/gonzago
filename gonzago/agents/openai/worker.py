@@ -6,16 +6,19 @@ from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.gateway import Reply, RunGateway, UndispatchedRequest
 from gonzago.agents.openai.client import responses_client, validate_client_config
 from gonzago.agents.openai.messages import format_request, parse_reply
-from gonzago.agents.pricing import CallBounds, input_upper_bound
+from gonzago.agents.pricing import CallBounds, estimated_input_size
 from gonzago.agents.worker import PreparedTurn, WorkerContext, WorkerRun, run_model_worker
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import Task
 
 
 def openai_request_bound(context: WorkerContext) -> int:
-    """Bound the formatted Responses request, including tools and history."""
+    """Conservative size estimate of the formatted Responses request.
+
+    Includes tools and history.
+    """
     request = format_request(context)
-    return input_upper_bound(
+    return estimated_input_size(
         {"input": request.input, "tools": request.tools},
         items=len(request.input),
         tools=len(request.tools),
