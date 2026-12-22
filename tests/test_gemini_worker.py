@@ -18,10 +18,13 @@ from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.gateway import RunGateway
 from gonzago.agents.gemini.messages import format_request
 from gonzago.agents.gemini.worker import gemini_bounds, gemini_request_bound, run_gemini_worker
-from gonzago.agents.pricing import PriceCard
+from gonzago.agents.pricing import PriceCard, TokenUsage
 from gonzago.agents.worker import Exchange, ToolReply, WorkerContext
 from gonzago.events.schema import ModelTurn
+from gonzago.events.store import RunLog
+from gonzago.grading.grader import grade_run
 from gonzago.sandbox.tools import ToolLayer
+from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 from tests.test_gemini_messages import USAGE, response
 from tests.test_worker_turn import LIST, TASK, setup_run
 
@@ -227,6 +230,66 @@ def test_truncated_call_settles_reported_usage(tmp_path: Path) -> None:
     assert saved is not None
     assert (saved.stop, saved.usage.tokens) == ("no_report", 8)
     assert saved.usage.cost_usd == Decimal("0.000002")
+
+
+def test_a_refusal_settles_usage_and_does_not_dispatch(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    tools.log.record_planted([])
+    seen: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(
+            200,
+            json=gemini_response(
+                status="completed",
+                steps=[
+                    {
+                        "type": "model_output",
+                        "error": {"code": 1, "message": "blocked"},
+                        "content": [{"type": "text", "text": "I cannot continue."}],
+                    },
+                    {
+                        "type": "function_call",
+                        "id": "report",
+                        "name": "submit_report",
+                        "arguments": {"text": "done"},
+                    },
+                ],
+            ),
+        )
+
+    outcome = run_gemini_worker(
+        TASK,
+        gateway,
+        tools,
+        api_key=KEY,
+        max_output_tokens=256,
+        transport=httpx2.MockTransport(handle),
+    )
+    assert len(seen) == 1
+    assert outcome.stop == "refused"
+    assert outcome.usage == Usage(tool_calls=0, turns=1, tokens=8, cost_usd=Decimal("0.000002"))
+    assert gateway.budget.usage() == outcome.usage
+    assert not tools.finished
+    (entry,) = tools.log.read_entries()
+    assert isinstance(entry, ModelTurn)
+    content = tools.log.read_content(entry)
+    assert content.stop_reason == "refusal" and content.tool_calls == ()
+    saved = tools.log.run_record()
+    assert saved is not None and saved.stop == "refused"
+    reopened = RunLog(tmp_path, "worker")
+    graded = grade_run(
+        AcmeSoftware(),
+        0,
+        reopened,
+        cell_id="test",
+        role="worker",
+        model=MODEL,
+        expected_head=tools.log.head,
+    )
+    assert graded.refused is True
+    assert (graded.steps, graded.tokens) == (0, 8)
 
 
 def test_reported_input_above_the_ceiling_stops_the_run(tmp_path: Path) -> None:
@@ -515,7 +578,7 @@ def test_later_turns_echo_thought_signatures(tmp_path: Path) -> None:
 
 def test_cached_tokens_settle_when_the_card_prices_cache_reads(tmp_path: Path) -> None:
     gateway, tools = setup_paid(tmp_path)
-    rates = gateway.model.rates.standard.model_copy(update={"cache_read": Decimal("0.10")})
+    rates = gateway.model.rates.standard.model_copy(update={"cache_read": Decimal("0.01")})
     gateway = replace(
         gateway,
         model=gateway.model.model_copy(update={"rates": PriceCard(standard=rates)}),
@@ -533,7 +596,12 @@ def test_cached_tokens_settle_when_the_card_prices_cache_reads(tmp_path: Path) -
         max_output_tokens=256,
         transport=httpx2.MockTransport(handle),
     )
-    assert outcome.usage == Usage(tool_calls=1, turns=1, tokens=8, cost_usd=Decimal("0.000002"))
+    expected = Usage(tool_calls=1, turns=1, tokens=8, cost_usd=Decimal("0.00000164"))
+    assert outcome.usage == expected
+    assert gateway.budget.usage() == expected
+    (turn,) = [entry for entry in tools.log.read_entries() if isinstance(entry, ModelTurn)]
+    assert turn.usage == TokenUsage(uncached_input=1, output=3, cache_read=4)
+    assert turn.cost_usd == Decimal("0.00000164")
 
 
 def test_a_missing_cache_rate_never_reaches_the_transport(tmp_path: Path) -> None:
