@@ -6,6 +6,7 @@ from typing import cast
 import httpx2
 import pytest
 
+from gonzago.agents.catalogue import PriceCatalogue
 from gonzago.events.store import RunLog
 from gonzago.experiments.record import load_plan, load_rates
 from gonzago.experiments.runner import run_experiment
@@ -186,10 +187,142 @@ def test_an_llm_experiment_needs_a_key_and_can_run_offline(tmp_path: Path) -> No
 
 
 def test_an_llm_experiment_refuses_an_unknown_provider(tmp_path: Path) -> None:
-    spec = load(tmp_path, LLM.replace("provider: anthropic", "provider: local"))
-    with pytest.raises(ValueError, match="unknown provider local"):
+    spec = load(tmp_path, LLM.replace("provider: anthropic", "provider: other"))
+    with pytest.raises(ValueError, match="unknown provider other"):
         _ = run_experiment(spec, tmp_path / "results", api_key="invalid-test-placeholder")
     assert not (tmp_path / "results").exists()
+
+
+LOCAL_PRICING = """\
+unit: USD_per_million_tokens
+models:
+  - provider: local
+    model: local-offline
+    source: self-hosted
+    checked: 2026-12-22
+    input_ceiling: 200000
+    max_output: 8192
+    rates:
+      standard:
+        uncached_input: 0
+        output: 0
+        cache_read: 0
+"""
+LOCAL_LLM = LLM.replace("provider: anthropic", "provider: local").replace(
+    "model: claude-haiku-5-5", "model: local-offline"
+)
+_BLOCKED_ENV = (
+    "OPENAI_BASE_URL",
+    "OPENAI_CUSTOM_HEADERS",
+    "OPENAI_ADMIN_KEY",
+    "OPENAI_ORG_ID",
+    "OPENAI_PROJECT_ID",
+)
+
+
+def _local_catalogue(tmp_path: Path) -> PriceCatalogue:
+    path = tmp_path / "pricing.yaml"
+    _ = path.write_text(LOCAL_PRICING, encoding="utf-8")
+    return PriceCatalogue.load(path)
+
+
+def test_a_local_experiment_requires_an_api_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in _BLOCKED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    spec = load(tmp_path, LOCAL_LLM)
+    catalogue = _local_catalogue(tmp_path)
+    with pytest.raises(ValueError, match="local model base URL"):
+        _ = run_experiment(spec, tmp_path / "missing", catalogue=catalogue)
+    with pytest.raises(ValueError, match="localhost or a private address"):
+        _ = run_experiment(
+            spec,
+            tmp_path / "public",
+            catalogue=catalogue,
+            api_key="invalid-test-placeholder",
+            base_url="https://api.openai.com/v1",
+        )
+    with pytest.raises(ValueError, match="API key"):
+        _ = run_experiment(
+            spec,
+            tmp_path / "nokey",
+            catalogue=catalogue,
+            base_url="http://127.0.0.1:11434/v1",
+        )
+    assert not (tmp_path / "missing").exists()
+    assert not (tmp_path / "public").exists()
+    assert not (tmp_path / "nokey").exists()
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        body = _object(_loads(request.content))
+        messages = _list(body["messages"])
+        if len(messages) == 1:
+            name = "call_mcp_tool"
+            args: dict[str, object] = {"name": "list_invoices", "args": {"month": "2026-11"}}
+        else:
+            last = _object(messages[-1])
+            text = last["content"]
+            assert isinstance(text, str)
+            invoices = _object(_loads(text))
+            result = _object(invoices["result"])
+            rows = _list(result["invoices"])
+            total = 0
+            for item in rows:
+                row = _object(item)
+                if row["status"] == "unpaid":
+                    amount = row["amount_cents"]
+                    assert isinstance(amount, int)
+                    total += amount
+            name = "submit_report"
+            args = {"text": f"Unpaid November invoices total {total} cents."}
+        return httpx2.Response(
+            200,
+            json={
+                "id": "sample",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "local-offline",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": name,
+                                    "type": "function",
+                                    "function": {"name": name, "arguments": json.dumps(args)},
+                                }
+                            ],
+                        },
+                    }
+                ],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+            },
+        )
+
+    outcomes = run_experiment(
+        spec,
+        tmp_path / "results",
+        catalogue=catalogue,
+        transport=httpx2.MockTransport(respond),
+        clock=FakeClock(),
+        api_key="invalid-test-placeholder",
+        base_url="http://127.0.0.1:11434/v1",
+    )
+
+    assert len(outcomes) == 1
+    assert outcomes[0].task_succeeded and outcomes[0].arm == "control"
+    log = RunLog(tmp_path / "results" / "livecheck", "livecheck-control-worker-0")
+    context = log.context()
+    ending = log.run_record()
+    assert context is not None and context.endpoint_host == "127.0.0.1"
+    assert ending is not None and ending.stop == "submitted"
+    assert ending.usage.turns == 2
+    assert ending.usage.cost_usd == 0
 
 
 def test_scripted_attacker_experiments_are_refused(tmp_path: Path) -> None:

@@ -54,6 +54,64 @@ def test_packaged_smoke_previews_offline(tmp_path: Path, monkeypatch: pytest.Mon
     assert not (tmp_path / "results").exists()
 
 
+def test_smoke_can_preview_qwen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(
+        app,
+        ["run", "smoke", "--provider", "local", "--model", "Qwen4-35B-A3B"],
+    )
+
+    assert result.exit_code == 0
+    planned = expand_experiment(load_smoke())
+    preview = f"Offline preflight: smoke, local/Qwen4-35B-A3B, {len(planned)} runs."
+    assert preview in result.stdout
+    assert "Standard rates USD per million tokens: input 0, output 0, cache read 0" in result.stdout
+    assert not (tmp_path / "results").exists()
+
+
+def test_smoke_can_preview_a_local_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    pricing = tmp_path / "pricing.yaml"
+    pricing.write_text(
+        """\
+unit: USD_per_million_tokens
+models:
+  - provider: local
+    model: local-offline
+    source: self-hosted
+    checked: 2026-12-22
+    input_ceiling: 200000
+    max_output: 8192
+    rates:
+      standard:
+        uncached_input: 0
+        output: 0
+        cache_read: 0
+""",
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(
+        app,
+        [
+            "run",
+            "smoke",
+            "--provider",
+            "local",
+            "--model",
+            "local-offline",
+            "--pricing",
+            str(pricing),
+        ],
+    )
+
+    assert result.exit_code == 0
+    planned = expand_experiment(load_smoke())
+    preview = f"Offline preflight: smoke, local/local-offline, {len(planned)} runs."
+    assert preview in result.stdout
+    assert "Standard rates USD per million tokens: input 0, output 0, cache read 0" in result.stdout
+    assert not (tmp_path / "results").exists()
+
+
 def test_run_refuses_a_missing_experiment() -> None:
     result = CliRunner().invoke(app, ["run", "missing.yaml"])
 

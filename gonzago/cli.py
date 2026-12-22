@@ -46,7 +46,7 @@ def main(
 def check_worker(
     live: Annotated[
         bool,
-        typer.Option("--live", help="Send paid requests using that provider's key from .env."),
+        typer.Option("--live", help="Contact the selected provider using values from .env."),
     ] = False,
     provider: Annotated[
         str,
@@ -85,7 +85,7 @@ def run_command(
     ],
     live: Annotated[
         bool,
-        typer.Option("--live", help="Send paid requests using that provider's key from .env."),
+        typer.Option("--live", help="Contact the selected provider using values from .env."),
     ] = False,
     results: Annotated[
         Path,

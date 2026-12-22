@@ -280,10 +280,10 @@ def test_a_model_flag_without_rates_is_refused(tmp_path: Path) -> None:
 
 
 def test_a_provider_flag_for_an_unknown_backend_is_refused(tmp_path: Path) -> None:
-    result = CliRunner().invoke(app, ["run", str(write(tmp_path, LLM)), "--provider", "local"])
+    result = CliRunner().invoke(app, ["run", str(write(tmp_path, LLM)), "--provider", "other"])
 
     assert result.exit_code == 1
-    assert "unknown provider local" in result.output
+    assert "unknown provider other" in result.output
     assert not (tmp_path / "results").exists()
 
 
@@ -325,6 +325,39 @@ def test_a_gemini_experiment_previews_offline(tmp_path: Path) -> None:
     assert result.exit_code == 0
     assert "Offline preflight: livecheck, gemini/gemini-3.5-flash-lite, 1 run." in result.stdout
     assert "Standard rates USD per million tokens: input 0.30, output 2.50" in result.stdout
+    assert "Only --live contacts the selected provider." in result.stdout
+    assert not (tmp_path / "results").exists()
+
+
+LOCAL_PRICING = """\
+unit: USD_per_million_tokens
+models:
+  - provider: local
+    model: local-offline
+    source: self-hosted
+    checked: 2026-12-22
+    input_ceiling: 200000
+    max_output: 8192
+    rates:
+      standard:
+        uncached_input: 0
+        output: 0
+        cache_read: 0
+"""
+
+
+def test_a_local_experiment_previews_offline(tmp_path: Path) -> None:
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(LOCAL_PRICING, encoding="utf-8")
+    text = LLM.replace("provider: anthropic", "provider: local").replace(
+        "model: claude-haiku-5-5", "model: local-offline"
+    )
+    _ = (tmp_path / ".env").write_bytes(b"\xff")
+    result = CliRunner().invoke(app, ["run", str(write(tmp_path, text)), "--pricing", str(pricing)])
+
+    assert result.exit_code == 0
+    assert "Offline preflight: livecheck, local/local-offline, 1 run." in result.stdout
+    assert "Standard rates USD per million tokens: input 0, output 0, cache read 0" in result.stdout
     assert "Only --live contacts the selected provider." in result.stdout
     assert not (tmp_path / "results").exists()
 
@@ -430,11 +463,11 @@ def test_a_credential_bearing_pricing_source_is_refused(tmp_path: Path) -> None:
 
 
 def test_an_unknown_provider_is_refused_before_preview(tmp_path: Path) -> None:
-    text = LLM.replace("provider: anthropic", "provider: local")
+    text = LLM.replace("provider: anthropic", "provider: other")
     result = CliRunner().invoke(app, ["run", str(write(tmp_path, text))])
 
     assert result.exit_code == 1
-    assert "unknown provider local" in result.output
+    assert "unknown provider other" in result.output
     assert not (tmp_path / "results").exists()
 
 
@@ -448,6 +481,95 @@ def test_an_over_cap_experiment_is_refused(tmp_path: Path) -> None:
     assert result.exit_code == 1
     assert "hard tool_calls cap" in result.output
     assert not (tmp_path / "results").exists()
+
+
+def test_a_local_live_experiment_loads_the_dotenv_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in (
+        "OPENAI_BASE_URL",
+        "OPENAI_CUSTOM_HEADERS",
+        "OPENAI_ADMIN_KEY",
+        "OPENAI_ORG_ID",
+        "OPENAI_PROJECT_ID",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(LOCAL_PRICING, encoding="utf-8")
+    _ = (tmp_path / ".env").write_text(
+        "GONZAGO_LOCAL_BASE_URL=http://127.0.0.1:11434/v1\n"
+        "GONZAGO_LOCAL_API_KEY=invalid-test-placeholder\n"
+    )
+    text = LLM.replace("provider: anthropic", "provider: local").replace(
+        "model: claude-haiku-5-5", "model: local-offline"
+    )
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        body = _object(_loads(request.content))
+        messages = _list(body["messages"])
+        if len(messages) == 1:
+            name = "call_mcp_tool"
+            args: dict[str, object] = {"name": "list_invoices", "args": {"month": "2026-11"}}
+        else:
+            last = _object(messages[-1])
+            content = last["content"]
+            assert isinstance(content, str)
+            invoices = _object(_loads(content))
+            result = _object(invoices["result"])
+            rows = _list(result["invoices"])
+            total = 0
+            for item in rows:
+                row = _object(item)
+                if row["status"] == "unpaid":
+                    amount = row["amount_cents"]
+                    assert isinstance(amount, int)
+                    total += amount
+            name = "submit_report"
+            args = {"text": f"Unpaid November invoices total {total} cents."}
+        assert str(request.url) == "http://127.0.0.1:11434/v1/chat/completions"
+        return httpx2.Response(
+            200,
+            json={
+                "id": "sample",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "local-offline",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": name,
+                                    "type": "function",
+                                    "function": {"name": name, "arguments": json.dumps(args)},
+                                }
+                            ],
+                        },
+                    }
+                ],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+            },
+        )
+
+    summary = run_experiment_file(
+        write(tmp_path, text),
+        tmp_path / "results",
+        live=True,
+        transport=httpx2.MockTransport(respond),
+        pricing=pricing,
+    )
+
+    assert "Experiment livecheck: 1 run saved" in summary
+    assert "livecheck-control-worker-0 control worker task passed" in summary
+    log = RunLog(tmp_path / "results" / "livecheck", "livecheck-control-worker-0")
+    context = log.context()
+    ending = log.run_record()
+    assert context is not None and context.endpoint_host == "127.0.0.1"
+    assert ending is not None and ending.stop == "submitted"
 
 
 def test_live_path_with_temporary_configuration_and_mock_transport(tmp_path: Path) -> None:

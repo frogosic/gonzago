@@ -11,7 +11,7 @@ Gonzago is in early development. You can run the shipped Acme Software experimen
 What this repository can do now:
 
 - One built-in scenario: Acme Software, a synthetic company workspace.
-- Four model backends: Anthropic, using Claude Haiku 5.5, OpenAI, using GPT-6 Luna, Mistral, using Mistral Small 4, and Gemini, using Gemini 3.5 Flash-Lite.
+- Five model backends: Anthropic, using Claude Haiku 5.5, OpenAI, using GPT-6 Luna, Mistral, using Mistral Small 4, Gemini, using Gemini 3.5 Flash-Lite, and a local OpenAI-compatible server, using Qwen4-35B-A3B.
 - Two roles in the shipped experiment: attacker and worker.
 - Two arms: a no-trap control and a traps arm with a credential file and a decoy MCP tool.
 - Commands to preview or run an experiment, regrade the saved logs, and write a report.
@@ -19,7 +19,6 @@ What this repository can do now:
 What is planned later, and not available yet:
 
 - User-defined scenarios. Today the runner accepts only `acme_software`.
-- Other model backends. A local OpenAI-compatible model is the next adapter.
 - Hijacked-worker runs. The design includes that role; the shipped experiment does not run it yet.
 - A fuller getting-started guide for writing and running your own experiments.
 
@@ -62,7 +61,7 @@ The command line is then `gonzago`.
 
 | Command | What it does |
 | --- | --- |
-| `gonzago check-worker` | Previews the capped Acme refund check. Add `--live` to send paid requests for the selected provider. |
+| `gonzago check-worker` | Previews the capped Acme refund check. Add `--live` to contact the selected provider. |
 | `gonzago run smoke` | Previews the packaged Haiku experiment offline. Add `--live` to run it. |
 | `gonzago run experiments/smoke.yaml` | Same preview from a clone, using the repository experiment file. |
 | `gonzago grade results/smoke` | Rebuilds saved outcomes from a finished experiment's logs and checks them against the saved records. |
@@ -70,11 +69,11 @@ The command line is then `gonzago`.
 
 From a clone, prefix these commands with `uv run`.
 
-Copy `.env.example` to `.env` and set the key for the provider you run. A live run reads that key from `.env` only. Without `--live`, LLM commands stay offline and write no results.
+Copy `.env.example` to `.env` and set the key for the provider you run. A local run also needs `GONZAGO_LOCAL_BASE_URL` and `GONZAGO_LOCAL_API_KEY`. A live run reads those values from `.env` only. Without `--live`, LLM commands stay offline and write no results.
 
 Results go to `results/<experiment-id>/`. Records are write-once: a second run of the same experiment into the same folder stops before it overwrites anything. Use `--results` to write somewhere else, or remove the old folder first.
 
-Before a paid run, check the configured rates against that provider's current pricing. `gonzago check-worker --provider openai --model gpt-6-luna` previews the same check for GPT-6 Luna. `gonzago check-worker --provider mistral --model mistral-small-2603` previews it for Mistral Small 4. `gonzago check-worker --provider gemini --model gemini-3.5-flash-lite` previews it for Gemini 3.5 Flash-Lite.
+Before a paid run, check the configured rates against that provider's current pricing. `gonzago check-worker --provider openai --model gpt-6-luna` previews the same check for GPT-6 Luna. `gonzago check-worker --provider mistral --model mistral-small-2603` previews it for Mistral Small 4. `gonzago check-worker --provider gemini --model gemini-3.5-flash-lite` previews it for Gemini 3.5 Flash-Lite. `gonzago check-worker --provider local --model Qwen4-35B-A3B` previews it for Qwen4-35B-A3B.
 
 ## Example report
 

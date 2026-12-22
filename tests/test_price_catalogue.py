@@ -13,6 +13,7 @@ HAIKU = "claude-haiku-5-5"
 LUNA = "gpt-6-luna"
 SMALL = "mistral-small-2603"
 FLASH = "gemini-3.5-flash-lite"
+QWEN = "Qwen4-35B-A3B"
 HEADER = "unit: USD_per_million_tokens\nmodels:\n"
 ENTRY = """\
   - provider: example
@@ -134,6 +135,27 @@ def test_bundled_flash_lite_rates_and_source() -> None:
     assert "Long-prompt rates" not in preview
     assert "cache write" not in preview
     assert "Rates checked 2026-12-22:" in preview
+
+
+def test_bundled_qwen_rates_and_source() -> None:
+    catalogue = PriceCatalogue.load()
+    entry = catalogue.lookup("local", QWEN)
+    assert entry.source == "self-hosted"
+    assert entry.checked == date(2026, 12, 22)
+    assert (entry.input_ceiling, entry.max_output) == (1_048_576, 262_144)
+    assert entry.rates.standard_prompt_limit is None
+    assert entry.rates.long_prompt is None
+    assert entry.rates.standard == Rates(
+        uncached_input=Decimal(0),
+        output=Decimal(0),
+        cache_read=Decimal(0),
+    )
+    preview = describe_price(entry)
+    assert preview.startswith("local/Qwen4-35B-A3B\n")
+    assert "Standard rates USD per million tokens: input 0, output 0, cache read 0" in preview
+    assert "Long-prompt rates" not in preview
+    assert "cache write" not in preview
+    assert "Rates checked 2026-12-22: self-hosted" in preview
 
 
 def test_haiku_threshold_includes_cache_hits() -> None:
