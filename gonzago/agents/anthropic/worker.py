@@ -12,6 +12,16 @@ from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import Task
 
 
+def anthropic_request_bound(context: WorkerContext) -> int:
+    """Bound the formatted Messages request, including tools and history."""
+    request = format_messages(context)
+    return input_upper_bound(
+        {"messages": request.messages, "tools": request.tools},
+        items=len(request.messages),
+        tools=len(request.tools),
+    )
+
+
 def anthropic_bounds(model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
     """Reserve the card's input ceiling. Output cannot exceed the card's maximum."""
     ceiling, maximum = model.input_ceiling, model.max_output
@@ -51,8 +61,7 @@ def run_anthropic_worker(
         request = format_messages(context)
 
         def send(model: str, timeout: float) -> Reply:
-            size = input_upper_bound({"messages": request.messages, "tools": request.tools})
-            if size > bounds.max_prompt_tokens:
+            if anthropic_request_bound(context) > bounds.max_prompt_tokens:
                 raise UndispatchedRequest("request exceeds the reserved input ceiling")
             with messages_client(api_key=api_key, timeout=timeout, transport=transport) as client:
                 response = client.messages.create(

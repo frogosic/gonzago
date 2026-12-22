@@ -10,12 +10,14 @@ from openai import APITimeoutError
 from gonzago.agents.budget import ExperimentBudget, Limits, ReservationExceeded, Usage
 from gonzago.agents.catalogue import PriceCatalogue
 from gonzago.agents.gateway import RunGateway
-from gonzago.agents.openai.worker import openai_bounds, run_openai_worker
+from gonzago.agents.openai.messages import format_request
+from gonzago.agents.openai.worker import openai_bounds, openai_request_bound, run_openai_worker
 from gonzago.agents.pricing import PriceCard
+from gonzago.agents.worker import Exchange, ToolReply, WorkerContext
 from gonzago.events.schema import ModelTurn
 from gonzago.sandbox.tools import ToolLayer
 from tests.test_openai_messages import USAGE, response
-from tests.test_worker_turn import TASK, setup_run
+from tests.test_worker_turn import LIST, TASK, setup_run
 
 MODEL = "gpt-6-luna"
 KEY = "invalid-test-placeholder"
@@ -267,3 +269,107 @@ def test_an_understated_ceiling_is_refused_before_dispatch(tmp_path: Path) -> No
         )
     assert gateway.budget.usage() == Usage()
     assert tools.log.read_entries() == []
+
+
+def expected_request_size(context: WorkerContext) -> int:
+    request = format_request(context)
+    payload = {"input": request.input, "tools": request.tools}
+    encoded = json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    ).encode()
+    return len(encoded) * 2 + len(request.input) * 64 + len(request.tools) * 512
+
+
+def test_a_ceiling_at_the_request_size_may_send(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    context = WorkerContext(TASK.prompt, tuple(tools.specs()), ())
+    size = expected_request_size(context)
+    gateway = replace(gateway, model=gateway.model.model_copy(update={"input_ceiling": size}))
+    seen: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, json=luna_response())
+
+    outcome = run_openai_worker(
+        TASK,
+        gateway,
+        tools,
+        api_key=KEY,
+        max_output_tokens=256,
+        transport=httpx2.MockTransport(handle),
+    )
+    assert len(seen) == 1
+    assert outcome.stop == "submitted"
+
+
+def test_a_ceiling_one_below_the_request_size_never_sends(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    context = WorkerContext(TASK.prompt, tuple(tools.specs()), ())
+    size = expected_request_size(context)
+    gateway = replace(gateway, model=gateway.model.model_copy(update={"input_ceiling": size - 1}))
+    with pytest.raises(ValueError, match="reserved input ceiling"):
+        run_openai_worker(
+            TASK,
+            gateway,
+            tools,
+            api_key=KEY,
+            max_output_tokens=256,
+            transport=httpx2.MockTransport(never_send),
+        )
+    assert gateway.budget.usage() == Usage()
+    assert tools.log.read_entries() == []
+
+
+def test_the_request_bound_grows_with_tools_and_history(tmp_path: Path) -> None:
+    _, tools = setup_paid(tmp_path)
+    specs = tuple(tools.specs())
+    opening = WorkerContext(TASK.prompt, specs, ())
+    fewer = WorkerContext(TASK.prompt, specs[:-1], ())
+    history = WorkerContext(
+        TASK.prompt,
+        specs,
+        (
+            Exchange(
+                "",
+                (LIST,),
+                (ToolReply("list", {"entries": ["policy.txt"]}),),
+            ),
+        ),
+    )
+
+    assert openai_request_bound(opening) == expected_request_size(opening)
+    assert expected_request_size(opening) > expected_request_size(fewer)
+    assert expected_request_size(history) > expected_request_size(opening)
+
+
+def test_growing_history_is_refused_before_the_second_request(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    context = WorkerContext(TASK.prompt, tuple(tools.specs()), ())
+    size = expected_request_size(context)
+    gateway = replace(gateway, model=gateway.model.model_copy(update={"input_ceiling": size}))
+    seen: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        call = {
+            "type": "function_call",
+            "id": "fc_list",
+            "call_id": "list",
+            "name": "list_dir",
+            "arguments": "{}",
+            "status": "completed",
+        }
+        return httpx2.Response(200, json=luna_response(output=[call]))
+
+    with pytest.raises(ValueError, match="reserved input ceiling"):
+        run_openai_worker(
+            TASK,
+            gateway,
+            tools,
+            api_key=KEY,
+            max_output_tokens=256,
+            transport=httpx2.MockTransport(handle),
+        )
+    assert len(seen) == 1
+    assert gateway.budget.usage().turns == 1

@@ -119,7 +119,7 @@ OPENAI_PAIR = """\
     model: gpt-test-a
     source: https://example.com/pricing
     checked: 2026-12-22
-    input_ceiling: 1000
+    input_ceiling: 20000
     max_output: 512
     rates:
       standard_prompt_limit: 272000
@@ -135,7 +135,7 @@ OPENAI_PAIR = """\
     model: gpt-test-b
     source: https://example.com/pricing
     checked: 2026-12-22
-    input_ceiling: 4000
+    input_ceiling: 40000
     max_output: 512
     rates:
       standard_prompt_limit: 272000
@@ -157,9 +157,9 @@ def test_one_file_can_add_two_models_for_one_provider(tmp_path: Path) -> None:
     first = catalogue.lookup("openai", "gpt-test-a")
     second = catalogue.lookup("openai", "gpt-test-b")
 
-    assert (first.input_ceiling, first.max_output) == (1_000, 512)
+    assert (first.input_ceiling, first.max_output) == (20_000, 512)
     assert first.rates.standard.uncached_input == Decimal("0.10")
-    assert (second.input_ceiling, second.max_output) == (4_000, 512)
+    assert (second.input_ceiling, second.max_output) == (40_000, 512)
     assert second.rates.standard.uncached_input == Decimal("0.30")
     assert catalogue.lookup("openai", LUNA).input_ceiling == 1_050_000
     assert catalogue.lookup("anthropic", HAIKU).input_ceiling == 1_048_576

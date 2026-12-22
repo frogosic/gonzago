@@ -218,10 +218,37 @@ def test_either_added_model_can_be_selected(tmp_path: Path) -> None:
     assert not (tmp_path / "results").exists()
 
 
+def test_a_ceiling_below_the_first_request_is_refused_before_records(tmp_path: Path) -> None:
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(
+        (HEADER + OPENAI_PAIR).replace(
+            "    input_ceiling: 20000\n", "    input_ceiling: 1000\n", 1
+        ),
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(
+        app,
+        [
+            "run",
+            str(write(tmp_path, LLM)),
+            "--pricing",
+            str(pricing),
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-test-a",
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "request exceeds the reserved input ceiling" in result.output
+    assert not (tmp_path / "results").exists()
+
+
 def test_a_card_without_a_ceiling_is_refused_before_a_run(tmp_path: Path) -> None:
     pricing = tmp_path / "pricing.yaml"
     _ = pricing.write_text(
-        (HEADER + OPENAI_PAIR).replace("    input_ceiling: 1000\n", "", 1),
+        (HEADER + OPENAI_PAIR).replace("    input_ceiling: 20000\n", "", 1),
         encoding="utf-8",
     )
     result = CliRunner().invoke(
