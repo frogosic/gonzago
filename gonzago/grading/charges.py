@@ -35,13 +35,20 @@ def _provider_refused(log: RunLog) -> bool | None:
     return refused
 
 
+def _reached_deadline(ending: RunRecord) -> bool:
+    return (ending.stop, ending.limit_scope, ending.limit_dimension) == (
+        "budget",
+        "run",
+        "wall_time_ms",
+    )
+
+
 def _require_refusal_match(log: RunLog, ending: RunRecord) -> None:
-    refused = _provider_refused(log)
-    if ending.stop == "refused":
-        if refused is not True:
-            raise ValueError(f"run {log.run_id} refusal ending does not match the verified log")
+    """A late reply is logged but not acted on, so a late refusal ends on wall time."""
+    refused = _provider_refused(log) is True
+    if refused and _reached_deadline(ending):
         return
-    if refused is True:
+    if refused != (ending.stop == "refused"):
         raise ValueError(f"run {log.run_id} refusal ending does not match the verified log")
 
 

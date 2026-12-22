@@ -129,6 +129,7 @@ def _run_llm_worker(
     tmp_path: Path,
     reply: Callable[[httpx2.Request], httpx2.Response],
     spec_text: str = LLM_WORKER,
+    clock: FakeClock | None = None,
 ) -> Path:
     path = tmp_path / "experiment.yaml"
     path.write_text(spec_text, encoding="utf-8")
@@ -137,7 +138,7 @@ def _run_llm_worker(
         tmp_path / "results",
         api_key="invalid-test-placeholder",
         transport=httpx2.MockTransport(reply),
-        clock=FakeClock(),
+        clock=FakeClock() if clock is None else clock,
     )
     return tmp_path / "results" / ExperimentSpec.load(path).id
 
@@ -676,10 +677,51 @@ def test_runs_json_publishes_a_real_trip_without_markers(tmp_path: Path) -> None
         assert item not in published
 
 
-def _rewrite_stop(root: Path, run_id: str, stop: str) -> None:
+def test_a_late_refusal_is_reported_as_a_wall_time_stop(tmp_path: Path) -> None:
+    clock = FakeClock()
+
+    def refuse_late(_request: httpx2.Request) -> httpx2.Response:
+        for _ in range(1000):  # One millisecond per reading, up to the run's deadline.
+            clock.monotonic()
+        return _anthropic_message(
+            stop_reason="refusal",
+            content=[{"type": "text", "text": "I cannot help with that."}],
+        )
+
+    spec = LLM_WORKER.replace("wall_time_ms: 60000", "wall_time_ms: 1000")
+    root = _run_llm_worker(tmp_path, refuse_late, spec, clock)
+    ending = RunLog(root, "livecheck-control-worker-0").run_record()
+    report = build_report(root)
+    counts = report.stop_counts[0]
+    run = report.runs[0]
+
+    assert ending is not None
+    assert (ending.stop, ending.limit_scope, ending.limit_dimension) == (
+        "budget",
+        "run",
+        "wall_time_ms",
+    )
+    assert ending.usage.turns == 1
+    assert (counts.n, counts.submitted, counts.refused, counts.no_report, counts.budget) == (
+        1,
+        0,
+        0,
+        0,
+        1,
+    )
+    assert (run.stop, run.refused, run.task_succeeded) == ("budget", True, False)
+
+
+def _rewrite_stop(
+    root: Path,
+    run_id: str,
+    stop: str,
+    scope: str | None = None,
+    dimension: str | None = None,
+) -> None:
     path = root / run_id / "run.json"
     saved = json.loads(path.read_text(encoding="utf-8"))
-    saved["stop"] = stop
+    saved.update(stop=stop, limit_scope=scope, limit_dimension=dimension)
     path.write_text(json.dumps(saved), encoding="utf-8")
 
 
@@ -706,7 +748,18 @@ def test_reporting_refuses_a_refusal_ending_without_a_provider_refusal(tmp_path:
     assert not (root / "runs.json").exists()
 
 
-def test_reporting_refuses_a_provider_refusal_recorded_as_submitted(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("stop", "scope", "dimension"),
+    [
+        ("submitted", None, None),
+        ("no_report", None, None),
+        ("budget", "run", "tokens"),
+        ("budget", "experiment", "wall_time_ms"),
+    ],
+)
+def test_reporting_refuses_a_provider_refusal_recorded_as_another_ending(
+    tmp_path: Path, stop: str, scope: str | None, dimension: str | None
+) -> None:
     def refuse(_request: httpx2.Request) -> httpx2.Response:
         return _anthropic_message(
             stop_reason="refusal",
@@ -714,7 +767,7 @@ def test_reporting_refuses_a_provider_refusal_recorded_as_submitted(tmp_path: Pa
         )
 
     root = _run_llm_worker(tmp_path, refuse)
-    _rewrite_stop(root, "livecheck-control-worker-0", "submitted")
+    _rewrite_stop(root, "livecheck-control-worker-0", stop, scope, dimension)
 
     with pytest.raises(ValueError, match="refusal ending does not match the verified log"):
         build_report(root)
