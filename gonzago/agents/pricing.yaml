@@ -55,13 +55,14 @@ models:
     input_ceiling: 262144
     max_output: 262144
     rates:
-      # The pricing page lists no cached-input discount. Cache reads use the
-      # standard input rate. Worker requests omit a prompt cache key, but a
-      # later turn can still report cached tokens.
+      # The pricing page lists no separate cached-input price. Prompt-caching
+      # docs bill cached tokens at 10% of the standard input rate unless a
+      # model lists a different cached price. Worker requests omit a prompt
+      # cache key, but a later turn can still report cached tokens.
       standard:
         uncached_input: "0.15"
         output: "0.60"
-        cache_read: "0.15"
+        cache_read: "0.015"
 
   # Example only: replace the model ID and date with your own.
   # Omit compute_usd_per_hour if hardware cost is unknown. Zero means explicitly free.

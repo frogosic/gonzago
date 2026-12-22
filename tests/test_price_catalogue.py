@@ -99,12 +99,13 @@ def test_bundled_small_rates_and_source() -> None:
     assert entry.rates.standard == Rates(
         uncached_input=Decimal("0.15"),
         output=Decimal("0.60"),
-        cache_read=Decimal("0.15"),
+        cache_read=Decimal("0.015"),
     )
     preview = describe_price(entry)
     assert preview.startswith("mistral/mistral-small-2603\n")
     assert (
-        "Standard rates USD per million tokens: input 0.15, output 0.60, cache read 0.15" in preview
+        "Standard rates USD per million tokens: input 0.15, output 0.60, cache read 0.015"
+        in preview
     )
     assert "Long-prompt rates" not in preview
     assert "cache write" not in preview
@@ -125,6 +126,16 @@ def test_luna_threshold_includes_cache_hits() -> None:
     over = TokenUsage(uncached_input=262_000, cache_read=10_001, output=1_000)
     assert card.cost_usd(at) == Decimal("0.0268")
     assert card.cost_usd(over) == Decimal("0.05335002")
+
+
+def test_small_cache_reads_use_the_discounted_rate() -> None:
+    card = PriceCatalogue.load().lookup("mistral", SMALL).rates
+    uncached = TokenUsage(uncached_input=1_000_000, output=0)
+    cached = TokenUsage(uncached_input=0, cache_read=1_000_000, output=0)
+    mixed = TokenUsage(uncached_input=1_000, cache_read=1_000, output=100)
+    assert card.cost_usd(uncached) == Decimal("0.15")
+    assert card.cost_usd(cached) == Decimal("0.015")
+    assert card.cost_usd(mixed) == Decimal("0.000225")
 
 
 def test_custom_catalogue_is_authoritative_and_provider_specific(tmp_path: Path) -> None:

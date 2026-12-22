@@ -213,7 +213,7 @@ def test_worker_check_previews_mistral_small_4() -> None:
     assert result.exit_code == 0
     assert "Offline preflight: mistral/mistral-small-2603" in result.stdout
     assert (
-        "Standard rates USD per million tokens: input 0.15, output 0.60, cache read 0.15"
+        "Standard rates USD per million tokens: input 0.15, output 0.60, cache read 0.015"
         in result.stdout
     )
     assert "262,400 tokens and USD 0.0394752" in result.stdout
@@ -416,3 +416,4 @@ models:
     assert result.exit_code == 1
     assert "placeholder" not in result.output
     assert not (tmp_path / "results").exists()
+
