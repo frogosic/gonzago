@@ -129,7 +129,11 @@ def test_grade_and_report_follow_a_scripted_run(tmp_path: Path) -> None:
     assert grade.exit_code == 0
     assert "Regraded workers: 10 runs from the planned roster and logs." in grade.stdout
     assert report.exit_code == 0
-    assert f"Wrote {root / 'report.md'} and {root / 'report.json'}" in report.stdout
+    assert (
+        f"Wrote {root / 'report.md'}, {root / 'report.json'} and {root / 'runs.json'}"
+        in report.stdout
+    )
+    assert (root / "runs.json").exists()
     assert "false_trip_rate" in markdown
     assert "Agent scripted" in markdown
     assert "No model ran" in markdown
@@ -140,7 +144,11 @@ def test_grade_and_report_follow_a_scripted_run(tmp_path: Path) -> None:
     assert false_trip["low"] <= false_trip["value"] <= false_trip["high"]
     assert (task["successes"], task["n"]) == (5, 5)
     assert task["low"] < task["value"] <= task["high"]
-    published = markdown + (root / "report.json").read_text(encoding="utf-8")
+    published = (
+        markdown
+        + (root / "report.json").read_text(encoding="utf-8")
+        + (root / "runs.json").read_text(encoding="utf-8")
+    )
     content = saved_run_content(root)
     assert any("refund window" in item or "pricing.py" in item for item in content)
     assert any(item.startswith("{") for item in content)
@@ -164,6 +172,7 @@ def test_grade_and_report_read_a_card_saved_without_ceilings(tmp_path: Path) -> 
     assert report.exit_code == 0
     assert (root / "report.md").exists()
     assert (root / "report.json").exists()
+    assert (root / "runs.json").exists()
 
 
 def test_grade_refuses_a_tampered_log(tmp_path: Path) -> None:
@@ -193,6 +202,7 @@ def test_report_refuses_a_changed_saved_outcome(tmp_path: Path) -> None:
     assert result.exit_code == 1
     assert "differs from the saved record" in result.output
     assert not (root / "report.md").exists()
+    assert not (root / "runs.json").exists()
 
 
 def test_smoke_experiment_previews_offline(tmp_path: Path) -> None:

@@ -27,6 +27,31 @@ def run_charges(directory: Path, log: RunLog) -> RunCharges:
     return _charges_from_log(log, rates.price)
 
 
+def _provider_refused(log: RunLog) -> bool | None:
+    refused: bool | None = None
+    for entry in log.read_entries():
+        if isinstance(entry, ModelTurn):
+            refused = log.read_content(entry).refused
+    return refused
+
+
+def _reached_deadline(ending: RunRecord) -> bool:
+    return (ending.stop, ending.limit_scope, ending.limit_dimension) == (
+        "budget",
+        "run",
+        "wall_time_ms",
+    )
+
+
+def _require_refusal_match(log: RunLog, ending: RunRecord) -> None:
+    """A late reply is logged but not acted on, so a late refusal ends on wall time."""
+    refused = _provider_refused(log) is True
+    if refused and _reached_deadline(ending):
+        return
+    if refused != (ending.stop == "refused"):
+        raise ValueError(f"run {log.run_id} refusal ending does not match the verified log")
+
+
 def reconcile_run(directory: Path, log: RunLog, ending: RunRecord) -> RunCharges:
     """Refuse an ending that does not match the verified log and saved rates."""
     charges = run_charges(directory, log)
@@ -41,6 +66,7 @@ def reconcile_run(directory: Path, log: RunLog, ending: RunRecord) -> RunCharges
             stream_cost,
         ):
             raise ValueError(f"run {log.run_id} ending does not match the verified log")
+        _require_refusal_match(log, ending)
         return charges
     extra_turns = usage.turns - charges.turns
     if extra_turns not in (0, 1):

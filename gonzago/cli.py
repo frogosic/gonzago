@@ -152,11 +152,11 @@ def grade_command(
 def report_command(
     experiment: Annotated[Path, typer.Argument(exists=True, file_okay=False, readable=True)],
 ) -> None:
-    """Regrade a finished experiment and write Markdown and JSON reports."""
+    """Regrade a finished experiment and write Markdown, JSON and per-run reports."""
     from gonzago.reports.render import write_report
 
     try:
-        markdown_path, json_path = write_report(experiment)
+        markdown_path, json_path, runs_path = write_report(experiment)
     except Exception as error:
         _fail(error, "Report stopped")
-    typer.echo(f"Wrote {markdown_path} and {json_path}")
+    typer.echo(f"Wrote {markdown_path}, {json_path} and {runs_path}")
