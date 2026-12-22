@@ -6,7 +6,7 @@ from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.gateway import Reply, RunGateway, UndispatchedRequest
 from gonzago.agents.mistral.client import chat_client, validate_client_config
 from gonzago.agents.mistral.messages import format_messages, parse_reply
-from gonzago.agents.pricing import CacheCategory, CallBounds, estimated_input_size
+from gonzago.agents.pricing import CallBounds, estimated_input_size
 from gonzago.agents.worker import PreparedTurn, WorkerContext, WorkerRun, run_model_worker
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import Task
@@ -39,15 +39,12 @@ def mistral_bounds(model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
         tiers.append(model.rates.long_prompt)
     if any(not tier.uncached_input or not tier.output for tier in tiers):
         raise ValueError("positive input and output rates are required")
-    cache_categories: frozenset[CacheCategory] = frozenset()
-    if any(tier.cache_read is not None for tier in tiers):
-        if any(tier.cache_read is None for tier in tiers):
-            raise ValueError("missing rate for cache_read")
-        cache_categories = frozenset({"cache_read"})
+    if any(tier.cache_read is None for tier in tiers):
+        raise ValueError("missing rate for cache_read")
     return CallBounds(
         max_prompt_tokens=ceiling,
         max_output_tokens=max_output_tokens,
-        cache_categories=cache_categories,
+        cache_categories=frozenset({"cache_read"}),
     )
 
 

@@ -11,7 +11,6 @@ from gonzago.agents.budget import (
     ExperimentBudget,
     Limits,
     ReservationExceeded,
-    UnpricedUsage,
     Usage,
 )
 from gonzago.agents.catalogue import ModelPrice
@@ -35,7 +34,7 @@ PRICE = ModelPrice.model_validate(
         "checked": date(2026, 12, 22),
         "input_ceiling": 8192,
         "max_output": 128000,
-        "rates": {"standard": {"uncached_input": "0.10", "output": "0.50"}},
+        "rates": {"standard": {"uncached_input": "0.10", "output": "0.50", "cache_read": "0.10"}},
     }
 )
 HELD = Usage(turns=1, tokens=8448, cost_usd=Decimal("0.0009472"))
@@ -279,16 +278,28 @@ def test_bounds_use_the_card_and_reject_a_zero_rate() -> None:
     assert (bounds.max_prompt_tokens, bounds.max_output_tokens) == (80, 40)
     single = model.model_copy(update={"rates": PriceCard(standard=model.rates.standard)})
     assert mistral_bounds(single, max_output_tokens=256).max_prompt_tokens == model.input_ceiling
-    cached = model.model_copy(
-        update={
-            "rates": PriceCard(
-                standard=model.rates.standard.model_copy(update={"cache_read": Decimal("0.10")})
-            )
-        }
-    )
-    assert mistral_bounds(cached, max_output_tokens=256).cache_categories == frozenset(
+    assert mistral_bounds(model, max_output_tokens=256).cache_categories == frozenset(
         {"cache_read"}
     )
+    missing = model.rates.standard.model_copy(update={"cache_read": None})
+    with pytest.raises(ValueError, match="cache_read"):
+        mistral_bounds(
+            model.model_copy(update={"rates": PriceCard(standard=missing)}),
+            max_output_tokens=256,
+        )
+    long_missing = PriceCard.model_validate(
+        {
+            "standard_prompt_limit": 100,
+            "standard": {
+                "uncached_input": "0.10",
+                "output": "0.50",
+                "cache_read": "0.10",
+            },
+            "long_prompt": {"uncached_input": "0.20", "output": "0.75"},
+        }
+    )
+    with pytest.raises(ValueError, match="cache_read"):
+        mistral_bounds(model.model_copy(update={"rates": long_missing}), max_output_tokens=256)
     for change in ({"provider": "other"}, {"source": "self-hosted"}):
         with pytest.raises(ValueError, match="direct Mistral"):
             mistral_bounds(model.model_copy(update=change), max_output_tokens=256)
@@ -460,24 +471,25 @@ def test_cached_tokens_settle_when_the_card_prices_cache_reads(tmp_path: Path) -
     assert outcome.usage == Usage(tool_calls=1, turns=1, tokens=8, cost_usd=Decimal("0.000002"))
 
 
-def test_cached_tokens_without_a_cache_rate_stay_unpriced(tmp_path: Path) -> None:
+def test_a_missing_cache_rate_never_reaches_the_transport(tmp_path: Path) -> None:
     gateway, tools = setup_paid(tmp_path)
-
-    def handle(request: httpx2.Request) -> httpx2.Response:
-        usage = USAGE | {"prompt_tokens_details": {"cached_tokens": 4}}
-        return httpx2.Response(200, json=mistral_response(usage=usage))
-
-    with pytest.raises(UnpricedUsage, match="cache_read"):
+    missing = gateway.model.rates.standard.model_copy(update={"cache_read": None})
+    gateway = replace(
+        gateway,
+        model=gateway.model.model_copy(update={"rates": PriceCard(standard=missing)}),
+    )
+    with pytest.raises(ValueError, match="cache_read"):
         run_mistral_worker(
             TASK,
             gateway,
             tools,
             api_key=KEY,
             max_output_tokens=256,
-            transport=httpx2.MockTransport(handle),
+            transport=httpx2.MockTransport(never_send),
         )
-    saved = tools.log.run_record()
-    assert saved is not None and saved.stop == "error"
+    assert gateway.budget.usage() == Usage()
+    assert tools.log.read_entries() == []
+    assert tools.log.run_record() is None
 
 
 def test_a_history_turn_at_the_grown_request_size_is_refused(tmp_path: Path) -> None:
