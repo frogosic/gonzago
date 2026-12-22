@@ -47,6 +47,22 @@ models:
         output: "0.75"
         cache_read: "0.02"
 
+  - provider: mistral
+    model: mistral-small-2603
+    source: https://docs.mistral.ai/inference/pricing
+    checked: 2026-12-22
+    # Reserve the advertised 256K context, rounded up. Prompt and output share that window.
+    input_ceiling: 262144
+    max_output: 262144
+    rates:
+      # The pricing page lists no cached-input discount. Cache reads use the
+      # standard input rate. Worker requests omit a prompt cache key, but a
+      # later turn can still report cached tokens.
+      standard:
+        uncached_input: "0.15"
+        output: "0.60"
+        cache_read: "0.15"
+
   # Example only: replace the model ID and date with your own.
   # Omit compute_usd_per_hour if hardware cost is unknown. Zero means explicitly free.
   # - provider: ollama

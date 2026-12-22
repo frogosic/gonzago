@@ -140,7 +140,7 @@ _ITEM_ALLOWANCE = 64
 _TOOL_ALLOWANCE = 512
 
 
-def input_upper_bound(payload: object, *, items: int, tools: int) -> int:
+def estimated_input_size(payload: object, *, items: int, tools: int) -> int:
     """Conservative local size check for one request."""
     if items < 0 or tools < 0:
         raise ValueError("item and tool counts must be non-negative")

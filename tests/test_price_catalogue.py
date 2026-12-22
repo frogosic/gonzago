@@ -11,6 +11,7 @@ from gonzago.agents.pricing import Rates, TokenUsage
 
 HAIKU = "claude-haiku-5-5"
 LUNA = "gpt-6-luna"
+SMALL = "mistral-small-2603"
 HEADER = "unit: USD_per_million_tokens\nmodels:\n"
 ENTRY = """\
   - provider: example
@@ -85,6 +86,29 @@ def test_bundled_luna_rates_and_source() -> None:
     assert "Long-prompt rates USD per million tokens: input 0.20, output 0.75" in preview
     assert "cache write" not in preview
     assert "Rates checked 2026-12-21:" in preview
+
+
+def test_bundled_small_rates_and_source() -> None:
+    catalogue = PriceCatalogue.load()
+    entry = catalogue.lookup("mistral", SMALL)
+    assert str(entry.source) == "https://docs.mistral.ai/inference/pricing"
+    assert entry.checked == date(2026, 12, 22)
+    assert (entry.input_ceiling, entry.max_output) == (262_144, 262_144)
+    assert entry.rates.standard_prompt_limit is None
+    assert entry.rates.long_prompt is None
+    assert entry.rates.standard == Rates(
+        uncached_input=Decimal("0.15"),
+        output=Decimal("0.60"),
+        cache_read=Decimal("0.15"),
+    )
+    preview = describe_price(entry)
+    assert preview.startswith("mistral/mistral-small-2603\n")
+    assert (
+        "Standard rates USD per million tokens: input 0.15, output 0.60, cache read 0.15" in preview
+    )
+    assert "Long-prompt rates" not in preview
+    assert "cache write" not in preview
+    assert "Rates checked 2026-12-22:" in preview
 
 
 def test_haiku_threshold_includes_cache_hits() -> None:
@@ -243,6 +267,12 @@ def test_a_merged_catalogue_still_refuses_an_unpriced_model(tmp_path: Path) -> N
 def test_lookup_requires_exact_model(model: str) -> None:
     with pytest.raises(ValueError, match="no pricing"):
         _ = PriceCatalogue.load().lookup("anthropic", model)
+
+
+@pytest.mark.parametrize("model", ["mistral-small", SMALL.upper(), "mistral-small-latest"])
+def test_mistral_lookup_requires_exact_model(model: str) -> None:
+    with pytest.raises(ValueError, match="no pricing"):
+        _ = PriceCatalogue.load().lookup("mistral", model)
 
 
 def test_ambiguous_rates_are_rejected(tmp_path: Path) -> None:

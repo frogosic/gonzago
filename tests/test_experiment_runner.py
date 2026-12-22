@@ -186,8 +186,8 @@ def test_an_llm_experiment_needs_a_key_and_can_run_offline(tmp_path: Path) -> No
 
 
 def test_an_llm_experiment_refuses_an_unknown_provider(tmp_path: Path) -> None:
-    spec = load(tmp_path, LLM.replace("provider: anthropic", "provider: mistral"))
-    with pytest.raises(ValueError, match="unknown provider mistral"):
+    spec = load(tmp_path, LLM.replace("provider: anthropic", "provider: gemini"))
+    with pytest.raises(ValueError, match="unknown provider gemini"):
         _ = run_experiment(spec, tmp_path / "results", api_key="invalid-test-placeholder")
     assert not (tmp_path / "results").exists()
 

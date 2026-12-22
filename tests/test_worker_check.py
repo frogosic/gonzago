@@ -206,10 +206,23 @@ def test_a_card_without_a_ceiling_is_refused_before_a_request(tmp_path: Path) ->
     assert not (tmp_path / "results").exists()
 
 
+def test_worker_check_previews_mistral_small_4() -> None:
+    result = CliRunner().invoke(
+        app, ["check-worker", "--provider", "mistral", "--model", "mistral-small-2603"]
+    )
+    assert result.exit_code == 0
+    assert "Offline preflight: mistral/mistral-small-2603" in result.stdout
+    assert (
+        "Standard rates USD per million tokens: input 0.15, output 0.60, cache read 0.15"
+        in result.stdout
+    )
+    assert "262,400 tokens and USD 0.0394752" in result.stdout
+
+
 def test_worker_check_refuses_an_unknown_provider() -> None:
-    result = CliRunner().invoke(app, ["check-worker", "--provider", "mistral"])
+    result = CliRunner().invoke(app, ["check-worker", "--provider", "gemini"])
     assert result.exit_code == 1
-    assert "unknown provider mistral" in result.output
+    assert "unknown provider gemini" in result.output
 
 
 def test_worker_check_pricing_flag_merges_over_the_bundled_catalogue(tmp_path: Path) -> None:
