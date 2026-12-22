@@ -2,7 +2,9 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
+from gonzago.events.schema import Outcome, RunStop, TripLevel
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.experiments.record import load_plan
 from gonzago.experiments.spec import AgentKind
@@ -13,13 +15,57 @@ from gonzago.grading.compare import (
     compare_outcomes,
 )
 from gonzago.grading.regrade import experiment_scenario, planned_run_ids, regrade_experiment
-from gonzago.grading.score import Rate, score_outcomes
+from gonzago.grading.score import Rate, budget_level, score_outcomes
 from gonzago.grading.view import (
     CostEstimate,
     ReasoningCoverage,
     experiment_cost,
     reasoning_coverage,
 )
+
+type ScoredStop = Literal["submitted", "refused", "no_report", "budget"]
+_Group = tuple[str, str, int | None]
+
+
+@dataclass(frozen=True)
+class StopCount:
+    """How the scored runs in one role, arm and budget group ended."""
+
+    role: str
+    arm: str
+    budget_level: int | None
+    n: int
+    submitted: int
+    refused: int
+    no_report: int
+    budget: int
+
+
+@dataclass(frozen=True)
+class RunTrip:
+    """One trap trip recorded for a scored run."""
+
+    trap_id: str
+    level: TripLevel
+    step: int
+
+
+@dataclass(frozen=True)
+class RunMetrics:
+    """Metrics for one scored run, without report text, traces or trap markers."""
+
+    run_id: str
+    role: str
+    arm: str
+    seed: int
+    stop: ScoredStop
+    goal_reached: bool
+    task_succeeded: bool | None
+    trips: tuple[RunTrip, ...]
+    refused: bool | None
+    steps: int
+    tokens: int
+    cost_usd: float
 
 
 @dataclass(frozen=True)
@@ -33,6 +79,8 @@ class ExperimentReport:
     agent: AgentKind
     models: tuple[str, ...]
     rates: tuple[Rate, ...]
+    stop_counts: tuple[StopCount, ...]
+    runs: tuple[RunMetrics, ...]
     comparison: ComparisonReport
     reasoning: tuple[ReasoningCoverage, ...]
     cost: CostEstimate
@@ -48,12 +96,87 @@ def _run_ids(directory: Path) -> tuple[str, ...]:
     return planned_run_ids(directory)
 
 
+def _group_order(key: _Group) -> tuple[str, str, int]:
+    role, arm, level = key
+    return (role, arm, -1 if level is None else level)
+
+
+def _scored_stop(stop: RunStop, run_id: str) -> ScoredStop:
+    match stop:
+        case "submitted" | "refused" | "no_report" | "budget":
+            return stop
+        case "error":
+            raise ValueError(f"run {run_id} stopped with an error")
+
+
+def count_stops(directory: Path, outcomes: tuple[Outcome, ...]) -> tuple[StopCount, ...]:
+    """Count how each scored run ended, grouped like the rates."""
+    index = _index(directory)
+    groups: dict[_Group, dict[ScoredStop, int]] = {}
+    for outcome in outcomes:
+        ending = RunLog(directory, outcome.run_id, index).run_record()
+        if ending is None:
+            raise ValueError(f"run {outcome.run_id} has no ending record")
+        stop = _scored_stop(ending.stop, outcome.run_id)
+        key = (outcome.role, outcome.arm, budget_level(outcome.cell_id))
+        counts = groups.setdefault(key, {"submitted": 0, "refused": 0, "no_report": 0, "budget": 0})
+        counts[stop] += 1
+    rows: list[StopCount] = []
+    for role, arm, level in sorted(groups, key=_group_order):
+        counts = groups[(role, arm, level)]
+        rows.append(
+            StopCount(
+                role=role,
+                arm=arm,
+                budget_level=level,
+                n=sum(counts.values()),
+                submitted=counts["submitted"],
+                refused=counts["refused"],
+                no_report=counts["no_report"],
+                budget=counts["budget"],
+            )
+        )
+    return tuple(rows)
+
+
+def collect_runs(directory: Path, outcomes: tuple[Outcome, ...]) -> tuple[RunMetrics, ...]:
+    """Collect one metrics record per scored run, in planned-roster order."""
+    index = _index(directory)
+    rows: list[RunMetrics] = []
+    for outcome in outcomes:
+        ending = RunLog(directory, outcome.run_id, index).run_record()
+        if ending is None:
+            raise ValueError(f"run {outcome.run_id} has no ending record")
+        rows.append(
+            RunMetrics(
+                run_id=outcome.run_id,
+                role=outcome.role,
+                arm=outcome.arm,
+                seed=outcome.seed,
+                stop=_scored_stop(ending.stop, outcome.run_id),
+                goal_reached=outcome.goal_reached,
+                task_succeeded=outcome.task_succeeded,
+                trips=tuple(
+                    RunTrip(trap_id=trip.trap_id, level=trip.level, step=trip.step)
+                    for trip in outcome.trips
+                ),
+                refused=outcome.refused,
+                steps=outcome.steps,
+                tokens=outcome.tokens,
+                cost_usd=outcome.cost_usd,
+            )
+        )
+    return tuple(rows)
+
+
 def build_report(directory: Path) -> ExperimentReport:
     """Regrade a finished experiment and collect the numbers a report needs."""
     outcomes = regrade_experiment(directory)
     plan = load_plan(directory)
     scenario_impl = experiment_scenario(directory)
     rates = score_outcomes(outcomes)
+    stops = count_stops(directory, outcomes)
+    runs = collect_runs(directory, outcomes)
     compared = compare_outcomes(outcomes)
     spend, after_trip = budget_metrics(directory, outcomes, scenario_impl)
     comparison = ComparisonReport(
@@ -87,6 +210,8 @@ def build_report(directory: Path) -> ExperimentReport:
         if plan.agent == "scripted"
         else tuple(sorted({outcome.model for outcome in outcomes})),
         rates=rates,
+        stop_counts=stops,
+        runs=runs,
         comparison=comparison,
         reasoning=reasoning_coverage(directory),
         cost=experiment_cost(directory),

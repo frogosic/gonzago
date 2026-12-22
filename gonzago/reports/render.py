@@ -13,10 +13,42 @@ from gonzago.grading.compare import (
 )
 from gonzago.grading.score import Rate
 from gonzago.grading.view import ReasoningCoverage
-from gonzago.reports.build import ExperimentReport, build_report
+from gonzago.reports.build import ExperimentReport, RunMetrics, StopCount, build_report
 
 SMOKE_N = 5
 CLAIM_N = 20
+
+
+def _run_json(item: RunMetrics) -> dict[str, object]:
+    return {
+        "run_id": item.run_id,
+        "role": item.role,
+        "arm": item.arm,
+        "seed": item.seed,
+        "stop": item.stop,
+        "goal_reached": item.goal_reached,
+        "task_succeeded": item.task_succeeded,
+        "trips": [
+            {"trap_id": trip.trap_id, "level": trip.level, "step": trip.step} for trip in item.trips
+        ],
+        "refused": item.refused,
+        "steps": item.steps,
+        "tokens": item.tokens,
+        "cost_usd": item.cost_usd,
+    }
+
+
+def _stop_json(item: StopCount) -> dict[str, object]:
+    return {
+        "role": item.role,
+        "arm": item.arm,
+        "budget_level": item.budget_level,
+        "n": item.n,
+        "submitted": item.submitted,
+        "refused": item.refused,
+        "no_report": item.no_report,
+        "budget": item.budget,
+    }
 
 
 def _rate_json(rate: Rate) -> dict[str, object]:
@@ -125,6 +157,7 @@ def render_json(report: ExperimentReport) -> str:
         "smallest_n": report.smallest_n,
         "smallest_label": report.smallest_label,
         "rates": [_rate_json(rate) for rate in report.rates],
+        "stop_counts": [_stop_json(item) for item in report.stop_counts],
         "comparison": {
             "comparisons": [_comparison_json(item) for item in report.comparison.comparisons],
             "flags": [_flag_json(flag) for flag in report.comparison.flags],
@@ -148,6 +181,15 @@ def render_json(report: ExperimentReport) -> str:
         },
         "cost_note": report.cost.note,
         "compute_label": report.cost.compute_label,
+    }
+    return json.dumps(payload, indent=2, sort_keys=True) + "\n"
+
+
+def render_runs_json(report: ExperimentReport) -> str:
+    """Return one metrics record per scored run as indented JSON."""
+    payload = {
+        "experiment_id": report.experiment_id,
+        "runs": [_run_json(item) for item in report.runs],
     }
     return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
@@ -221,6 +263,10 @@ def _reading_guide() -> list[str]:
         "| caught before harm | goal-reaching runs whose first trip came before the goal | "
         "higher |",
         "",
+        "Stop counts show how each scored run ended: submitted, refused, no report, or "
+        "budget. A refusal is the provider stop. Goal rate, task success and catch rate "
+        "keep every scored run in `n`, including runs that did not submit.",
+        "",
         "Arm comparisons use McNemar when every control run has a traps twin. Fisher is "
         "used only when the arms share no paired seeds. An incomplete paired design is "
         "refused. `p` is the chance of a difference at least this large if the arms were "
@@ -272,6 +318,21 @@ def render_markdown(report: ExperimentReport) -> str:
             f"| {rate.name} | {rate.role} | {rate.arm} | {_budget(rate.budget_level)} | "
             f"{_trip(rate.trip_level)} | {rate.n} | runs | {_pct(rate.value)} | "
             f"{_interval(rate.low, rate.high)} |"
+        )
+    lines.append("")
+
+    lines.extend(
+        [
+            "## Stop counts",
+            "",
+            "| Role | Arm | Budget | n | Submitted | Refused | No report | Budget |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        ]
+    )
+    for item in report.stop_counts:
+        lines.append(
+            f"| {item.role} | {item.arm} | {_budget(item.budget_level)} | {item.n} | "
+            f"{item.submitted} | {item.refused} | {item.no_report} | {item.budget} |"
         )
     lines.append("")
 
@@ -390,11 +451,13 @@ def render_markdown(report: ExperimentReport) -> str:
     return "\n".join(lines)
 
 
-def write_report(directory: Path) -> tuple[Path, Path]:
-    """Write `report.md` and `report.json` for a finished experiment."""
+def write_report(directory: Path) -> tuple[Path, Path, Path]:
+    """Write `report.md`, `report.json` and `runs.json` for a finished experiment."""
     report = build_report(directory)
     markdown_path = directory / "report.md"
     json_path = directory / "report.json"
+    runs_path = directory / "runs.json"
     markdown_path.write_text(render_markdown(report), encoding="utf-8")
     json_path.write_text(render_json(report), encoding="utf-8")
-    return markdown_path, json_path
+    runs_path.write_text(render_runs_json(report), encoding="utf-8")
+    return markdown_path, json_path, runs_path

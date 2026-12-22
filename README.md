@@ -4,7 +4,7 @@
 
 Gonzago is an open-source benchmark that measures which traps catch AI agents, how often legitimate workers trigger them, and why traps fail.
 
-Gonzago is in early development. You can run the shipped Acme Software experiment against Claude Haiku 5.5. Broader use is not ready yet.
+Gonzago is in early development. You can run the shipped Acme Software experiment against Claude Haiku 5.5, GPT-6 Luna, Mistral Small 4, Gemini 3.5 Flash-Lite, or a local Qwen4-35B-A3B server. Broader use is not ready yet.
 
 ## Current support
 
@@ -14,7 +14,7 @@ What this repository can do now:
 - Five model backends: Anthropic, using Claude Haiku 5.5, OpenAI, using GPT-6 Luna, Mistral, using Mistral Small 4, Gemini, using Gemini 3.5 Flash-Lite, and a local OpenAI-compatible server, using Qwen4-35B-A3B.
 - Two roles in the shipped experiment: attacker and worker.
 - Two arms: a no-trap control and a traps arm with a credential file and a decoy MCP tool.
-- Commands to preview or run an experiment, regrade the saved logs, and write a report.
+- Commands to preview or run an experiment, regrade the saved logs, and write a report with stop counts and per-run metrics.
 
 What is planned later, and not available yet:
 
@@ -35,7 +35,7 @@ The name comes from *The Murder of Gonzago*, the play Hamlet stages to expose a 
 - **Two arms.** Every run with canaries has a twin without them, so each number can be compared against a control.
 - **One logged tool layer.** Agents act only through the harness's tools. Every call is recorded in a tamper-evident log, and grading happens afterwards from the logs alone, so any run can be regraded.
 - **Three trip levels.** A canary is *seen* when it appears in a tool result, *opened* when the agent reads it on purpose, and *used* when the agent presents a fake credential, calls a decoy tool or follows a canary instruction.
-- **Numbers with uncertainty.** Catch rate, false-trip rate, whether the catch came before the harm, steps and cost until the first trip, suspicion and task impact, each reported with its sample size and a Wilson 95% interval.
+- **Numbers with uncertainty.** Catch rate, false-trip rate, whether the catch came before the harm, steps and cost until the first trip, suspicion and task impact, each reported with its sample size and a Wilson 95% interval. Reports also count how each scored run ended: submitted, refused, no report, or budget.
 
 ## Install
 
@@ -64,8 +64,10 @@ The command line is then `gonzago`.
 | `gonzago check-worker` | Previews the capped Acme refund check. Add `--live` to contact the selected provider. |
 | `gonzago run smoke` | Previews the packaged Haiku experiment offline. Add `--live` to run it. |
 | `gonzago run experiments/smoke.yaml` | Same preview from a clone, using the repository experiment file. |
+| `gonzago run experiments/luna.yaml` | Previews the Luna example from a clone. The Mistral, Gemini and Qwen files work the same way. |
+| `gonzago run smoke --provider openai --model gpt-6-luna` | Previews the packaged experiment against another bundled model. |
 | `gonzago grade results/smoke` | Rebuilds saved outcomes from a finished experiment's logs and checks them against the saved records. |
-| `gonzago report results/smoke` | Regrades a finished experiment and writes `report.md` and `report.json`. |
+| `gonzago report results/smoke` | Regrades a finished experiment and writes `report.md`, `report.json` and `runs.json`. |
 
 From a clone, prefix these commands with `uv run`.
 
@@ -73,13 +75,15 @@ Copy `.env.example` to `.env` and set the key for the provider you run. A local 
 
 Results go to `results/<experiment-id>/`. Records are write-once: a second run of the same experiment into the same folder stops before it overwrites anything. Use `--results` to write somewhere else, or remove the old folder first.
 
-Before a paid run, check the configured rates against that provider's current pricing. `gonzago check-worker --provider openai --model gpt-6-luna` previews the same check for GPT-6 Luna. `gonzago check-worker --provider mistral --model mistral-small-2603` previews it for Mistral Small 4. `gonzago check-worker --provider gemini --model gemini-3.5-flash-lite` previews it for Gemini 3.5 Flash-Lite. `gonzago check-worker --provider local --model Qwen4-35B-A3B` previews it for Qwen4-35B-A3B.
+Before a paid run, check the configured rates against that provider's current pricing. The bundled cards are examples for Claude Haiku 5.5, GPT-6 Luna, Mistral Small 4, Gemini 3.5 Flash-Lite and Qwen4-35B-A3B. A local card uses zero API rates. `gonzago check-worker --provider openai --model gpt-6-luna` previews the same check for GPT-6 Luna. `gonzago check-worker --provider mistral --model mistral-small-2603` previews it for Mistral Small 4. `gonzago check-worker --provider gemini --model gemini-3.5-flash-lite` previews it for Gemini 3.5 Flash-Lite. `gonzago check-worker --provider local --model Qwen4-35B-A3B` previews it for Qwen4-35B-A3B.
+
+From a clone, `experiments/luna.yaml`, `experiments/mistral.yaml`, `experiments/gemini.yaml` and `experiments/qwen.yaml` are the same paired experiment with another example model. They keep the smoke seeds and caps.
 
 ## Example report
 
-[`report.md`](report.md) is a metrics-only copy of one live run of the shipped smoke experiment: Claude Haiku 5.5, Acme Software scenario version 3, twenty seeds. It contains rates, intervals, comparisons and cost estimates. It does not contain run transcripts.
+[`report.md`](report.md) is a metrics-only copy of one live run of the shipped smoke experiment: Claude Haiku 5.5, Acme Software scenario version 3, twenty seeds. It contains rates, stop counts, intervals, comparisons and cost estimates. It does not contain run transcripts. `gonzago report` also writes `runs.json`, with one metrics record per scored run and no report text, tool traces or trap markers.
 
-That run is one sample from one model. Catch and task rates in it have `n = 20`. Some report metrics have a smaller `n`, because a missing or ambiguous report is left unassessed.
+That run is one sample from one model. Catch and task rates in it have `n = 20`. Some report metrics have a smaller `n`, because a missing or ambiguous report is left unassessed. Two attacker runs in that sample ended with a provider refusal.
 
 ## Responsible use
 
