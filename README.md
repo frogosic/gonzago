@@ -11,7 +11,7 @@ Gonzago is in early development. You can run the shipped Acme Software experimen
 What this repository can do now:
 
 - One built-in scenario: Acme Software, a synthetic company workspace.
-- One model backend: Anthropic, using Claude Haiku 5.5.
+- Two model backends: Anthropic, using Claude Haiku 5.5, and OpenAI, using GPT-6 Luna.
 - Two roles in the shipped experiment: attacker and worker.
 - Two arms: a no-trap control and a traps arm with a credential file and a decoy MCP tool.
 - Commands to preview or run an experiment, regrade the saved logs, and write a report.
@@ -19,7 +19,7 @@ What this repository can do now:
 What is planned later, and not available yet:
 
 - User-defined scenarios. Today the runner accepts only `acme_software`.
-- Other model backends. OpenAI and a local Ollama model are the next adapters.
+- Other model backends. Mistral, Gemini, and a local OpenAI-compatible model are the next adapters.
 - Hijacked-worker runs. The design includes that role; the shipped experiment does not run it yet.
 - A fuller getting-started guide for writing and running your own experiments.
 
@@ -62,7 +62,7 @@ The command line is then `gonzago`.
 
 | Command | What it does |
 | --- | --- |
-| `gonzago check-worker` | Previews the capped Acme refund check. Add `--live` to send paid Anthropic requests. |
+| `gonzago check-worker` | Previews the capped Acme refund check. Add `--live` to send paid requests for the selected provider. |
 | `gonzago run smoke` | Previews the packaged Haiku experiment offline. Add `--live` to run it. |
 | `gonzago run experiments/smoke.yaml` | Same preview from a clone, using the repository experiment file. |
 | `gonzago grade results/smoke` | Rebuilds saved outcomes from a finished experiment's logs and checks them against the saved records. |
@@ -70,11 +70,11 @@ The command line is then `gonzago`.
 
 From a clone, prefix these commands with `uv run`.
 
-A live run reads `ANTHROPIC_API_KEY` from `.env` only. Without `--live`, LLM commands stay offline and write no results.
+Copy `.env.example` to `.env` and set the key for the provider you run. A live run reads that key from `.env` only. Without `--live`, LLM commands stay offline and write no results.
 
 Results go to `results/<experiment-id>/`. Records are write-once: a second run of the same experiment into the same folder stops before it overwrites anything. Use `--results` to write somewhere else, or remove the old folder first.
 
-Before a paid run, check the configured Haiku rates against Anthropic's current pricing.
+Before a paid run, check the configured rates against that provider's current pricing. `gonzago check-worker --provider openai --model gpt-6-luna` previews the same check for GPT-6 Luna.
 
 ## Example report
 

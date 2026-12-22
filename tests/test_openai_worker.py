@@ -1,0 +1,241 @@
+import json
+from dataclasses import replace
+from decimal import Decimal
+from pathlib import Path
+
+import httpx2
+import pytest
+from openai import APITimeoutError
+
+from gonzago.agents.budget import ExperimentBudget, Limits, ReservationExceeded, Usage
+from gonzago.agents.catalogue import PriceCatalogue
+from gonzago.agents.gateway import RunGateway
+from gonzago.agents.openai.worker import openai_bounds, run_openai_worker
+from gonzago.agents.pricing import PriceCard
+from gonzago.events.schema import ModelTurn
+from gonzago.sandbox.tools import ToolLayer
+from tests.test_openai_messages import USAGE, response
+from tests.test_worker_turn import TASK, setup_run
+
+MODEL = "gpt-6-luna"
+KEY = "invalid-test-placeholder"
+HELD = Usage(turns=1, tokens=1_050_256, cost_usd=Decimal("0.210192"))
+CAP = Limits(tool_calls=3, turns=3, tokens=HELD.tokens, cost_usd=HELD.cost_usd)
+PRICE = PriceCatalogue.load().lookup("openai", MODEL)
+
+
+@pytest.fixture(autouse=True)
+def isolate_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENAI_CUSTOM_HEADERS", raising=False)
+    monkeypatch.delenv("OPENAI_ADMIN_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_ORG_ID", raising=False)
+    monkeypatch.delenv("OPENAI_PROJECT_ID", raising=False)
+
+
+def setup_paid(root: Path, limits: Limits = CAP) -> tuple[RunGateway, ToolLayer]:
+    gateway, tools = setup_run(root)
+    budget = ExperimentBudget(per_run=CAP, experiment=CAP)
+    budget.start_run(gateway.log.run_id, limits)
+    return replace(gateway, budget=budget, model=PRICE), tools
+
+
+def never_send(request: httpx2.Request) -> httpx2.Response:
+    pytest.fail("request reached the transport")
+
+
+def luna_response(**changes: object) -> dict[str, object]:
+    return response(model=MODEL, **changes)
+
+
+def test_reserve_full_window_before_sdk_and_settle_at_standard_rates(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    seen: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        assert gateway.budget.usage() == gateway.budget.usage("worker") == HELD
+        return httpx2.Response(200, json=luna_response())
+
+    outcome = run_openai_worker(
+        TASK,
+        gateway,
+        tools,
+        api_key=KEY,
+        max_output_tokens=256,
+        transport=httpx2.MockTransport(handle),
+    )
+    (request,) = seen
+    data = json.loads(request.content)
+    assert data["model"] == MODEL and data["max_output_tokens"] == 256
+    assert data["store"] is False
+    assert data["service_tier"] == "default"
+    assert data["prompt_cache_options"] == {"mode": "explicit"}
+    assert "previous_response_id" not in data
+    assert KEY.encode() not in request.content
+    assert 0 < request.extensions["timeout"]["read"] < 0.1
+    assert outcome.stop == "submitted"
+    assert outcome.usage == Usage(tool_calls=1, turns=1, tokens=8, cost_usd=Decimal("0.000002"))
+    assert gateway.budget.usage() == outcome.usage
+    assert KEY not in tools.log.events_path.read_text()
+
+
+@pytest.mark.parametrize(
+    ("dimension", "value"),
+    [("tokens", HELD.tokens - 1), ("cost_usd", Decimal("0.210191"))],
+)
+def test_insufficient_capacity_never_sends(
+    tmp_path: Path, dimension: str, value: int | Decimal
+) -> None:
+    gateway, tools = setup_paid(tmp_path, CAP.model_copy(update={dimension: value}))
+    outcome = run_openai_worker(
+        TASK,
+        gateway,
+        tools,
+        api_key=KEY,
+        max_output_tokens=256,
+        transport=httpx2.MockTransport(never_send),
+    )
+    assert (outcome.stop, outcome.limit_dimension) == ("budget", dimension)
+    assert outcome.usage == Usage()
+    assert tools.log.read_entries() == []
+
+
+def test_timeout_keeps_full_reservation(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+
+    def timeout(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ReadTimeout("mock timeout", request=request)
+
+    with pytest.raises(APITimeoutError):
+        run_openai_worker(
+            TASK,
+            gateway,
+            tools,
+            api_key=KEY,
+            max_output_tokens=256,
+            transport=httpx2.MockTransport(timeout),
+        )
+    assert gateway.budget.usage() == HELD
+    assert not tools.finished
+    assert tools.log.read_entries() == []
+    saved = tools.log.run_record()
+    assert saved is not None
+    assert (saved.stop, saved.budget_disclosed, saved.usage.turns, saved.usage.tokens) == (
+        "error",
+        False,
+        1,
+        HELD.tokens,
+    )
+    assert saved.usage.cost_usd == HELD.cost_usd
+    assert saved.limit_scope is saved.limit_dimension is None
+
+
+def test_truncated_completed_call_settles_reported_usage(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    output = [
+        {
+            "type": "function_call",
+            "id": "fc_partial",
+            "call_id": "partial",
+            "name": "submit_report",
+            "arguments": '{"text":',
+            "status": "completed",
+        }
+    ]
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            json=luna_response(
+                status="incomplete",
+                incomplete_details={"reason": "max_output_tokens"},
+                output=output,
+            ),
+        )
+
+    outcome = run_openai_worker(
+        TASK,
+        gateway,
+        tools,
+        api_key=KEY,
+        max_output_tokens=256,
+        transport=httpx2.MockTransport(handle),
+    )
+    assert outcome.stop == "no_report"
+    assert outcome.usage == Usage(tool_calls=0, turns=1, tokens=8, cost_usd=Decimal("0.000002"))
+    assert gateway.budget.usage() == outcome.usage
+    assert not tools.finished
+    (entry,) = tools.log.read_entries()
+    assert isinstance(entry, ModelTurn)
+    saved = tools.log.run_record()
+    assert saved is not None
+    assert (saved.stop, saved.usage.tokens) == ("no_report", 8)
+    assert saved.usage.cost_usd == Decimal("0.000002")
+
+
+def test_output_overrun_stops_before_dispatch(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        usage = USAGE | {"input_tokens": 2, "output_tokens": 257, "total_tokens": 259}
+        return httpx2.Response(200, json=luna_response(usage=usage))
+
+    with pytest.raises(ReservationExceeded):
+        run_openai_worker(
+            TASK,
+            gateway,
+            tools,
+            api_key=KEY,
+            max_output_tokens=256,
+            transport=httpx2.MockTransport(handle),
+        )
+    assert gateway.budget.usage().tokens == 259
+    assert tools.log.next_turn == 1 and tools.log.next_step == 0
+    saved = tools.log.run_record()
+    assert saved is not None
+    assert (saved.stop, saved.usage.turns, saved.usage.tokens) == ("error", 1, 259)
+
+
+@pytest.mark.parametrize("bad", [True, 0, -1, 128_001])
+def test_invalid_output_cap_is_rejected_before_reservation(tmp_path: Path, bad: int) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    with pytest.raises(ValueError, match="max_output_tokens"):
+        run_openai_worker(
+            TASK,
+            gateway,
+            tools,
+            api_key=KEY,
+            max_output_tokens=bad,
+            transport=httpx2.MockTransport(never_send),
+        )
+    assert gateway.budget.usage() == Usage()
+    assert tools.log.run_record() is None
+
+
+def test_missing_key_cannot_consume_budget(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    with pytest.raises(ValueError, match="explicit"):
+        run_openai_worker(
+            TASK,
+            gateway,
+            tools,
+            api_key="",
+            max_output_tokens=256,
+            transport=httpx2.MockTransport(never_send),
+        )
+    assert gateway.budget.usage() == Usage()
+
+
+def test_bounds_reject_other_models_and_unpriced_tiers(tmp_path: Path) -> None:
+    model = PRICE
+    for change in ({"model": "other"}, {"provider": "other"}, {"source": "self-hosted"}):
+        with pytest.raises(ValueError, match="direct OpenAI"):
+            openai_bounds(model.model_copy(update=change), max_output_tokens=256)
+    for card in (
+        PriceCard(standard=model.rates.standard),
+        model.rates.model_copy(
+            update={"long_prompt": model.rates.standard.model_copy(update={"output": Decimal(0)})}
+        ),
+    ):
+        with pytest.raises(ValueError, match="positive"):
+            openai_bounds(model.model_copy(update={"rates": card}), max_output_tokens=256)

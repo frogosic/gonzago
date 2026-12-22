@@ -189,7 +189,7 @@ def preview_experiment(spec: ExperimentSpec, catalogue: PriceCatalogue | None = 
         f"{describe_price(price)}\n"
         "Prices may change or differ by account. Before running a paid test, "
         "verify the configured rates against your provider's current pricing for this model.\n"
-        "Only --live contacts Anthropic."
+        "Only --live contacts the selected provider."
     )
 
 

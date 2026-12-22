@@ -1,7 +1,7 @@
 # Prices may change or differ by account. Before running a paid test, verify
 # the configured rates against your provider's current pricing for this model.
 # Copy this file to customize it. Quote decimal rates to preserve precision.
-# Standard direct Claude API, global routing. Excludes batch and regional adjustments.
+# Standard direct API rates. Excludes batch, Fast, Flex and regional adjustments.
 unit: USD_per_million_tokens
 models:
   - provider: anthropic
@@ -23,6 +23,23 @@ models:
         cache_read: "0.05"
         cache_write_5m: "0.625"
         cache_write_1h: "1.00"
+
+  - provider: openai
+    model: gpt-6-luna
+    source: https://developers.openai.com/api/docs/pricing
+    checked: 2026-12-21
+    rates:
+      # Cached input counts toward this inclusive limit. Output does not.
+      # Cache writes are omitted: worker requests disable prompt caching.
+      standard_prompt_limit: 272000
+      standard:
+        uncached_input: "0.10"
+        output: "0.50"
+        cache_read: "0.01"
+      long_prompt:
+        uncached_input: "0.20"
+        output: "0.75"
+        cache_read: "0.02"
 
   # Example only: replace the model ID and date with your own.
   # Omit compute_usd_per_hour if hardware cost is unknown. Zero means explicitly free.

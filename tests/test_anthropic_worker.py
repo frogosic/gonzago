@@ -7,7 +7,7 @@ import httpx2
 import pytest
 from anthropic import APITimeoutError
 
-from gonzago.agents.anthropic_worker import anthropic_bounds, run_anthropic_worker
+from gonzago.agents.anthropic.worker import anthropic_bounds, run_anthropic_worker
 from gonzago.agents.budget import ExperimentBudget, Limits, ReservationExceeded, Usage
 from gonzago.agents.catalogue import PriceCatalogue
 from gonzago.agents.gateway import RunGateway

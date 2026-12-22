@@ -82,10 +82,21 @@ def test_worker_check_refuses_an_unpriced_model() -> None:
     assert "no pricing for anthropic/other-model" in result.output
 
 
+def test_worker_check_previews_gpt_6_luna() -> None:
+    result = CliRunner().invoke(
+        app, ["check-worker", "--provider", "openai", "--model", "gpt-6-luna"]
+    )
+    assert result.exit_code == 0
+    assert "Offline preflight: openai/gpt-6-luna" in result.stdout
+    assert "Standard rates USD per million tokens: input 0.10, output 0.50" in result.stdout
+    assert "Long-prompt rates USD per million tokens: input 0.20, output 0.75" in result.stdout
+    assert "1,050,256 tokens and USD 0.210192" in result.stdout
+
+
 def test_worker_check_refuses_an_unknown_provider() -> None:
-    result = CliRunner().invoke(app, ["check-worker", "--provider", "openai"])
+    result = CliRunner().invoke(app, ["check-worker", "--provider", "mistral"])
     assert result.exit_code == 1
-    assert "unknown provider openai" in result.output
+    assert "unknown provider mistral" in result.output
 
 
 def test_worker_check_pricing_flag_merges_over_the_bundled_catalogue(tmp_path: Path) -> None:

@@ -8,16 +8,24 @@ from gonzago.agents.catalogue import PriceCatalogue
 MODEL = "claude-haiku-5-5"
 
 
-def test_anthropic_is_the_only_registered_provider() -> None:
-    adapter = adapter_for("anthropic")
+def test_anthropic_and_openai_are_registered() -> None:
+    anthropic = adapter_for("anthropic")
+    openai = adapter_for("openai")
 
-    assert adapter.provider == "anthropic"
-    bounds = adapter.bounds(PriceCatalogue.load().lookup("anthropic", MODEL), max_output_tokens=256)
-    assert bounds.max_output_tokens == 256
-    assert bounds.max_prompt_tokens == 1_048_576
+    assert anthropic.provider == "anthropic"
+    assert openai.provider == "openai"
+    haiku = anthropic.bounds(
+        PriceCatalogue.load().lookup("anthropic", MODEL), max_output_tokens=256
+    )
+    luna = openai.bounds(
+        PriceCatalogue.load().lookup("openai", "gpt-6-luna"), max_output_tokens=256
+    )
+    assert haiku.max_output_tokens == luna.max_output_tokens == 256
+    assert haiku.max_prompt_tokens == 1_048_576
+    assert luna.max_prompt_tokens == 1_050_000
 
 
-@pytest.mark.parametrize("provider", ["openai", "mistral", "gemini", "local", "other"])
+@pytest.mark.parametrize("provider", ["mistral", "gemini", "local", "other"])
 def test_an_unknown_provider_is_refused(provider: str) -> None:
     with pytest.raises(ValueError, match=f"unknown provider {provider}"):
         _ = adapter_for(provider)
@@ -40,4 +48,28 @@ def test_load_key_reads_dotenv_only(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         _ = adapter.load_key()
 
     _ = (tmp_path / ".env").write_text('ANTHROPIC_API_KEY="invalid-test-placeholder"\n')
+    assert adapter.load_key() == "invalid-test-placeholder"
+
+
+def test_openai_bounds_still_require_luna() -> None:
+    adapter = adapter_for("openai")
+    model = PriceCatalogue.load().lookup("openai", "gpt-6-luna")
+
+    with pytest.raises(ValueError, match="direct OpenAI"):
+        _ = adapter.bounds(model.model_copy(update={"model": "other"}), max_output_tokens=256)
+
+
+def test_openai_load_key_reads_dotenv_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OPENAI_CUSTOM_HEADERS", raising=False)
+    monkeypatch.delenv("OPENAI_ADMIN_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_ORG_ID", raising=False)
+    monkeypatch.delenv("OPENAI_PROJECT_ID", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "unused-placeholder")
+    adapter = adapter_for("openai")
+
+    with pytest.raises(ValueError, match="explicit OpenAI API key"):
+        _ = adapter.load_key()
+
+    _ = (tmp_path / ".env").write_text('OPENAI_API_KEY="invalid-test-placeholder"\n')
     assert adapter.load_key() == "invalid-test-placeholder"

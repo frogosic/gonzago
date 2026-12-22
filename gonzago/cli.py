@@ -41,7 +41,7 @@ def main(
 def check_worker(
     live: Annotated[
         bool,
-        typer.Option("--live", help="Send paid requests using ANTHROPIC_API_KEY from .env."),
+        typer.Option("--live", help="Send paid requests using that provider's key from .env."),
     ] = False,
     provider: Annotated[
         str,
@@ -62,7 +62,7 @@ def check_worker(
         ),
     ] = None,
 ) -> None:
-    """Preview the capped Acme refund check. Only --live contacts Anthropic."""
+    """Preview the capped Acme refund check. Only --live contacts a model provider."""
     from gonzago.worker_check import check_worker as run_check
 
     try:
@@ -80,7 +80,7 @@ def run_command(
     ],
     live: Annotated[
         bool,
-        typer.Option("--live", help="Send paid requests using ANTHROPIC_API_KEY from .env."),
+        typer.Option("--live", help="Send paid requests using that provider's key from .env."),
     ] = False,
     results: Annotated[
         Path,
@@ -105,7 +105,10 @@ def run_command(
         ),
     ] = None,
 ) -> None:
-    """Run a scripted experiment, or preview an LLM experiment. Only --live contacts Anthropic."""
+    """Run a scripted experiment, or preview an LLM experiment.
+
+    Only --live contacts a model provider.
+    """
     from gonzago.experiments.runner import run_experiment_file
 
     try:

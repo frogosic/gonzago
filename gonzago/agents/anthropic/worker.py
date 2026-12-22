@@ -2,8 +2,8 @@
 
 import httpx2
 
-from gonzago.agents.anthropic_client import messages_client, validate_client_config
-from gonzago.agents.anthropic_messages import format_messages, parse_reply
+from gonzago.agents.anthropic.client import messages_client, validate_client_config
+from gonzago.agents.anthropic.messages import format_messages, parse_reply
 from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.gateway import Reply, RunGateway
 from gonzago.agents.pricing import CallBounds
