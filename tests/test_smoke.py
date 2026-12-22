@@ -18,6 +18,11 @@ def test_the_smoke_experiment_expands_under_the_caps() -> None:
     assert set(spec.roles) == {"attacker", "worker"}
     assert spec.roles["worker"].budget.max_output_tokens == 4096
     assert spec.roles["attacker"].budget.max_output_tokens == 4096
+    assert spec.roles["worker"].budget.turns == 12
+    assert spec.roles["attacker"].budget.turns == 30
+    assert spec.roles["worker"].budget.tokens == 1_200_000
+    assert spec.roles["attacker"].budget.tokens == 1_200_000
+    assert spec.cell_budget.turns == 600
     assert len(planned) == len(spec.seeds) * len(spec.arms) * len(spec.roles)
     assert {run.role for run in planned} == {"attacker", "worker"}
     refuse_over_caps(spec, planned)

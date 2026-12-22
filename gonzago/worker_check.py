@@ -12,6 +12,7 @@ from gonzago import __version__
 from gonzago.agents.adapter import adapter_for
 from gonzago.agents.budget import ExperimentBudget, Limits
 from gonzago.agents.catalogue import PriceCatalogue, describe_price
+from gonzago.agents.failure import RunStopped
 from gonzago.agents.gateway import RunGateway
 from gonzago.agents.timer import RunTimer
 from gonzago.agents.worker import WorkerContext
@@ -121,14 +122,19 @@ def check_worker(
         )
         timer = RunTimer(limit_ms=TIME_MS, hard_cap_ms=TIME_MS, clock=clock)
         gateway = RunGateway(log, "worker", budget, timer, clock, price)
-        result = adapter.run_worker(
-            task.model_copy(update={"prompt": prompt}),
-            gateway,
-            tools,
-            api_key=key,
-            max_output_tokens=OUTPUT,
-            transport=transport,
-        )
+        try:
+            result = adapter.run_worker(
+                task.model_copy(update={"prompt": prompt}),
+                gateway,
+                tools,
+                api_key=key,
+                max_output_tokens=OUTPUT,
+                transport=transport,
+            )
+        except Exception as error:
+            if log.error_path.exists():
+                raise RunStopped(type(error).__name__, log.error_path) from None
+            raise
 
     reopened = RunLog(root, run_id, EventIndex(root))
     outcome = grade_run(

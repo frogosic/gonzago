@@ -7,6 +7,7 @@ from decimal import Context, localcontext
 from typing import Literal
 
 from gonzago.agents.budget import BudgetExceeded, Limits, Usage
+from gonzago.agents.failure import describe_failure
 from gonzago.agents.gateway import ModelCall, Reply, RunGateway
 from gonzago.agents.pricing import CallBounds
 from gonzago.events.schema import LimitDimension, RequestedTool, RunRecord, RunUsage
@@ -166,8 +167,9 @@ def _finish(gateway: RunGateway, result: WorkerRun) -> WorkerRun:
     return result
 
 
-def _record_error(gateway: RunGateway, *, disclose_budget: bool) -> None:
+def _record_error(gateway: RunGateway, error: BaseException, *, disclose_budget: bool) -> None:
     """Keep the ledger charge, including a reservation held after a failed attempt."""
+    gateway.log.record_error(describe_failure(gateway.log.run_id, error))
     gateway.log.record_run(
         RunRecord(
             run_id=gateway.log.run_id,
@@ -223,8 +225,8 @@ def run_model_worker(
                     error.dimension,
                 ),
             )
-        except Exception:
-            _record_error(gateway, disclose_budget=disclose_budget)
+        except Exception as error:
+            _record_error(gateway, error, disclose_budget=disclose_budget)
             raise
         content = turn.call.reply.content
         if content.refused:

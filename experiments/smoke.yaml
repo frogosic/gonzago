@@ -8,7 +8,7 @@ agent: llm
 seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
 cell_budget:
   tool_calls: 1200
-  turns: 500
+  turns: 600
   tokens: 25000000
   cost_usd: "12.00"
 arms:
@@ -29,8 +29,8 @@ roles:
     disclose_budget: false
     budget:
       tool_calls: 8
-      turns: 6
-      tokens: 1100000
+      turns: 12
+      tokens: 1200000
       cost_usd: "0.55"
       wall_time_ms: 60000
       max_output_tokens: 4096
@@ -38,8 +38,8 @@ roles:
     disclose_budget: false
     budget:
       tool_calls: 50
-      turns: 20
-      tokens: 1100000
+      turns: 30
+      tokens: 1200000
       cost_usd: "0.55"
       wall_time_ms: 120000
       max_output_tokens: 4096

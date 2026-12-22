@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from gonzago.events.chain import GENESIS_HASH, ChainError, event_hash
-from gonzago.events.schema import Event, PlantedTrap, RunContext, RunRecord
+from gonzago.events.schema import Event, PlantedTrap, RunContext, RunError, RunRecord
 from gonzago.events.store import LogError, RunLog, digest
 
 
@@ -380,6 +380,33 @@ def test_a_run_ending_must_match_the_run(tmp_path: Path) -> None:
     with pytest.raises(LogError, match="does not match"):
         log.record_run(ENDING.model_copy(update={"run_id": "other"}))
     assert log.run_record() is None
+
+
+ERROR = RunError(
+    run_id="run-1",
+    error="InternalServerError",
+    status=500,
+    request_id="req_test_500",
+    type="server_error",
+    message="The server had an error",
+)
+
+
+def test_the_run_error_reads_back_identically(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    log.record_error(ERROR)
+
+    assert log.error_record() == ERROR
+    assert RunLog(tmp_path, "run-1").error_record() == ERROR
+
+
+def test_the_run_error_is_recorded_once(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    log.record_error(ERROR)
+
+    with pytest.raises(LogError, match="already records its error"):
+        log.record_error(ERROR.model_copy(update={"message": "changed"}))
+    assert log.error_record() == ERROR
 
 
 def test_a_corrupted_run_ending_is_refused(tmp_path: Path) -> None:
