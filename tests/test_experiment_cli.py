@@ -13,6 +13,7 @@ from gonzago.cli import app
 from gonzago.events.store import RunLog
 from gonzago.experiments.record import load_rates
 from gonzago.experiments.runner import run_experiment_file
+from tests.test_price_catalogue import HEADER, OPENAI_PAIR
 
 SCRIPTED = """\
 id: workers
@@ -191,6 +192,57 @@ def test_a_copied_experiment_file_keeps_the_same_preview(tmp_path: Path) -> None
     assert "Offline preflight: livecheck, anthropic/claude-haiku-5-5, 1 run." in result.stdout
 
 
+def test_either_added_model_can_be_selected(tmp_path: Path) -> None:
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(HEADER + OPENAI_PAIR, encoding="utf-8")
+    for model, rate in (
+        ("gpt-test-a", "input 0.10, output 0.50"),
+        ("gpt-test-b", "input 0.30, output 0.60"),
+    ):
+        result = CliRunner().invoke(
+            app,
+            [
+                "run",
+                str(write(tmp_path, LLM)),
+                "--pricing",
+                str(pricing),
+                "--provider",
+                "openai",
+                "--model",
+                model,
+            ],
+        )
+        assert result.exit_code == 0
+        assert f"Offline preflight: livecheck, openai/{model}, 1 run." in result.stdout
+        assert rate in result.stdout
+    assert not (tmp_path / "results").exists()
+
+
+def test_a_card_without_a_ceiling_is_refused_before_a_run(tmp_path: Path) -> None:
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(
+        (HEADER + OPENAI_PAIR).replace("    input_ceiling: 1000\n", "", 1),
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(
+        app,
+        [
+            "run",
+            str(write(tmp_path, LLM)),
+            "--pricing",
+            str(pricing),
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-test-a",
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "ValidationError" in result.output
+    assert not (tmp_path / "results").exists()
+
+
 def test_a_model_flag_without_rates_is_refused(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, ["run", str(write(tmp_path, LLM)), "--model", "other-model"])
 
@@ -228,6 +280,8 @@ models:
     model: claude-haiku-5-5
     source: https://example.com/pricing
     checked: 2026-12-21
+    input_ceiling: 1048576
+    max_output: 128000
     rates:
       standard_prompt_limit: 100000
       standard:

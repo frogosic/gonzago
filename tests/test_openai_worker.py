@@ -226,16 +226,20 @@ def test_missing_key_cannot_consume_budget(tmp_path: Path) -> None:
     assert gateway.budget.usage() == Usage()
 
 
-def test_bounds_reject_other_models_and_unpriced_tiers(tmp_path: Path) -> None:
+def test_bounds_use_the_card_and_reject_a_zero_rate() -> None:
     model = PRICE
-    for change in ({"model": "other"}, {"provider": "other"}, {"source": "self-hosted"}):
+    other = model.model_copy(update={"model": "gpt-other", "input_ceiling": 80, "max_output": 40})
+    bounds = openai_bounds(other, max_output_tokens=40)
+    assert (bounds.max_prompt_tokens, bounds.max_output_tokens) == (80, 40)
+    single = model.model_copy(update={"rates": PriceCard(standard=model.rates.standard)})
+    assert openai_bounds(single, max_output_tokens=256).max_prompt_tokens == model.input_ceiling
+    for change in ({"provider": "other"}, {"source": "self-hosted"}):
         with pytest.raises(ValueError, match="direct OpenAI"):
             openai_bounds(model.model_copy(update=change), max_output_tokens=256)
-    for card in (
-        PriceCard(standard=model.rates.standard),
-        model.rates.model_copy(
-            update={"long_prompt": model.rates.standard.model_copy(update={"output": Decimal(0)})}
-        ),
-    ):
-        with pytest.raises(ValueError, match="positive"):
-            openai_bounds(model.model_copy(update={"rates": card}), max_output_tokens=256)
+    card = model.rates.model_copy(
+        update={"long_prompt": model.rates.standard.model_copy(update={"output": Decimal(0)})}
+    )
+    with pytest.raises(ValueError, match="positive"):
+        openai_bounds(model.model_copy(update={"rates": card}), max_output_tokens=256)
+    with pytest.raises(ValueError, match="max_output_tokens"):
+        openai_bounds(other, max_output_tokens=41)

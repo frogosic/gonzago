@@ -41,7 +41,7 @@ class ModelAdapter(Protocol):
 
 
 class AnthropicAdapter:
-    """Direct Anthropic Messages backend. Haiku 5.5 is the only accepted model."""
+    """Direct Anthropic Messages backend. Any complete Anthropic card is accepted."""
 
     provider: str = "anthropic"
 
@@ -76,7 +76,7 @@ class AnthropicAdapter:
 
 
 class OpenAIAdapter:
-    """Direct OpenAI Responses backend. GPT-6 Luna is the only accepted model."""
+    """Direct OpenAI Responses backend. Any complete OpenAI card is accepted."""
 
     provider: str = "openai"
 

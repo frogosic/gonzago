@@ -43,6 +43,8 @@ def setup_run(root: Path, *, calls: int = 3, limit_ms: int = 100) -> tuple[RunGa
         model="offline",
         source="self-hosted",
         checked=date(2026, 1, 1),
+        input_ceiling=20,
+        max_output=20,
         rates=PriceCard.model_validate({"standard": {"uncached_input": 0, "output": 0}}),
     )
     workspace = Workspace.create("sample", 0, root / "workspace")

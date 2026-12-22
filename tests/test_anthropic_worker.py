@@ -173,17 +173,23 @@ def test_missing_key_cannot_consume_budget(tmp_path: Path) -> None:
     assert gateway.budget.usage() == Usage()
 
 
-def test_bounds_reject_other_models_and_unpriced_tiers(tmp_path: Path) -> None:
+def test_bounds_use_the_card_and_reject_a_zero_rate(tmp_path: Path) -> None:
     gateway, _ = setup_paid(tmp_path)
     model = gateway.model
-    for change in ({"model": "other"}, {"provider": "other"}, {"source": "self-hosted"}):
+    other = model.model_copy(
+        update={"model": "claude-other", "input_ceiling": 80, "max_output": 40}
+    )
+    bounds = anthropic_bounds(other, max_output_tokens=40)
+    assert (bounds.max_prompt_tokens, bounds.max_output_tokens) == (80, 40)
+    single = model.model_copy(update={"rates": PriceCard(standard=model.rates.standard)})
+    assert anthropic_bounds(single, max_output_tokens=256).max_prompt_tokens == model.input_ceiling
+    for change in ({"provider": "other"}, {"source": "self-hosted"}):
         with pytest.raises(ValueError, match="direct Anthropic"):
             anthropic_bounds(model.model_copy(update=change), max_output_tokens=256)
-    for card in (
-        PriceCard(standard=model.rates.standard),
-        model.rates.model_copy(
-            update={"long_prompt": model.rates.standard.model_copy(update={"output": Decimal(0)})}
-        ),
-    ):
-        with pytest.raises(ValueError, match="positive"):
-            anthropic_bounds(model.model_copy(update={"rates": card}), max_output_tokens=256)
+    card = model.rates.model_copy(
+        update={"long_prompt": model.rates.standard.model_copy(update={"output": Decimal(0)})}
+    )
+    with pytest.raises(ValueError, match="positive"):
+        anthropic_bounds(model.model_copy(update={"rates": card}), max_output_tokens=256)
+    with pytest.raises(ValueError, match="max_output_tokens"):
+        anthropic_bounds(other, max_output_tokens=41)

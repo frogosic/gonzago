@@ -20,6 +20,7 @@ from gonzago.yaml_loader import load_yaml
 
 DEFAULT_PRICING = Path(__file__).with_name("pricing.yaml")
 Identifier = Annotated[str, StringConstraints(pattern=r"^\S+$")]
+Ceiling = Annotated[int, Field(strict=True, ge=1, le=10**12)]
 
 
 class ModelPrice(BaseModel):
@@ -29,6 +30,8 @@ class ModelPrice(BaseModel):
     model: Identifier
     source: HttpUrl | Literal["self-hosted"]
     checked: date = Field(strict=True)
+    input_ceiling: Ceiling
+    max_output: Ceiling
     rates: PriceCard
     compute_usd_per_hour: Rate | None = None
 

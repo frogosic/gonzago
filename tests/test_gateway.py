@@ -41,6 +41,8 @@ def gateway(root: Path, limit_ms: int = 100) -> RunGateway:
         model="test-model",
         source="self-hosted",
         checked=date(2026, 1, 1),
+        input_ceiling=50,
+        max_output=10,
         rates=PriceCard.model_validate({"standard": {"uncached_input": 1, "output": 2}}),
     )
     log = RunLog(root, "worker", EventIndex(root))
