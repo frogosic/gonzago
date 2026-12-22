@@ -7,6 +7,8 @@ PLACEHOLDERS = (
     "OPENAI_API_KEY=replace-with-your-openai-key",
     "MISTRAL_API_KEY=replace-with-your-mistral-key",
     "GEMINI_API_KEY=replace-with-your-gemini-key",
+    "GONZAGO_LOCAL_BASE_URL=http://127.0.0.1:11434/v1",
+    "GONZAGO_LOCAL_API_KEY=replace-with-your-local-key",
 )
 
 

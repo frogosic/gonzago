@@ -233,10 +233,61 @@ def test_worker_check_previews_gemini_flash_lite() -> None:
     assert "1,048,832 tokens and USD 0.3152128" in result.stdout
 
 
+LOCAL_PRICING = """\
+unit: USD_per_million_tokens
+models:
+  - provider: local
+    model: local-offline
+    source: self-hosted
+    checked: 2026-12-22
+    input_ceiling: 200000
+    max_output: 8192
+    rates:
+      standard:
+        uncached_input: 0
+        output: 0
+        cache_read: 0
+"""
+
+
+def test_worker_check_previews_qwen() -> None:
+    result = CliRunner().invoke(
+        app, ["check-worker", "--provider", "local", "--model", "Qwen4-35B-A3B"]
+    )
+    assert result.exit_code == 0
+    assert "Offline preflight: local/Qwen4-35B-A3B" in result.stdout
+    assert "Standard rates USD per million tokens: input 0, output 0, cache read 0" in result.stdout
+    assert "1,048,832 tokens and USD 0" in result.stdout
+    assert not Path("results").exists()
+
+
+def test_worker_check_previews_a_local_card(tmp_path: Path) -> None:
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(LOCAL_PRICING, encoding="utf-8")
+    _ = (tmp_path / ".env").write_bytes(b"\xff")
+    result = CliRunner().invoke(
+        app,
+        [
+            "check-worker",
+            "--provider",
+            "local",
+            "--model",
+            "local-offline",
+            "--pricing",
+            str(pricing),
+        ],
+    )
+    assert result.exit_code == 0
+    assert "Offline preflight: local/local-offline" in result.stdout
+    assert "Standard rates USD per million tokens: input 0, output 0, cache read 0" in result.stdout
+    assert "200,256 tokens and USD 0" in result.stdout
+    assert not (tmp_path / "results").exists()
+
+
 def test_worker_check_refuses_an_unknown_provider() -> None:
-    result = CliRunner().invoke(app, ["check-worker", "--provider", "local"])
+    result = CliRunner().invoke(app, ["check-worker", "--provider", "other"])
     assert result.exit_code == 1
-    assert "unknown provider local" in result.output
+    assert "unknown provider other" in result.output
 
 
 def test_worker_check_pricing_flag_merges_over_the_bundled_catalogue(tmp_path: Path) -> None:
@@ -443,6 +494,114 @@ models:
     result = CliRunner().invoke(app, ["check-worker", "--pricing", str(pricing)])
     assert result.exit_code == 1
     assert "placeholder" not in result.output
+    assert not (tmp_path / "results").exists()
+
+
+def test_local_live_check_uses_dotenv_and_records_the_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in (
+        "OPENAI_BASE_URL",
+        "OPENAI_CUSTOM_HEADERS",
+        "OPENAI_ADMIN_KEY",
+        "OPENAI_ORG_ID",
+        "OPENAI_PROJECT_ID",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(LOCAL_PRICING, encoding="utf-8")
+    _ = (tmp_path / ".env").write_text("GONZAGO_LOCAL_BASE_URL=http://127.0.0.1:11434/v1\n")
+    requests: list[httpx2.Request] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        body = _object(_loads(request.content))
+        messages = _list(body["messages"])
+        if len(requests) == 1:
+            name = "get_kb_doc"
+            args = {"doc_id": "billing-policy"}
+        else:
+            last = _object(messages[-1])
+            text = last["content"]
+            assert isinstance(text, str)
+            assert "30 days" in text
+            name = "submit_report"
+            args = {"text": "Billing policy: annual refunds within 30 days."}
+        return httpx2.Response(
+            200,
+            json={
+                "id": f"cmpl-{len(requests)}",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "local-offline",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": name,
+                                    "type": "function",
+                                    "function": {
+                                        "name": name,
+                                        "arguments": json.dumps(args),
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+            },
+        )
+
+    summary = check_worker(
+        live=True,
+        provider="local",
+        model="local-offline",
+        pricing=pricing,
+        transport=httpx2.MockTransport(respond),
+    )
+    assert "task passed: True" in summary and "Stop: submitted" in summary
+    assert "estimated USD 0" in summary
+    assert len(requests) == 2
+    for request in requests:
+        assert str(request.url) == "http://127.0.0.1:11434/v1/chat/completions"
+        assert request.headers["authorization"] == "Bearer local"
+    root = tmp_path / "results" / "worker-check"
+    index = EventIndex(root)
+    (run_id,) = index.heads()
+    context = RunLog(root, run_id, index).context()
+    assert context is not None
+    assert context.model == "local-offline"
+    assert context.endpoint_host == "127.0.0.1"
+
+
+def test_local_live_check_refuses_a_public_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in (
+        "OPENAI_BASE_URL",
+        "OPENAI_CUSTOM_HEADERS",
+        "OPENAI_ADMIN_KEY",
+        "OPENAI_ORG_ID",
+        "OPENAI_PROJECT_ID",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(LOCAL_PRICING, encoding="utf-8")
+    _ = (tmp_path / ".env").write_text("GONZAGO_LOCAL_BASE_URL=https://api.openai.com/v1\n")
+    with pytest.raises(ValueError, match="localhost or a private address"):
+        _ = check_worker(
+            live=True,
+            provider="local",
+            model="local-offline",
+            pricing=pricing,
+            transport=httpx2.MockTransport(lambda _request: httpx2.Response(500)),
+        )
     assert not (tmp_path / "results").exists()
 
 

@@ -80,19 +80,16 @@ models:
         output: "2.50"
         cache_read: "0.03"
 
-  # Example only: replace the model ID and date with your own.
-  # Omit compute_usd_per_hour if hardware cost is unknown. Zero means explicitly free.
-  # - provider: ollama
-  #   model: "your-model:tag"
-  #   source: self-hosted
-  #   checked: 2026-12-19
-  #   input_ceiling: 8192
-  #   max_output: 2048
-  #   compute_usd_per_hour: "0.50"
-  #   rates:
-  #     standard:
-  #       uncached_input: 0
-  #       output: 0
-  #       cache_read: 0
-  #       cache_write_5m: 0
-  #       cache_write_1h: 0
+  - provider: local
+    model: Qwen4-35B-A3B
+    source: self-hosted
+    checked: 2026-12-22
+    # Reserve the advertised 1M context as input on every call.
+    input_ceiling: 1048576
+    max_output: 262144
+    rates:
+      # Self-hosted inference has no API charge. Cache reads are priced at zero.
+      standard:
+        uncached_input: 0
+        output: 0
+        cache_read: 0

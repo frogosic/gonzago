@@ -14,6 +14,7 @@ from gonzago.agents.budget import ExperimentBudget, Limits
 from gonzago.agents.catalogue import PriceCatalogue, describe_price
 from gonzago.agents.failure import RunStopped
 from gonzago.agents.gateway import RunGateway
+from gonzago.agents.local.client import local_endpoint_host
 from gonzago.agents.timer import RunTimer
 from gonzago.agents.worker import WorkerContext
 from gonzago.events.schema import RunContext
@@ -88,6 +89,7 @@ def check_worker(
         )
 
     key = adapter.load_key()
+    base_url = adapter.load_base_url()
     root = Path("results") / "worker-check"
     run_id = uuid4().hex
     index = EventIndex(root)
@@ -104,6 +106,7 @@ def check_worker(
             arm="control",
             role="worker",
             model=price.model,
+            endpoint_host=None if base_url is None else local_endpoint_host(base_url),
         )
     )
     log.record_planted([])
@@ -130,6 +133,7 @@ def check_worker(
                 api_key=key,
                 max_output_tokens=OUTPUT,
                 transport=transport,
+                base_url=base_url,
             )
         except Exception as error:
             if log.error_path.exists():

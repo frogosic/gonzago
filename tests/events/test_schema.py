@@ -246,6 +246,16 @@ def test_run_context_versions_must_be_present_and_well_formed(data: dict[str, An
         RunContext.model_validate(data)
 
 
+def test_run_context_may_record_a_local_endpoint_host() -> None:
+    plain = RunContext.model_validate(run_context_data())
+    hosted = RunContext.model_validate(run_context_data(endpoint_host="127.0.0.1"))
+
+    assert plain.endpoint_host is None
+    assert hosted.endpoint_host == "127.0.0.1"
+    with pytest.raises(ValidationError):
+        RunContext.model_validate(run_context_data(endpoint_host=""))
+
+
 def test_an_error_stop_records_usage_without_a_budget_limit() -> None:
     record = RunRecord.model_validate(run_record_data(stop="error"))
 

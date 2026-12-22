@@ -15,6 +15,7 @@ from gonzago.agents.budget import ExperimentBudget
 from gonzago.agents.catalogue import ModelPrice, PriceCatalogue, describe_price
 from gonzago.agents.failure import error_records, stopped_run
 from gonzago.agents.gateway import RunGateway
+from gonzago.agents.local.client import local_endpoint_host
 from gonzago.agents.pricing import CallBounds
 from gonzago.agents.scripted import WorkerStop, run_worker
 from gonzago.agents.timer import RunTimer
@@ -87,6 +88,7 @@ def _execute(
     budget: ExperimentBudget,
     *,
     api_key: str | None,
+    base_url: str | None,
     transport: httpx2.MockTransport | None,
     clock: Clock,
 ) -> Outcome:
@@ -103,6 +105,11 @@ def _execute(
             arm=planned.arm,
             role=planned.role,
             model=spec.model,
+            endpoint_host=(
+                local_endpoint_host(base_url)
+                if spec.agent == "llm" and spec.provider == "local" and base_url
+                else None
+            ),
         )
     )
     with TemporaryDirectory() as folder:
@@ -126,7 +133,10 @@ def _execute(
             stop = run_worker(task, WORKERS, tools, max_calls=planned.budget.tool_calls)
             _scripted_ending(log, planned, stop, (clock.monotonic() - started) * 1000)
         else:
-            if api_key is None:
+            if spec.provider == "local":
+                if not base_url:
+                    raise ValueError("a local model base URL is required")
+            elif api_key is None:
                 raise ValueError("an llm experiment needs an API key")
             budget.start_run(planned.run_id, planned.budget.limits())
             timer = RunTimer(
@@ -139,10 +149,11 @@ def _execute(
                 task,
                 gateway,
                 tools,
-                api_key=api_key,
+                api_key=api_key or "",
                 max_output_tokens=planned.budget.max_output_tokens,
                 disclose_budget=planned.disclose_budget,
                 transport=transport,
+                base_url=base_url,
             )
     outcome = grade_run(
         scenario,
@@ -239,9 +250,14 @@ def run_experiment(
     clock: Clock | None = None,
     catalogue: PriceCatalogue | None = None,
     progress: Progress | None = None,
+    base_url: str | None = None,
 ) -> tuple[Outcome, ...]:
     """Expand, refuse an over-cap plan, then run every cell."""
-    if spec.agent == "llm" and api_key is None:
+    if spec.agent == "llm" and spec.provider == "local":
+        if not base_url:
+            raise ValueError("a local model base URL is required")
+        _ = local_endpoint_host(base_url)
+    elif spec.agent == "llm" and api_key is None:
         raise ValueError("an llm experiment needs an API key")
     planned, snapshot = _plan(spec, catalogue)
     scenario = load_scenario(spec.scenario)
@@ -265,6 +281,7 @@ def run_experiment(
             snapshot.price,
             budget,
             api_key=api_key,
+            base_url=base_url,
             transport=transport,
             clock=timer_clock,
         )
@@ -312,8 +329,11 @@ def run_experiment_file(
     if spec.agent == "llm" and live is False:
         return preview_experiment(spec, prices)
     api_key = None
+    base_url = None
     if spec.agent == "llm":
-        api_key = adapter_for(spec.provider).load_key()
+        adapter = adapter_for(spec.provider)
+        api_key = adapter.load_key()
+        base_url = adapter.load_base_url()
     root = results / spec.id
     before = error_records(root)
     try:
@@ -325,6 +345,7 @@ def run_experiment_file(
             clock=clock,
             catalogue=prices,
             progress=_stderr_progress,
+            base_url=base_url,
         )
     except Exception as error:
         stopped = stopped_run(root, error, before=before)

@@ -131,6 +131,9 @@ class RunContext(_Record):
     arm: Arm
     role: Role
     model: Annotated[str, Field(min_length=1)]
+    endpoint_host: Annotated[str, Field(min_length=1)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class RunUsage(_Record):
