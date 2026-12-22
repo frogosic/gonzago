@@ -1,9 +1,10 @@
+import json
 from decimal import Decimal, localcontext
 
 import pytest
 from pydantic import ValidationError
 
-from gonzago.agents.pricing import CallBounds, PriceCard, Rates, TokenUsage
+from gonzago.agents.pricing import CallBounds, PriceCard, Rates, TokenUsage, input_upper_bound
 
 # Synthetic rates, not a provider price list.
 STANDARD = Rates(
@@ -153,3 +154,25 @@ def test_free_model_still_has_a_token_bound() -> None:
 def test_unknown_or_incomplete_call_bounds_are_rejected(data: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         CallBounds.model_validate(data)
+
+
+def expected_input_bound(payload: object, *, items: int, tools: int) -> int:
+    encoded = json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    ).encode()
+    return len(encoded) * 2 + items * 64 + tools * 512
+
+
+def test_the_input_bound_covers_payload_items_and_tools() -> None:
+    payload = {"messages": [{"role": "user", "content": "Check policy."}], "tools": []}
+    bound = input_upper_bound(payload, items=1, tools=0)
+    encoded = json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    ).encode()
+
+    assert bound == expected_input_bound(payload, items=1, tools=0)
+    assert bound > len(encoded)
+    assert input_upper_bound(payload, items=2, tools=0) == bound + 64
+    assert input_upper_bound(payload, items=1, tools=1) == bound + 512
+    with pytest.raises(ValueError, match="non-negative"):
+        _ = input_upper_bound(payload, items=-1, tools=0)

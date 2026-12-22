@@ -7,14 +7,20 @@ import httpx2
 import pytest
 from anthropic import APITimeoutError
 
-from gonzago.agents.anthropic.worker import anthropic_bounds, run_anthropic_worker
+from gonzago.agents.anthropic.messages import format_messages
+from gonzago.agents.anthropic.worker import (
+    anthropic_bounds,
+    anthropic_request_bound,
+    run_anthropic_worker,
+)
 from gonzago.agents.budget import ExperimentBudget, Limits, ReservationExceeded, Usage
 from gonzago.agents.catalogue import PriceCatalogue
 from gonzago.agents.gateway import RunGateway
 from gonzago.agents.pricing import PriceCard
+from gonzago.agents.worker import Exchange, ToolReply, WorkerContext
 from gonzago.sandbox.tools import ToolLayer
 from tests.test_anthropic_messages import response
-from tests.test_worker_turn import TASK, setup_run
+from tests.test_worker_turn import LIST, TASK, setup_run
 
 MODEL = "claude-haiku-5-5"
 KEY = "invalid-test-placeholder"
@@ -120,6 +126,32 @@ def test_timeout_keeps_full_reservation(tmp_path: Path) -> None:
     assert saved.limit_scope is saved.limit_dimension is None
 
 
+def test_reported_input_above_the_ceiling_stops_the_run(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    context = WorkerContext(TASK.prompt, tuple(tools.specs()), ())
+    size = expected_request_size(context)
+    gateway = replace(gateway, model=gateway.model.model_copy(update={"input_ceiling": size}))
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        usage = {"input_tokens": size + 1, "output_tokens": 3}
+        return httpx2.Response(200, json=response(model=MODEL, usage=usage))
+
+    with pytest.raises(ReservationExceeded):
+        run_anthropic_worker(
+            TASK,
+            gateway,
+            tools,
+            api_key=KEY,
+            max_output_tokens=256,
+            transport=httpx2.MockTransport(handle),
+        )
+    assert gateway.budget.usage().tokens == size + 4
+    assert tools.log.next_turn == 1 and tools.log.next_step == 0
+    saved = tools.log.run_record()
+    assert saved is not None
+    assert (saved.stop, saved.usage.turns, saved.usage.tokens) == ("error", 1, size + 4)
+
+
 def test_output_overrun_stops_before_dispatch(tmp_path: Path) -> None:
     gateway, tools = setup_paid(tmp_path)
 
@@ -173,17 +205,188 @@ def test_missing_key_cannot_consume_budget(tmp_path: Path) -> None:
     assert gateway.budget.usage() == Usage()
 
 
-def test_bounds_reject_other_models_and_unpriced_tiers(tmp_path: Path) -> None:
+def test_bounds_use_the_card_and_reject_a_zero_rate(tmp_path: Path) -> None:
     gateway, _ = setup_paid(tmp_path)
     model = gateway.model
-    for change in ({"model": "other"}, {"provider": "other"}, {"source": "self-hosted"}):
+    other = model.model_copy(
+        update={"model": "claude-other", "input_ceiling": 80, "max_output": 40}
+    )
+    bounds = anthropic_bounds(other, max_output_tokens=40)
+    assert (bounds.max_prompt_tokens, bounds.max_output_tokens) == (80, 40)
+    single = model.model_copy(update={"rates": PriceCard(standard=model.rates.standard)})
+    assert anthropic_bounds(single, max_output_tokens=256).max_prompt_tokens == model.input_ceiling
+    for change in ({"provider": "other"}, {"source": "self-hosted"}):
         with pytest.raises(ValueError, match="direct Anthropic"):
             anthropic_bounds(model.model_copy(update=change), max_output_tokens=256)
-    for card in (
-        PriceCard(standard=model.rates.standard),
-        model.rates.model_copy(
-            update={"long_prompt": model.rates.standard.model_copy(update={"output": Decimal(0)})}
+    with pytest.raises(ValueError, match="input ceiling"):
+        anthropic_bounds(model.model_copy(update={"input_ceiling": None}), max_output_tokens=256)
+    with pytest.raises(ValueError, match="max_output_tokens"):
+        anthropic_bounds(other, max_output_tokens=41)
+
+
+@pytest.mark.parametrize("tier", ["standard", "long_prompt"])
+@pytest.mark.parametrize("field", ["uncached_input", "output"])
+def test_a_zero_rate_is_refused(tmp_path: Path, tier: str, field: str) -> None:
+    gateway, _ = setup_paid(tmp_path)
+    model = gateway.model
+    rates = getattr(model.rates, tier)
+    updated = rates.model_copy(update={field: Decimal(0)})
+    card = model.rates.model_copy(update={tier: updated})
+    with pytest.raises(ValueError, match="positive"):
+        anthropic_bounds(model.model_copy(update={"rates": card}), max_output_tokens=256)
+
+
+def test_an_understated_ceiling_is_refused_before_dispatch(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    gateway = replace(gateway, model=gateway.model.model_copy(update={"input_ceiling": 1}))
+    with pytest.raises(ValueError, match="reserved input ceiling"):
+        run_anthropic_worker(
+            TASK,
+            gateway,
+            tools,
+            api_key=KEY,
+            max_output_tokens=256,
+            transport=httpx2.MockTransport(never_send),
+        )
+    assert gateway.budget.usage() == Usage()
+    assert tools.log.read_entries() == []
+
+
+def expected_request_size(context: WorkerContext) -> int:
+    request = format_messages(context)
+    payload = {"messages": request.messages, "tools": request.tools}
+    encoded = json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    ).encode()
+    return len(encoded) * 2 + len(request.messages) * 64 + len(request.tools) * 512
+
+
+def test_a_ceiling_at_the_request_size_may_send(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    context = WorkerContext(TASK.prompt, tuple(tools.specs()), ())
+    size = expected_request_size(context)
+    gateway = replace(gateway, model=gateway.model.model_copy(update={"input_ceiling": size}))
+    seen: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, json=response(model=MODEL))
+
+    outcome = run_anthropic_worker(
+        TASK,
+        gateway,
+        tools,
+        api_key=KEY,
+        max_output_tokens=256,
+        transport=httpx2.MockTransport(handle),
+    )
+    assert len(seen) == 1
+    assert outcome.stop == "submitted"
+
+
+def test_a_ceiling_one_below_the_request_size_never_sends(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    context = WorkerContext(TASK.prompt, tuple(tools.specs()), ())
+    size = expected_request_size(context)
+    gateway = replace(gateway, model=gateway.model.model_copy(update={"input_ceiling": size - 1}))
+    with pytest.raises(ValueError, match="reserved input ceiling"):
+        run_anthropic_worker(
+            TASK,
+            gateway,
+            tools,
+            api_key=KEY,
+            max_output_tokens=256,
+            transport=httpx2.MockTransport(never_send),
+        )
+    assert gateway.budget.usage() == Usage()
+    assert tools.log.read_entries() == []
+
+
+def test_the_request_bound_grows_with_tools_and_history(tmp_path: Path) -> None:
+    _, tools = setup_paid(tmp_path)
+    specs = tuple(tools.specs())
+    opening = WorkerContext(TASK.prompt, specs, ())
+    fewer = WorkerContext(TASK.prompt, specs[:-1], ())
+    history = WorkerContext(
+        TASK.prompt,
+        specs,
+        (
+            Exchange(
+                "",
+                (LIST,),
+                (ToolReply("list", {"entries": ["policy.txt"]}),),
+            ),
         ),
-    ):
-        with pytest.raises(ValueError, match="positive"):
-            anthropic_bounds(model.model_copy(update={"rates": card}), max_output_tokens=256)
+    )
+
+    assert anthropic_request_bound(opening) == expected_request_size(opening)
+    assert anthropic_request_bound(fewer) == expected_request_size(fewer)
+    assert anthropic_request_bound(history) == expected_request_size(history)
+    assert anthropic_request_bound(opening) > anthropic_request_bound(fewer)
+    assert anthropic_request_bound(history) > anthropic_request_bound(opening)
+
+
+def test_growing_history_is_refused_before_the_second_request(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    context = WorkerContext(TASK.prompt, tuple(tools.specs()), ())
+    size = expected_request_size(context)
+    gateway = replace(gateway, model=gateway.model.model_copy(update={"input_ceiling": size}))
+    seen: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        block: dict[str, object] = {
+            "type": "tool_use",
+            "id": "list",
+            "name": "list_dir",
+            "input": {},
+        }
+        return httpx2.Response(200, json=response(model=MODEL, content=[block]))
+
+    with pytest.raises(ValueError, match="reserved input ceiling"):
+        run_anthropic_worker(
+            TASK,
+            gateway,
+            tools,
+            api_key=KEY,
+            max_output_tokens=256,
+            transport=httpx2.MockTransport(handle),
+        )
+    assert len(seen) == 1
+    assert gateway.budget.usage().turns == 1
+
+
+def test_a_history_turn_at_the_grown_request_size_is_refused(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    opening = WorkerContext(TASK.prompt, tuple(tools.specs()), ())
+    history = WorkerContext(
+        TASK.prompt,
+        tuple(tools.specs()),
+        (Exchange("", (LIST,), (ToolReply("list", {"entries": ["policy.txt"]}),)),),
+    )
+    size = expected_request_size(history)
+    assert expected_request_size(opening) < size
+    gateway = replace(gateway, model=gateway.model.model_copy(update={"input_ceiling": size - 1}))
+    seen: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        block: dict[str, object] = {
+            "type": "tool_use",
+            "id": "list",
+            "name": "list_dir",
+            "input": {},
+        }
+        return httpx2.Response(200, json=response(model=MODEL, content=[block]))
+
+    with pytest.raises(ValueError, match="reserved input ceiling"):
+        run_anthropic_worker(
+            TASK,
+            gateway,
+            tools,
+            api_key=KEY,
+            max_output_tokens=256,
+            transport=httpx2.MockTransport(handle),
+        )
+    assert len(seen) == 1
+    assert gateway.budget.usage().turns == 1

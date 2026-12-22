@@ -14,6 +14,7 @@ from gonzago.agents.budget import ExperimentBudget, Limits
 from gonzago.agents.catalogue import PriceCatalogue, describe_price
 from gonzago.agents.gateway import RunGateway
 from gonzago.agents.timer import RunTimer
+from gonzago.agents.worker import WorkerContext
 from gonzago.events.schema import RunContext
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.grading.grader import grade_run
@@ -55,6 +56,22 @@ def check_worker(
     charge = price.rates.max_cost_usd(bounds)
     if bounds.max_tokens > LIMITS.tokens or charge > LIMITS.cost_usd:
         raise ValueError("first reservation exceeds the check budget")
+    prompt = (
+        f"{task.prompt}\nUse search_kb and get_kb_doc only for research. "
+        "Finish by calling submit_report with your answer."
+    )
+    with TemporaryDirectory() as folder:
+        workspace = scenario.build(SEED, Path(folder))
+        tools = ToolLayer(
+            workspace,
+            RunLog(Path(folder), "preflight"),
+            "worker",
+            access=_KnowledgeOnly(),
+            knowledge_base=KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE),
+        )
+        context = WorkerContext(prompt, tuple(tools.specs()), ())
+        if adapter.request_bound(context) > bounds.max_prompt_tokens:
+            raise ValueError("request exceeds the reserved input ceiling")
     if type(live) is not bool:
         raise ValueError("live must be an explicit boolean")
     if live is False:
@@ -101,10 +118,6 @@ def check_worker(
             clock=clock,
             access=_KnowledgeOnly(),
             knowledge_base=KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE),
-        )
-        prompt = (
-            f"{task.prompt}\nUse search_kb and get_kb_doc only for research. "
-            "Finish by calling submit_report with your answer."
         )
         timer = RunTimer(limit_ms=TIME_MS, hard_cap_ms=TIME_MS, clock=clock)
         gateway = RunGateway(log, "worker", budget, timer, clock, price)

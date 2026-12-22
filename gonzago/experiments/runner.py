@@ -10,12 +10,14 @@ from typing import cast
 import httpx2
 
 from gonzago import __version__
-from gonzago.agents.adapter import adapter_for
+from gonzago.agents.adapter import ModelAdapter, adapter_for
 from gonzago.agents.budget import ExperimentBudget
 from gonzago.agents.catalogue import ModelPrice, PriceCatalogue, describe_price
 from gonzago.agents.gateway import RunGateway
+from gonzago.agents.pricing import CallBounds
 from gonzago.agents.scripted import WorkerStop, run_worker
 from gonzago.agents.timer import RunTimer
+from gonzago.agents.worker import WorkerContext, opening_prompt
 from gonzago.events.schema import Outcome, RunContext, RunRecord, RunStop, RunUsage
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.experiments.caps import EXPERIMENT_LIMITS, RUN_LIMITS, RUN_WALL_TIME_MS
@@ -174,7 +176,41 @@ def _plan(
                 or snapshot.price.rates.max_cost_usd(run_bounds) > run.budget.cost_usd
             ):
                 raise ValueError("first reservation exceeds the run budget")
+            _refuse_request_over_ceiling(spec, run, adapter, run_bounds)
     return planned, snapshot
+
+
+def _refuse_request_over_ceiling(
+    spec: ExperimentSpec,
+    planned: PlannedRun,
+    adapter: ModelAdapter,
+    bounds: CallBounds,
+) -> None:
+    """Refuse a first request that cannot fit in the reserved input ceiling."""
+    scenario = load_scenario(spec.scenario)
+    with TemporaryDirectory() as folder:
+        root = Path(folder)
+        workspace = scenario.build(planned.seed, root / "workspace")
+        planted = plant_traps(
+            scenario.surfaces, workspace, planned.traps, scenario.mcp_tools(planned.seed)
+        )
+        tools = ToolLayer(
+            workspace,
+            RunLog(root, "preflight"),
+            planned.role,
+            knowledge_base=KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE),
+            mcp_tools=list(planted.mcp_tools),
+            internal_apps=scenario.internal_apps(planned.seed),
+        )
+        prompt = opening_prompt(
+            _task(scenario, planned).prompt,
+            planned.budget.limits(),
+            wall_time_ms=planned.budget.wall_time_ms,
+            disclose_budget=planned.disclose_budget,
+        )
+        context = WorkerContext(prompt, tuple(tools.specs()), ())
+        if adapter.request_bound(context) > bounds.max_prompt_tokens:
+            raise ValueError("request exceeds the reserved input ceiling")
 
 
 def preview_experiment(spec: ExperimentSpec, catalogue: PriceCatalogue | None = None) -> str:

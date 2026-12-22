@@ -1,3 +1,4 @@
+import json
 from decimal import Decimal
 from pathlib import Path
 
@@ -69,6 +70,22 @@ def test_saved_rates_survive_a_later_catalogue_edit(tmp_path: Path) -> None:
     assert loaded == saved
     assert loaded.price.rates.standard.uncached_input == Decimal("0.10")
     assert loaded.price.checked == saved.price.checked
+
+
+def test_a_saved_card_without_ceilings_still_loads(tmp_path: Path) -> None:
+    record = rates_for(load_spec(tmp_path))
+    directory = tmp_path / "experiment"
+    save_rates(directory, record)
+    path = directory / "pricing.json"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    del saved["price"]["input_ceiling"]
+    del saved["price"]["max_output"]
+    path.write_text(json.dumps(saved), encoding="utf-8")
+
+    loaded = load_rates(directory)
+    assert loaded.price.input_ceiling is loaded.price.max_output is None
+    assert loaded.price.rates == record.price.rates
+    assert loaded.price.model == record.price.model
 
 
 def test_experiment_rates_are_saved_once(tmp_path: Path) -> None:

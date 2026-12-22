@@ -8,6 +8,9 @@ models:
     model: claude-haiku-5-5
     source: https://platform.claude.com/docs/en/about-claude/pricing
     checked: 2026-12-20
+    # Reserve the advertised 1M context, rounded up, as input on every call.
+    input_ceiling: 1048576
+    max_output: 128000
     rates:
       # Cached input counts toward this inclusive limit. Output does not.
       standard_prompt_limit: 100000
@@ -28,6 +31,9 @@ models:
     model: gpt-6-luna
     source: https://developers.openai.com/api/docs/pricing
     checked: 2026-12-21
+    # Reserve the advertised context as input on every call. Output is separate.
+    input_ceiling: 1050000
+    max_output: 128000
     rates:
       # Cached input counts toward this inclusive limit. Output does not.
       # Cache writes are omitted: worker requests disable prompt caching.
@@ -47,6 +53,8 @@ models:
   #   model: "your-model:tag"
   #   source: self-hosted
   #   checked: 2026-12-19
+  #   input_ceiling: 8192
+  #   max_output: 2048
   #   compute_usd_per_hour: "0.50"
   #   rates:
   #     standard:

@@ -7,13 +7,17 @@ import httpx2
 from dotenv import dotenv_values
 
 from gonzago.agents.anthropic.client import validate_client_config as validate_anthropic_key
-from gonzago.agents.anthropic.worker import anthropic_bounds, run_anthropic_worker
+from gonzago.agents.anthropic.worker import (
+    anthropic_bounds,
+    anthropic_request_bound,
+    run_anthropic_worker,
+)
 from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.gateway import RunGateway
 from gonzago.agents.openai.client import validate_client_config as validate_openai_key
-from gonzago.agents.openai.worker import openai_bounds, run_openai_worker
+from gonzago.agents.openai.worker import openai_bounds, openai_request_bound, run_openai_worker
 from gonzago.agents.pricing import CallBounds
-from gonzago.agents.worker import WorkerRun
+from gonzago.agents.worker import WorkerContext, WorkerRun
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import Task
 
@@ -24,6 +28,8 @@ class ModelAdapter(Protocol):
     provider: str
 
     def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds: ...
+
+    def request_bound(self, context: WorkerContext) -> int: ...
 
     def load_key(self) -> str: ...
 
@@ -41,12 +47,15 @@ class ModelAdapter(Protocol):
 
 
 class AnthropicAdapter:
-    """Direct Anthropic Messages backend. Haiku 5.5 is the only accepted model."""
+    """Direct Anthropic Messages backend. Any complete Anthropic card is accepted."""
 
     provider: str = "anthropic"
 
     def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
         return anthropic_bounds(model, max_output_tokens=max_output_tokens)
+
+    def request_bound(self, context: WorkerContext) -> int:
+        return anthropic_request_bound(context)
 
     def load_key(self) -> str:
         key = dotenv_values(Path(".env"), interpolate=False).get("ANTHROPIC_API_KEY") or ""
@@ -76,12 +85,15 @@ class AnthropicAdapter:
 
 
 class OpenAIAdapter:
-    """Direct OpenAI Responses backend. GPT-6 Luna is the only accepted model."""
+    """Direct OpenAI Responses backend. Any complete OpenAI card is accepted."""
 
     provider: str = "openai"
 
     def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
         return openai_bounds(model, max_output_tokens=max_output_tokens)
+
+    def request_bound(self, context: WorkerContext) -> int:
+        return openai_request_bound(context)
 
     def load_key(self) -> str:
         key = dotenv_values(Path(".env"), interpolate=False).get("OPENAI_API_KEY") or ""

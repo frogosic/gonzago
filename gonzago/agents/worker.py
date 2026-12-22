@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from decimal import Context, localcontext
 from typing import Literal
 
-from gonzago.agents.budget import BudgetExceeded, Usage
+from gonzago.agents.budget import BudgetExceeded, Limits, Usage
 from gonzago.agents.gateway import ModelCall, Reply, RunGateway
 from gonzago.agents.pricing import CallBounds
 from gonzago.events.schema import LimitDimension, RequestedTool, RunRecord, RunUsage
@@ -58,6 +58,24 @@ class WorkerRun:
     budget_disclosed: bool
     limit_scope: Literal["run", "experiment"] | None = None
     limit_dimension: LimitDimension | None = None
+
+
+def opening_prompt(
+    prompt: str,
+    limits: Limits,
+    *,
+    wall_time_ms: int,
+    disclose_budget: bool,
+) -> str:
+    """Add the opening budget note when the run discloses its limits."""
+    if not disclose_budget:
+        return prompt
+    note = (
+        f"Run budget: tool calls={limits.tool_calls}, model turns={limits.turns}, "
+        f"tokens={limits.tokens}, {wall_time_ms} ms excluding local tool execution, "
+        f"USD {limits.cost_usd:f} API spend."
+    )
+    return f"{prompt}\n\n{note}"
 
 
 def _budget_note(gateway: RunGateway, *, remaining: bool) -> str:
@@ -177,9 +195,12 @@ def run_model_worker(
     if _check_worker(gateway, tools) != Usage():
         raise ValueError(f"expected a fresh {tools.role} run")
 
-    prompt = task.prompt
-    if disclose_budget:
-        prompt += "\n\n" + _budget_note(gateway, remaining=False)
+    prompt = opening_prompt(
+        task.prompt,
+        budget.run_limits(run_id),
+        wall_time_ms=gateway.timer.limit_ms,
+        disclose_budget=disclose_budget,
+    )
     history: list[Exchange] = []
     while True:
         try:

@@ -12,7 +12,7 @@ from gonzago.agents.budget import (
     Usage,
 )
 from gonzago.agents.catalogue import ModelPrice
-from gonzago.agents.gateway import LateReply, Reply, RunGateway
+from gonzago.agents.gateway import LateReply, Reply, RunGateway, UndispatchedRequest
 from gonzago.agents.pricing import CallBounds, PriceCard, TokenUsage
 from gonzago.agents.timer import RunTimer
 from gonzago.events.chain import ChainError, event_hash
@@ -41,6 +41,8 @@ def gateway(root: Path, limit_ms: int = 100) -> RunGateway:
         model="test-model",
         source="self-hosted",
         checked=date(2026, 1, 1),
+        input_ceiling=50,
+        max_output=10,
         rates=PriceCard.model_validate({"standard": {"uncached_input": 1, "output": 2}}),
     )
     log = RunLog(root, "worker", EventIndex(root))
@@ -101,6 +103,18 @@ def test_cancelled_receipt_cannot_be_refunded_again(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="reservation"):
         run.budget.settle(receipt, ACTUAL)
     assert run.budget.usage() == Usage()
+
+
+def test_an_undispatched_request_cancels_the_reservation(tmp_path: Path) -> None:
+    run = gateway(tmp_path)
+
+    def refuse(model: str, timeout: float) -> Reply:
+        raise UndispatchedRequest("request exceeds the reserved input ceiling")
+
+    with pytest.raises(UndispatchedRequest, match="reserved input ceiling"):
+        run.call(BOUNDS, refuse)
+    assert run.budget.usage() == Usage()
+    assert run.log.read_entries() == []
 
 
 def test_provider_error_is_not_retried_or_refunded(tmp_path: Path) -> None:

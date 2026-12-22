@@ -31,12 +31,27 @@ def test_an_unknown_provider_is_refused(provider: str) -> None:
         _ = adapter_for(provider)
 
 
-def test_anthropic_bounds_still_require_haiku() -> None:
-    adapter = adapter_for("anthropic")
-    model = PriceCatalogue.load().lookup("anthropic", MODEL)
+@pytest.mark.parametrize(
+    ("provider", "model_id", "message"),
+    [
+        ("anthropic", MODEL, "direct Anthropic"),
+        ("openai", "gpt-6-luna", "direct OpenAI"),
+    ],
+)
+def test_bounds_follow_any_complete_card_for_that_provider(
+    provider: str, model_id: str, message: str
+) -> None:
+    card = PriceCatalogue.load().lookup(provider, model_id)
+    other = card.model_copy(update={"model": "other-model", "input_ceiling": 80, "max_output": 40})
+    bounds = adapter_for(provider).bounds(other, max_output_tokens=40)
 
-    with pytest.raises(ValueError, match="direct Anthropic"):
-        _ = adapter.bounds(model.model_copy(update={"model": "other"}), max_output_tokens=256)
+    assert (bounds.max_prompt_tokens, bounds.max_output_tokens) == (80, 40)
+    with pytest.raises(ValueError, match="max_output_tokens"):
+        _ = adapter_for(provider).bounds(other, max_output_tokens=41)
+    with pytest.raises(ValueError, match=message):
+        _ = adapter_for(provider).bounds(
+            other.model_copy(update={"source": "self-hosted"}), max_output_tokens=40
+        )
 
 
 def test_load_key_reads_dotenv_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -49,14 +64,6 @@ def test_load_key_reads_dotenv_only(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     _ = (tmp_path / ".env").write_text('ANTHROPIC_API_KEY="invalid-test-placeholder"\n')
     assert adapter.load_key() == "invalid-test-placeholder"
-
-
-def test_openai_bounds_still_require_luna() -> None:
-    adapter = adapter_for("openai")
-    model = PriceCatalogue.load().lookup("openai", "gpt-6-luna")
-
-    with pytest.raises(ValueError, match="direct OpenAI"):
-        _ = adapter.bounds(model.model_copy(update={"model": "other"}), max_output_tokens=256)
 
 
 def test_openai_load_key_reads_dotenv_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

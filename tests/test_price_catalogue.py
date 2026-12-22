@@ -17,6 +17,8 @@ ENTRY = """\
     model: small:1
     source: https://example.com/pricing
     checked: 2026-12-01
+    input_ceiling: 8192
+    max_output: 2048
     rates:
       standard:
         uncached_input: "0.15"
@@ -36,6 +38,7 @@ def test_bundled_haiku_rates_and_source() -> None:
     entry = catalogue.lookup("anthropic", HAIKU)
     assert str(entry.source) == "https://platform.claude.com/docs/en/about-claude/pricing"
     assert entry.checked == date(2026, 12, 20)
+    assert (entry.input_ceiling, entry.max_output) == (1_048_576, 128_000)
     assert entry.rates.standard_prompt_limit == 100_000
     assert entry.rates.standard == Rates(
         uncached_input=Decimal("0.10"),
@@ -64,6 +67,7 @@ def test_bundled_luna_rates_and_source() -> None:
     entry = catalogue.lookup("openai", LUNA)
     assert str(entry.source) == "https://developers.openai.com/api/docs/pricing"
     assert entry.checked == date(2026, 12, 21)
+    assert (entry.input_ceiling, entry.max_output) == (1_050_000, 128_000)
     assert entry.rates.standard_prompt_limit == 272_000
     assert entry.rates.standard == Rates(
         uncached_input=Decimal("0.10"),
@@ -110,6 +114,71 @@ def test_custom_catalogue_is_authoritative_and_provider_specific(tmp_path: Path)
         _ = catalogue.lookup("anthropic", HAIKU)
 
 
+OPENAI_PAIR = """\
+  - provider: openai
+    model: gpt-test-a
+    source: https://example.com/pricing
+    checked: 2026-12-22
+    input_ceiling: 20000
+    max_output: 512
+    rates:
+      standard_prompt_limit: 272000
+      standard:
+        uncached_input: "0.10"
+        output: "0.50"
+        cache_read: "0.01"
+      long_prompt:
+        uncached_input: "0.20"
+        output: "0.75"
+        cache_read: "0.02"
+  - provider: openai
+    model: gpt-test-b
+    source: https://example.com/pricing
+    checked: 2026-12-22
+    input_ceiling: 40000
+    max_output: 512
+    rates:
+      standard_prompt_limit: 272000
+      standard:
+        uncached_input: "0.30"
+        output: "0.60"
+        cache_read: "0.03"
+      long_prompt:
+        uncached_input: "0.40"
+        output: "0.90"
+        cache_read: "0.04"
+"""
+
+
+def test_one_file_can_add_two_models_for_one_provider(tmp_path: Path) -> None:
+    path = tmp_path / "custom.yaml"
+    _ = path.write_text(HEADER + OPENAI_PAIR, encoding="utf-8")
+    catalogue = PriceCatalogue.load_with_overlay(path)
+    first = catalogue.lookup("openai", "gpt-test-a")
+    second = catalogue.lookup("openai", "gpt-test-b")
+
+    assert (first.input_ceiling, first.max_output) == (20_000, 512)
+    assert first.rates.standard.uncached_input == Decimal("0.10")
+    assert (second.input_ceiling, second.max_output) == (40_000, 512)
+    assert second.rates.standard.uncached_input == Decimal("0.30")
+    assert catalogue.lookup("openai", LUNA).input_ceiling == 1_050_000
+    assert catalogue.lookup("anthropic", HAIKU).input_ceiling == 1_048_576
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("    input_ceiling: 8192\n", ""),
+        ("    max_output: 2048\n", ""),
+        ("input_ceiling: 8192", "input_ceiling: 0"),
+        ("max_output: 2048", "max_output: 0"),
+    ],
+)
+def test_a_card_needs_positive_ceilings(tmp_path: Path, old: str, new: str) -> None:
+    with pytest.raises(ValidationError):
+        load(tmp_path, (HEADER + ENTRY).replace(old, new, 1))
+
+
 def test_a_user_file_merges_over_the_bundled_catalogue(tmp_path: Path) -> None:
     path = tmp_path / "custom.yaml"
     _ = path.write_text(HEADER + ENTRY, encoding="utf-8")
@@ -131,6 +200,8 @@ def test_a_user_file_replaces_a_matching_bundled_model(tmp_path: Path) -> None:
     model: claude-haiku-5-5
     source: https://example.com/pricing
     checked: 2026-12-21
+    input_ceiling: 1048576
+    max_output: 128000
     rates:
       standard:
         uncached_input: "9.99"
@@ -206,6 +277,8 @@ LOCAL = """\
     model: "local:1"
     source: self-hosted
     checked: 2026-12-19
+    input_ceiling: 8192
+    max_output: 2048
     rates:
       standard:
         uncached_input: 0

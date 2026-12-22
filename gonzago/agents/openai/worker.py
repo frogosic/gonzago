@@ -3,32 +3,41 @@
 import httpx2
 
 from gonzago.agents.catalogue import ModelPrice
-from gonzago.agents.gateway import Reply, RunGateway
+from gonzago.agents.gateway import Reply, RunGateway, UndispatchedRequest
 from gonzago.agents.openai.client import responses_client, validate_client_config
 from gonzago.agents.openai.messages import format_request, parse_reply
-from gonzago.agents.pricing import CallBounds
+from gonzago.agents.pricing import CallBounds, input_upper_bound
 from gonzago.agents.worker import PreparedTurn, WorkerContext, WorkerRun, run_model_worker
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import Task
 
-# https://developers.openai.com/api/docs/models/gpt-6-luna
-# Reserve the advertised 1,050,000-token context as input, separately from output.
-_MODEL = "gpt-6-luna"
-_INPUT_CEILING = 1_050_000
-_MAX_OUTPUT = 128_000
+
+def openai_request_bound(context: WorkerContext) -> int:
+    """Bound the formatted Responses request, including tools and history."""
+    request = format_request(context)
+    return input_upper_bound(
+        {"input": request.input, "tools": request.tools},
+        items=len(request.input),
+        tools=len(request.tools),
+    )
 
 
 def openai_bounds(model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
-    """Preflight the same uncached reservation used for every worker turn."""
-    if model.provider != "openai" or model.model != _MODEL or model.source == "self-hosted":
-        raise ValueError("expected direct OpenAI pricing for GPT-6 Luna")
-    if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= _MAX_OUTPUT:
-        raise ValueError(f"max_output_tokens must be an integer from 1 to {_MAX_OUTPUT}")
-    for rates in (model.rates.standard, model.rates.long_prompt):
-        if rates is None or not rates.uncached_input or not rates.output:
-            raise ValueError("positive standard and long-prompt rates are required")
+    """Reserve the card's input ceiling. Output cannot exceed the card's maximum."""
+    ceiling, maximum = model.input_ceiling, model.max_output
+    if model.provider != "openai" or model.source == "self-hosted":
+        raise ValueError("expected direct OpenAI pricing")
+    if ceiling is None or maximum is None:
+        raise ValueError("a model card needs an input ceiling and a maximum output")
+    if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= maximum:
+        raise ValueError(f"max_output_tokens must be an integer from 1 to {maximum}")
+    tiers = [model.rates.standard]
+    if model.rates.long_prompt is not None:
+        tiers.append(model.rates.long_prompt)
+    if any(not tier.uncached_input or not tier.output for tier in tiers):
+        raise ValueError("positive input and output rates are required")
     return CallBounds(
-        max_prompt_tokens=_INPUT_CEILING,
+        max_prompt_tokens=ceiling,
         max_output_tokens=max_output_tokens,
         cache_categories=frozenset(),
     )
@@ -52,6 +61,8 @@ def run_openai_worker(
         request = format_request(context)
 
         def send(model: str, timeout: float) -> Reply:
+            if openai_request_bound(context) > bounds.max_prompt_tokens:
+                raise UndispatchedRequest("request exceeds the reserved input ceiling")
             with responses_client(api_key=api_key, timeout=timeout, transport=transport) as client:
                 response = client.responses.create(
                     model=model,

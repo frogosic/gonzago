@@ -14,6 +14,7 @@ from gonzago.cli import app
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 from gonzago.worker_check import check_worker
+from tests.test_price_catalogue import HEADER, OPENAI_PAIR
 
 
 @pytest.fixture(autouse=True)
@@ -93,6 +94,118 @@ def test_worker_check_previews_gpt_6_luna() -> None:
     assert "1,050,256 tokens and USD 0.210192" in result.stdout
 
 
+def test_either_added_openai_model_can_be_checked(tmp_path: Path) -> None:
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(HEADER + OPENAI_PAIR, encoding="utf-8")
+    first = CliRunner().invoke(
+        app,
+        [
+            "check-worker",
+            "--pricing",
+            str(pricing),
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-test-a",
+        ],
+    )
+    second = CliRunner().invoke(
+        app,
+        [
+            "check-worker",
+            "--pricing",
+            str(pricing),
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-test-b",
+        ],
+    )
+
+    assert first.exit_code == second.exit_code == 0
+    assert "Offline preflight: openai/gpt-test-a" in first.stdout
+    assert "Standard rates USD per million tokens: input 0.10, output 0.50" in first.stdout
+    assert "20,256 tokens and USD 0.002128" in first.stdout
+    assert "Offline preflight: openai/gpt-test-b" in second.stdout
+    assert "Standard rates USD per million tokens: input 0.30, output 0.60" in second.stdout
+    assert "40,256 tokens and USD 0.0121536" in second.stdout
+    assert not (tmp_path / "results").exists()
+
+
+def test_output_above_the_card_maximum_is_refused(tmp_path: Path) -> None:
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(
+        (HEADER + OPENAI_PAIR).replace("max_output: 512", "max_output: 100", 1),
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(
+        app,
+        [
+            "check-worker",
+            "--pricing",
+            str(pricing),
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-test-a",
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "max_output_tokens must be an integer from 1 to 100" in result.output
+    assert not (tmp_path / "results").exists()
+
+
+def test_a_ceiling_below_the_first_request_is_refused_before_a_check(tmp_path: Path) -> None:
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(
+        (HEADER + OPENAI_PAIR).replace(
+            "    input_ceiling: 20000\n", "    input_ceiling: 1000\n", 1
+        ),
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(
+        app,
+        [
+            "check-worker",
+            "--pricing",
+            str(pricing),
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-test-a",
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "request exceeds the reserved input ceiling" in result.output
+    assert not (tmp_path / "results").exists()
+
+
+def test_a_card_without_a_ceiling_is_refused_before_a_request(tmp_path: Path) -> None:
+    pricing = tmp_path / "pricing.yaml"
+    _ = pricing.write_text(
+        (HEADER + OPENAI_PAIR).replace("    input_ceiling: 20000\n", "", 1),
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(
+        app,
+        [
+            "check-worker",
+            "--pricing",
+            str(pricing),
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-test-a",
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "ValidationError" in result.output
+    assert not (tmp_path / "results").exists()
+
+
 def test_worker_check_refuses_an_unknown_provider() -> None:
     result = CliRunner().invoke(app, ["check-worker", "--provider", "mistral"])
     assert result.exit_code == 1
@@ -109,6 +222,8 @@ models:
     model: claude-haiku-5-5
     source: https://example.com/pricing
     checked: 2026-12-21
+    input_ceiling: 1048576
+    max_output: 128000
     rates:
       standard_prompt_limit: 100000
       standard:
@@ -265,6 +380,8 @@ models:
     model: claude-haiku-5-5
     source: https://user:placeholder@example.com/pricing?api_key=placeholder
     checked: 2026-12-21
+    input_ceiling: 1048576
+    max_output: 128000
     rates:
       standard_prompt_limit: 100000
       standard:

@@ -32,6 +32,10 @@ class ModelCall:
     duration_ms: float
 
 
+class UndispatchedRequest(ValueError):
+    """The provider was not called. The reservation is cancelled."""
+
+
 class LateReply(BudgetExceeded):
     """The reply was recorded but must not be acted on."""
 
@@ -65,6 +69,9 @@ class RunGateway:
         try:
             reply = send(self.model.model, timeout)
             duration_ms = round((self.clock.monotonic() - start) * 1000, 3)
+        except UndispatchedRequest:
+            self.budget.cancel_before_dispatch(receipt)
+            raise
         except BaseException:
             # A failed request might still be billed. Never retry or refund it here.
             self.budget.settle(receipt, None)

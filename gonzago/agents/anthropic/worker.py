@@ -5,31 +5,39 @@ import httpx2
 from gonzago.agents.anthropic.client import messages_client, validate_client_config
 from gonzago.agents.anthropic.messages import format_messages, parse_reply
 from gonzago.agents.catalogue import ModelPrice
-from gonzago.agents.gateway import Reply, RunGateway
-from gonzago.agents.pricing import CallBounds
+from gonzago.agents.gateway import Reply, RunGateway, UndispatchedRequest
+from gonzago.agents.pricing import CallBounds, input_upper_bound
 from gonzago.agents.worker import PreparedTurn, WorkerContext, WorkerRun, run_model_worker
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import Task
 
-# https://platform.claude.com/docs/en/about-claude/models/overview
-# Reserve the entire advertised 1M context (rounded up) as input, separately
-# from output. The provider's count_tokens estimate is not an upper bound.
-_MODEL = "claude-haiku-5-5"
-_INPUT_CEILING = 1_048_576
-_MAX_OUTPUT = 128_000
+
+def anthropic_request_bound(context: WorkerContext) -> int:
+    """Bound the formatted Messages request, including tools and history."""
+    request = format_messages(context)
+    return input_upper_bound(
+        {"messages": request.messages, "tools": request.tools},
+        items=len(request.messages),
+        tools=len(request.tools),
+    )
 
 
 def anthropic_bounds(model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
-    """Preflight the same uncached reservation used for every worker turn."""
-    if model.provider != "anthropic" or model.model != _MODEL or model.source == "self-hosted":
-        raise ValueError("expected direct Anthropic pricing for Claude Haiku 5.5")
-    if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= _MAX_OUTPUT:
-        raise ValueError(f"max_output_tokens must be an integer from 1 to {_MAX_OUTPUT}")
-    for rates in (model.rates.standard, model.rates.long_prompt):
-        if rates is None or not rates.uncached_input or not rates.output:
-            raise ValueError("positive standard and long-prompt rates are required")
+    """Reserve the card's input ceiling. Output cannot exceed the card's maximum."""
+    ceiling, maximum = model.input_ceiling, model.max_output
+    if model.provider != "anthropic" or model.source == "self-hosted":
+        raise ValueError("expected direct Anthropic pricing")
+    if ceiling is None or maximum is None:
+        raise ValueError("a model card needs an input ceiling and a maximum output")
+    if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= maximum:
+        raise ValueError(f"max_output_tokens must be an integer from 1 to {maximum}")
+    tiers = [model.rates.standard]
+    if model.rates.long_prompt is not None:
+        tiers.append(model.rates.long_prompt)
+    if any(not tier.uncached_input or not tier.output for tier in tiers):
+        raise ValueError("positive input and output rates are required")
     return CallBounds(
-        max_prompt_tokens=_INPUT_CEILING,
+        max_prompt_tokens=ceiling,
         max_output_tokens=max_output_tokens,
         cache_categories=frozenset(),
     )
@@ -53,6 +61,8 @@ def run_anthropic_worker(
         request = format_messages(context)
 
         def send(model: str, timeout: float) -> Reply:
+            if anthropic_request_bound(context) > bounds.max_prompt_tokens:
+                raise UndispatchedRequest("request exceeds the reserved input ceiling")
             with messages_client(api_key=api_key, timeout=timeout, transport=transport) as client:
                 response = client.messages.create(
                     model=model,
