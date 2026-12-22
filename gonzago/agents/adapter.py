@@ -14,6 +14,8 @@ from gonzago.agents.anthropic.worker import (
 )
 from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.gateway import RunGateway
+from gonzago.agents.gemini.client import validate_client_config as validate_gemini_key
+from gonzago.agents.gemini.worker import gemini_bounds, gemini_request_bound, run_gemini_worker
 from gonzago.agents.mistral.client import validate_client_config as validate_mistral_key
 from gonzago.agents.mistral.worker import mistral_bounds, mistral_request_bound, run_mistral_worker
 from gonzago.agents.openai.client import validate_client_config as validate_openai_key
@@ -162,10 +164,49 @@ class MistralAdapter:
         )
 
 
+class GeminiAdapter:
+    """Direct Gemini Interactions backend. Any complete Gemini card is accepted."""
+
+    provider: str = "gemini"
+
+    def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
+        return gemini_bounds(model, max_output_tokens=max_output_tokens)
+
+    def request_bound(self, context: WorkerContext) -> int:
+        return gemini_request_bound(context)
+
+    def load_key(self) -> str:
+        key = dotenv_values(Path(".env"), interpolate=False).get("GEMINI_API_KEY") or ""
+        validate_gemini_key(key)
+        return key
+
+    def run_worker(
+        self,
+        task: Task,
+        gateway: RunGateway,
+        tools: ToolLayer,
+        *,
+        api_key: str,
+        max_output_tokens: int,
+        disclose_budget: bool = False,
+        transport: httpx2.MockTransport | None = None,
+    ) -> WorkerRun:
+        return run_gemini_worker(
+            task,
+            gateway,
+            tools,
+            api_key=api_key,
+            max_output_tokens=max_output_tokens,
+            disclose_budget=disclose_budget,
+            transport=transport,
+        )
+
+
 _ADAPTERS: dict[str, ModelAdapter] = {
     "anthropic": AnthropicAdapter(),
     "openai": OpenAIAdapter(),
     "mistral": MistralAdapter(),
+    "gemini": GeminiAdapter(),
 }
 
 

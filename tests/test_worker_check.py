@@ -220,10 +220,23 @@ def test_worker_check_previews_mistral_small_4() -> None:
     assert "262,400 tokens and USD 0.0394752" in result.stdout
 
 
+def test_worker_check_previews_gemini_flash_lite() -> None:
+    result = CliRunner().invoke(
+        app, ["check-worker", "--provider", "gemini", "--model", "gemini-3.5-flash-lite"]
+    )
+    assert result.exit_code == 0
+    assert "Offline preflight: gemini/gemini-3.5-flash-lite" in result.stdout
+    assert (
+        "Standard rates USD per million tokens: input 0.30, output 2.50, cache read 0.03"
+        in result.stdout
+    )
+    assert "1,048,832 tokens and USD 0.3152128" in result.stdout
+
+
 def test_worker_check_refuses_an_unknown_provider() -> None:
-    result = CliRunner().invoke(app, ["check-worker", "--provider", "gemini"])
+    result = CliRunner().invoke(app, ["check-worker", "--provider", "local"])
     assert result.exit_code == 1
-    assert "unknown provider gemini" in result.output
+    assert "unknown provider local" in result.output
 
 
 def test_worker_check_pricing_flag_merges_over_the_bundled_catalogue(tmp_path: Path) -> None:

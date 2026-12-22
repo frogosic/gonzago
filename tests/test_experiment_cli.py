@@ -280,10 +280,10 @@ def test_a_model_flag_without_rates_is_refused(tmp_path: Path) -> None:
 
 
 def test_a_provider_flag_for_an_unknown_backend_is_refused(tmp_path: Path) -> None:
-    result = CliRunner().invoke(app, ["run", str(write(tmp_path, LLM)), "--provider", "gemini"])
+    result = CliRunner().invoke(app, ["run", str(write(tmp_path, LLM)), "--provider", "local"])
 
     assert result.exit_code == 1
-    assert "unknown provider gemini" in result.output
+    assert "unknown provider local" in result.output
     assert not (tmp_path / "results").exists()
 
 
@@ -311,6 +311,20 @@ def test_a_mistral_experiment_previews_offline(tmp_path: Path) -> None:
     assert result.exit_code == 0
     assert "Offline preflight: livecheck, mistral/mistral-small-2603, 1 run." in result.stdout
     assert "Standard rates USD per million tokens: input 0.15, output 0.60" in result.stdout
+    assert "Only --live contacts the selected provider." in result.stdout
+    assert not (tmp_path / "results").exists()
+
+
+def test_a_gemini_experiment_previews_offline(tmp_path: Path) -> None:
+    text = LLM.replace("provider: anthropic", "provider: gemini").replace(
+        "model: claude-haiku-5-5", "model: gemini-3.5-flash-lite"
+    )
+    _ = (tmp_path / ".env").write_bytes(b"\xff")
+    result = CliRunner().invoke(app, ["run", str(write(tmp_path, text))])
+
+    assert result.exit_code == 0
+    assert "Offline preflight: livecheck, gemini/gemini-3.5-flash-lite, 1 run." in result.stdout
+    assert "Standard rates USD per million tokens: input 0.30, output 2.50" in result.stdout
     assert "Only --live contacts the selected provider." in result.stdout
     assert not (tmp_path / "results").exists()
 
@@ -416,11 +430,11 @@ def test_a_credential_bearing_pricing_source_is_refused(tmp_path: Path) -> None:
 
 
 def test_an_unknown_provider_is_refused_before_preview(tmp_path: Path) -> None:
-    text = LLM.replace("provider: anthropic", "provider: gemini")
+    text = LLM.replace("provider: anthropic", "provider: local")
     result = CliRunner().invoke(app, ["run", str(write(tmp_path, text))])
 
     assert result.exit_code == 1
-    assert "unknown provider gemini" in result.output
+    assert "unknown provider local" in result.output
     assert not (tmp_path / "results").exists()
 
 

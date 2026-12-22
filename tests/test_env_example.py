@@ -6,6 +6,7 @@ PLACEHOLDERS = (
     "ANTHROPIC_API_KEY=replace-with-your-anthropic-key",
     "OPENAI_API_KEY=replace-with-your-openai-key",
     "MISTRAL_API_KEY=replace-with-your-mistral-key",
+    "GEMINI_API_KEY=replace-with-your-gemini-key",
 )
 
 
