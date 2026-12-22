@@ -5,7 +5,7 @@ import pytest
 
 from gonzago.events.chain import GENESIS_HASH, ChainError, event_hash
 from gonzago.events.schema import Event, PlantedTrap, RunContext, RunError, RunRecord
-from gonzago.events.store import LogError, RunLog, digest
+from gonzago.events.store import EventIndex, LogError, RunLog, digest
 
 
 def next_event(log: RunLog, result: bytes, **overrides: object) -> Event:
@@ -372,6 +372,40 @@ def test_the_run_ending_is_recorded_once(tmp_path: Path) -> None:
     with pytest.raises(LogError, match="already records its ending"):
         log.record_run(ENDING.model_copy(update={"stop": "no_report"}))
     assert log.run_record() == ENDING
+
+
+def test_the_index_records_the_hash_of_the_ending(tmp_path: Path) -> None:
+    index = EventIndex(tmp_path)
+    log = RunLog(tmp_path, "run-1", index)
+    assert index.ending("run-1") is None
+    log.record_run(ENDING)
+
+    assert index.ending("run-1") == digest(log.run_path.read_bytes())
+    index.rebuild()
+    assert index.ending("run-1") == digest(log.run_path.read_bytes())
+    assert RunLog(tmp_path, "run-1", EventIndex(tmp_path)).run_record() == ENDING
+
+
+def test_an_edited_ending_is_refused_when_the_index_has_its_hash(tmp_path: Path) -> None:
+    index = EventIndex(tmp_path)
+    log = RunLog(tmp_path, "run-1", index)
+    log.record_run(ENDING)
+    edited = ENDING.model_copy(update={"stop": "no_report"})
+    log.run_path.write_text(edited.model_dump_json())
+
+    assert RunLog(tmp_path, "run-1").run_record() == edited
+    with pytest.raises(LogError, match="does not match its recorded hash"):
+        RunLog(tmp_path, "run-1", index).run_record()
+
+
+def test_a_deleted_ending_cannot_be_recorded_again(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1", EventIndex(tmp_path))
+    log.record_run(ENDING)
+    log.run_path.unlink()
+
+    with pytest.raises(LogError, match="already records its ending"):
+        log.record_run(ENDING.model_copy(update={"stop": "no_report"}))
+    assert log.run_record() is None
 
 
 def test_a_run_ending_must_match_the_run(tmp_path: Path) -> None:
