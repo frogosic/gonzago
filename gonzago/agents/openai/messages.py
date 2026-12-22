@@ -99,11 +99,16 @@ def _usage(response: Response) -> TokenUsage:
     details = usage.input_tokens_details
     breakdown = details.cache_write_tokens_details
     if breakdown is not None and (
-        breakdown.ttl_12h_tokens + breakdown.ttl_30m_tokens != details.cache_write_tokens
+        breakdown.ttl_12h_tokens < 0
+        or breakdown.ttl_30m_tokens < 0
+        or breakdown.ttl_12h_tokens + breakdown.ttl_30m_tokens != details.cache_write_tokens
     ):
         raise ValueError("inconsistent cache write usage")
     if details.cache_write_tokens:
         raise ValueError("unexpected cache write usage")
+    reasoning = usage.output_tokens_details.reasoning_tokens
+    if reasoning < 0 or reasoning > usage.output_tokens:
+        raise ValueError("inconsistent reasoning usage")
     cached = details.cached_tokens
     if cached > usage.input_tokens:
         raise ValueError("cached tokens exceed input tokens")

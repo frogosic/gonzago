@@ -130,7 +130,7 @@ def test_timeout_keeps_full_reservation(tmp_path: Path) -> None:
     assert saved.limit_scope is saved.limit_dimension is None
 
 
-def test_truncated_tool_call_settles_reported_usage(tmp_path: Path) -> None:
+def test_truncated_completed_call_settles_reported_usage(tmp_path: Path) -> None:
     gateway, tools = setup_paid(tmp_path)
     output = [
         {
@@ -139,7 +139,7 @@ def test_truncated_tool_call_settles_reported_usage(tmp_path: Path) -> None:
             "call_id": "partial",
             "name": "submit_report",
             "arguments": '{"text":',
-            "status": "incomplete",
+            "status": "completed",
         }
     ]
 

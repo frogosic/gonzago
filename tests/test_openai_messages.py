@@ -213,6 +213,28 @@ def test_async_function_call_is_not_dispatched(tmp_path: Path) -> None:
     assert tools.log.read_entries() == []
 
 
+def test_truncated_completed_call_on_an_incomplete_response_is_not_dispatched(
+    tmp_path: Path,
+) -> None:
+    gateway, tools = setup_run(tmp_path)
+    raw = Response.model_validate(
+        response(
+            status="incomplete",
+            incomplete_details={"reason": "max_output_tokens"},
+            output=[CALL | {"arguments": '{"text":', "status": "completed"}],
+        )
+    )
+    turn = run_worker_turn(
+        gateway, tools, BOUNDS, lambda model, timeout: parse_reply(raw, expected_model=model)
+    )
+    assert not turn.results and not tools.finished
+    (entry,) = tools.log.read_entries()
+    assert isinstance(entry, ModelTurn)
+    content = tools.log.read_content(entry)
+    assert content.stop_reason == "max_tokens" and content.tool_calls == ()
+    assert entry.charged_tokens == 8
+
+
 def test_incomplete_truncated_call_is_not_dispatched(tmp_path: Path) -> None:
     gateway, tools = setup_run(tmp_path)
     raw = Response.model_validate(
@@ -335,6 +357,21 @@ def _zero_tool_usage() -> dict[str, object]:
                 }
             },
             "inconsistent cache write usage",
+        ),
+        (
+            USAGE
+            | {
+                "input_tokens_details": {
+                    "cached_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "cache_write_tokens_details": {"ttl_12h_tokens": 3, "ttl_30m_tokens": -3},
+                }
+            },
+            "inconsistent cache write usage",
+        ),
+        (
+            USAGE | {"output_tokens_details": {"reasoning_tokens": 900}},
+            "inconsistent reasoning usage",
         ),
     ],
 )
