@@ -160,6 +160,23 @@ def test_invalid_timeout_rejected(timeout: float) -> None:
         pytest.fail("accepted invalid timeout")
 
 
+def test_webhook_secret_is_not_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_WEBHOOK_SECRET", "unused-webhook-secret")
+    requests: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(200, json=response())
+
+    with responses_client(
+        api_key=PLACEHOLDER, timeout=1, transport=httpx2.MockTransport(handle)
+    ) as client:
+        send(client)
+        assert client.webhook_secret == ""
+    assert b"unused-webhook-secret" not in requests[0].content
+    assert "unused-webhook-secret" not in requests[0].headers.values()
+
+
 @pytest.mark.parametrize(
     "name",
     ["OPENAI_CUSTOM_HEADERS", "OPENAI_ADMIN_KEY", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID"],

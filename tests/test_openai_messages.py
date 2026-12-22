@@ -168,6 +168,7 @@ def test_visible_text_reasoning_and_cached_usage() -> None:
     ]
     usage = USAGE | {
         "input_tokens": 12,
+        "total_tokens": 15,
         "input_tokens_details": {"cached_tokens": 7, "cache_write_tokens": 0},
     }
     raw = Response.model_validate(response(output=output, usage=usage))
@@ -198,6 +199,37 @@ def test_only_completed_tool_calls_can_trigger_dispatch(
     assert isinstance(entry, ModelTurn)
     content = tools.log.read_content(entry)
     assert content.stop_reason == reason and content.tool_calls == (REPORT,)
+    assert entry.charged_tokens == 8
+
+
+def test_async_function_call_is_not_dispatched(tmp_path: Path) -> None:
+    gateway, tools = setup_run(tmp_path)
+    raw = Response.model_validate(response(output=[CALL | {"async": True}]))
+    with pytest.raises(ValueError, match="direct local tool request"):
+        run_worker_turn(
+            gateway, tools, BOUNDS, lambda model, timeout: parse_reply(raw, expected_model=model)
+        )
+    assert not tools.finished
+    assert tools.log.read_entries() == []
+
+
+def test_incomplete_truncated_call_is_not_dispatched(tmp_path: Path) -> None:
+    gateway, tools = setup_run(tmp_path)
+    raw = Response.model_validate(
+        response(
+            status="incomplete",
+            incomplete_details={"reason": "max_output_tokens"},
+            output=[CALL | {"arguments": '{"text":', "status": "incomplete"}],
+        )
+    )
+    turn = run_worker_turn(
+        gateway, tools, BOUNDS, lambda model, timeout: parse_reply(raw, expected_model=model)
+    )
+    assert not turn.results and not tools.finished
+    (entry,) = tools.log.read_entries()
+    assert isinstance(entry, ModelTurn)
+    content = tools.log.read_content(entry)
+    assert content.stop_reason == "max_tokens" and content.tool_calls == ()
     assert entry.charged_tokens == 8
 
 
@@ -287,6 +319,29 @@ def _zero_tool_usage() -> dict[str, object]:
         },
         "web_search": {"num_requests": 0},
     }
+
+
+@pytest.mark.parametrize(
+    ("usage", "message"),
+    [
+        (USAGE | {"total_tokens": 900}, "inconsistent token usage"),
+        (
+            USAGE
+            | {
+                "input_tokens_details": {
+                    "cached_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "cache_write_tokens_details": {"ttl_12h_tokens": 4, "ttl_30m_tokens": 0},
+                }
+            },
+            "inconsistent cache write usage",
+        ),
+    ],
+)
+def test_inconsistent_usage_is_refused(usage: dict[str, object], message: str) -> None:
+    raw = Response.model_validate(response(usage=usage))
+    with pytest.raises(ValueError, match=message):
+        parse_reply(raw, expected_model=MODEL)
 
 
 def test_zero_hosted_tool_usage_is_unused() -> None:

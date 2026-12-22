@@ -55,6 +55,7 @@ def responses_client(
         yield OpenAI(
             api_key=api_key,
             base_url=_ORIGIN,
+            webhook_secret="",
             http_client=http,
             max_retries=0,
             timeout=timeout,

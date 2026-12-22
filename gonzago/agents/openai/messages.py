@@ -94,7 +94,14 @@ def _usage(response: Response) -> TokenUsage:
     usage = response.usage
     if usage is None:
         raise ValueError("missing token usage")
+    if usage.total_tokens != usage.input_tokens + usage.output_tokens:
+        raise ValueError("inconsistent token usage")
     details = usage.input_tokens_details
+    breakdown = details.cache_write_tokens_details
+    if breakdown is not None and (
+        breakdown.ttl_12h_tokens + breakdown.ttl_30m_tokens != details.cache_write_tokens
+    ):
+        raise ValueError("inconsistent cache write usage")
     if details.cache_write_tokens:
         raise ValueError("unexpected cache write usage")
     cached = details.cached_tokens
@@ -153,7 +160,9 @@ def _stop_reason(response: Response, *, refused: bool, calls: int) -> str | None
 
 def _parse_reply(response: Response, *, expected_model: str) -> Reply:
     # The SDK normally constructs response objects without full schema validation.
-    response = Response.model_validate(response.model_dump(warnings=False), strict=True)
+    response = Response.model_validate(
+        response.model_dump(warnings=False, by_alias=True), strict=True
+    )
     if response.model != expected_model:
         raise ValueError("response model differs from the priced model")
     if response.access_programs is not None and response.access_programs.cyber != "standard":
@@ -181,14 +190,18 @@ def _parse_reply(response: Response, *, expected_model: str) -> Reply:
             if item.namespace is not None or item.async_:
                 raise ValueError("expected a direct local tool request")
             if item.status not in (None, "completed"):
+                if response.status == "incomplete":
+                    continue
                 raise ValueError("expected a completed local tool request")
+            try:
+                args = _arguments(item.arguments)
+            except ValueError:
+                if response.status == "incomplete":
+                    continue
+                raise
             calls.append(
                 RequestedTool.model_validate(
-                    {
-                        "call_id": item.call_id,
-                        "name": item.name,
-                        "args": _arguments(item.arguments),
-                    }
+                    {"call_id": item.call_id, "name": item.name, "args": args}
                 )
             )
         else:

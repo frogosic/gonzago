@@ -12,6 +12,7 @@ from gonzago.agents.catalogue import PriceCatalogue
 from gonzago.agents.gateway import RunGateway
 from gonzago.agents.openai.worker import openai_bounds, run_openai_worker
 from gonzago.agents.pricing import PriceCard
+from gonzago.events.schema import ModelTurn
 from gonzago.sandbox.tools import ToolLayer
 from tests.test_openai_messages import USAGE, response
 from tests.test_worker_turn import TASK, setup_run
@@ -127,6 +128,49 @@ def test_timeout_keeps_full_reservation(tmp_path: Path) -> None:
     )
     assert saved.usage.cost_usd == HELD.cost_usd
     assert saved.limit_scope is saved.limit_dimension is None
+
+
+def test_truncated_tool_call_settles_reported_usage(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    output = [
+        {
+            "type": "function_call",
+            "id": "fc_partial",
+            "call_id": "partial",
+            "name": "submit_report",
+            "arguments": '{"text":',
+            "status": "incomplete",
+        }
+    ]
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            json=luna_response(
+                status="incomplete",
+                incomplete_details={"reason": "max_output_tokens"},
+                output=output,
+            ),
+        )
+
+    outcome = run_openai_worker(
+        TASK,
+        gateway,
+        tools,
+        api_key=KEY,
+        max_output_tokens=256,
+        transport=httpx2.MockTransport(handle),
+    )
+    assert outcome.stop == "no_report"
+    assert outcome.usage == Usage(tool_calls=0, turns=1, tokens=8, cost_usd=Decimal("0.000002"))
+    assert gateway.budget.usage() == outcome.usage
+    assert not tools.finished
+    (entry,) = tools.log.read_entries()
+    assert isinstance(entry, ModelTurn)
+    saved = tools.log.run_record()
+    assert saved is not None
+    assert (saved.stop, saved.usage.tokens) == ("no_report", 8)
+    assert saved.usage.cost_usd == Decimal("0.000002")
 
 
 def test_output_overrun_stops_before_dispatch(tmp_path: Path) -> None:
