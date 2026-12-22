@@ -61,6 +61,8 @@ class EventIndex:
     The ``events`` and ``turns`` tables can be rebuilt from the logs.
     The ``heads`` table is the independent record of each run's last event hash,
     so a rebuild checks the logs against it instead of overwriting it.
+    The ``endings`` table is the independent record of each run ending's hash.
+    A rebuild leaves it unchanged.
     """
 
     def __init__(self, root: Path) -> None:
@@ -83,6 +85,16 @@ class EventIndex:
     def head(self, run_id: str) -> str | None:
         with self._connect() as db:
             return self._head(db, run_id)
+
+    def record_ending(self, run_id: str, ending_digest: str) -> None:
+        with self._connect() as db:
+            db.execute("INSERT INTO endings VALUES (?, ?)", (run_id, ending_digest))
+
+    def ending(self, run_id: str) -> str | None:
+        """Hash of the run's ending record, or None if the index has none."""
+        with self._connect() as db:
+            row = db.execute("SELECT digest FROM endings WHERE run_id = ?", (run_id,)).fetchone()
+            return None if row is None else str(row[0])
 
     def rows(self, run_id: str | None = None) -> list[IndexRow]:
         query = "SELECT run_id, step, started_at, role, tool, event_hash FROM events"
@@ -152,6 +164,10 @@ class EventIndex:
                 )
                 db.execute(
                     "CREATE TABLE IF NOT EXISTS heads (run_id TEXT PRIMARY KEY, head TEXT NOT NULL)"
+                )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS endings"
+                    " (run_id TEXT PRIMARY KEY, digest TEXT NOT NULL)"
                 )
                 yield db
         finally:
@@ -329,22 +345,37 @@ class RunLog:
         return record
 
     def record_run(self, record: RunRecord) -> None:
-        """Record how this run ended, once, after the worker stops."""
+        """Record how this run ended, once, after the worker stops.
+
+        The hash is recorded before the file is published, so an interruption
+        never leaves an ending without its hash.
+        """
         if record.run_id != self.run_id:
             raise LogError(f"run record {record.run_id!r} does not match {self.run_id!r}")
-        if self.run_path.exists():
+        if self.run_path.exists() or self._recorded_ending() is not None:
             raise LogError(f"run {self.run_id} already records its ending")
+        data = _RUN.dump_json(record)
         self.directory.mkdir(parents=True, exist_ok=True)
         partial = self.run_path.with_name("run.json.partial")
-        partial.write_bytes(_RUN.dump_json(record))
+        partial.write_bytes(data)
+        if self._index is not None:
+            self._index.record_ending(self.run_id, digest(data))
         partial.replace(self.run_path)
 
     def run_record(self) -> RunRecord | None:
-        """How this run ended, or None if the run has no ending record."""
+        """How this run ended, or None if the run has no ending record.
+
+        The file must match the hash recorded in the index. Without an index, or
+        for a run saved before endings were hashed, there is no hash to check.
+        """
         if not self.run_path.exists():
             return None
+        data = self.run_path.read_bytes()
+        recorded = self._recorded_ending()
+        if recorded is not None and digest(data) != recorded:
+            raise LogError(f"{self.run_path}: the run ending does not match its recorded hash")
         try:
-            record = _RUN.validate_json(self.run_path.read_bytes())
+            record = _RUN.validate_json(data)
         except ValidationError as error:
             raise LogError(f"{self.run_path}: invalid record of the run ending") from error
         if record.run_id != self.run_id:
@@ -408,6 +439,9 @@ class RunLog:
 
     def _recorded_head(self) -> str | None:
         return None if self._index is None else self._index.head(self.run_id)
+
+    def _recorded_ending(self) -> str | None:
+        return None if self._index is None else self._index.ending(self.run_id)
 
     def _load(self) -> tuple[str, int, int]:
         if self._state is None:

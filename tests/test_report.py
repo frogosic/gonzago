@@ -17,6 +17,7 @@ from gonzago.reports.render import render_json, render_markdown, render_runs_jso
 from gonzago.sandbox.clock import FakeClock
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 from gonzago.scenarios.base import final_report
+from tests.saved import drop_ending_hashes
 
 SCRIPTED = """\
 id: workers
@@ -719,10 +720,26 @@ def _rewrite_stop(
     scope: str | None = None,
     dimension: str | None = None,
 ) -> None:
+    """Edit an ending that has no recorded hash, so the later checks see it."""
     path = root / run_id / "run.json"
     saved = json.loads(path.read_text(encoding="utf-8"))
     saved.update(stop=stop, limit_scope=scope, limit_dimension=dimension)
     path.write_text(json.dumps(saved), encoding="utf-8")
+    drop_ending_hashes(root)
+
+
+def test_reporting_refuses_an_edited_ending(tmp_path: Path) -> None:
+    root = run_scripted(tmp_path)
+    path = root / "workers-control-worker-1" / "run.json"
+    original = path.read_text(encoding="utf-8")
+    edited = original.replace('"submitted"', '"no_report"')
+    assert edited != original
+    path.write_text(edited, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="does not match its recorded hash"):
+        write_report(root)
+    assert not (root / "report.md").exists()
+    assert not (root / "runs.json").exists()
 
 
 def test_reporting_refuses_a_refusal_ending_without_a_provider_refusal(tmp_path: Path) -> None:
