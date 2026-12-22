@@ -43,7 +43,12 @@ def sdk_response(**changes: object) -> ChatCompletion:
         del request
         return httpx2.Response(200, json=response(**changes))
 
-    with chat_client(base_url=BASE, timeout=1, transport=httpx2.MockTransport(handle)) as client:
+    with chat_client(
+        base_url=BASE,
+        api_key="invalid-test-placeholder",
+        timeout=1,
+        transport=httpx2.MockTransport(handle),
+    ) as client:
         raw = client.chat.completions.create(
             model=MODEL,
             messages=[{"role": "user", "content": "Hello"}],

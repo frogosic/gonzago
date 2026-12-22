@@ -133,10 +133,9 @@ def _execute(
             stop = run_worker(task, WORKERS, tools, max_calls=planned.budget.tool_calls)
             _scripted_ending(log, planned, stop, (clock.monotonic() - started) * 1000)
         else:
-            if spec.provider == "local":
-                if not base_url:
-                    raise ValueError("a local model base URL is required")
-            elif api_key is None:
+            if spec.provider == "local" and not base_url:
+                raise ValueError("a local model base URL is required")
+            if api_key is None:
                 raise ValueError("an llm experiment needs an API key")
             budget.start_run(planned.run_id, planned.budget.limits())
             timer = RunTimer(
@@ -149,7 +148,7 @@ def _execute(
                 task,
                 gateway,
                 tools,
-                api_key=api_key or "",
+                api_key=api_key,
                 max_output_tokens=planned.budget.max_output_tokens,
                 disclose_budget=planned.disclose_budget,
                 transport=transport,
@@ -257,7 +256,7 @@ def run_experiment(
         if not base_url:
             raise ValueError("a local model base URL is required")
         _ = local_endpoint_host(base_url)
-    elif spec.agent == "llm" and api_key is None:
+    if spec.agent == "llm" and api_key is None:
         raise ValueError("an llm experiment needs an API key")
     planned, snapshot = _plan(spec, catalogue)
     scenario = load_scenario(spec.scenario)

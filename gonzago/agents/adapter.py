@@ -16,7 +16,7 @@ from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.gateway import RunGateway
 from gonzago.agents.gemini.client import validate_client_config as validate_gemini_key
 from gonzago.agents.gemini.worker import gemini_bounds, gemini_request_bound, run_gemini_worker
-from gonzago.agents.local.client import local_base_url
+from gonzago.agents.local.client import local_base_url, validate_local_url
 from gonzago.agents.local.client import validate_client_config as validate_local_config
 from gonzago.agents.local.worker import local_bounds, local_request_bound, run_local_worker
 from gonzago.agents.mistral.client import validate_client_config as validate_mistral_key
@@ -247,12 +247,12 @@ class LocalAdapter:
         values = dotenv_values(Path(".env"), interpolate=False)
         url = values.get("GONZAGO_LOCAL_BASE_URL") or ""
         key = values.get("GONZAGO_LOCAL_API_KEY") or ""
-        validate_local_config(url, key or None)
+        validate_local_config(url, key)
         return key
 
     def load_base_url(self) -> str | None:
         url = dotenv_values(Path(".env"), interpolate=False).get("GONZAGO_LOCAL_BASE_URL") or ""
-        validate_local_config(url)
+        validate_local_url(url)
         return str(local_base_url(url))
 
     def run_worker(
@@ -274,7 +274,7 @@ class LocalAdapter:
             gateway,
             tools,
             base_url=base_url,
-            api_key=api_key or None,
+            api_key=api_key,
             max_output_tokens=max_output_tokens,
             disclose_budget=disclose_budget,
             transport=transport,

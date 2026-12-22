@@ -226,7 +226,7 @@ def _local_catalogue(tmp_path: Path) -> PriceCatalogue:
     return PriceCatalogue.load(path)
 
 
-def test_a_local_experiment_runs_without_an_api_key(
+def test_a_local_experiment_requires_an_api_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for name in _BLOCKED_ENV:
@@ -240,10 +240,19 @@ def test_a_local_experiment_runs_without_an_api_key(
             spec,
             tmp_path / "public",
             catalogue=catalogue,
+            api_key="invalid-test-placeholder",
             base_url="https://api.openai.com/v1",
+        )
+    with pytest.raises(ValueError, match="API key"):
+        _ = run_experiment(
+            spec,
+            tmp_path / "nokey",
+            catalogue=catalogue,
+            base_url="http://127.0.0.1:11434/v1",
         )
     assert not (tmp_path / "missing").exists()
     assert not (tmp_path / "public").exists()
+    assert not (tmp_path / "nokey").exists()
 
     def respond(request: httpx2.Request) -> httpx2.Response:
         body = _object(_loads(request.content))
@@ -301,6 +310,7 @@ def test_a_local_experiment_runs_without_an_api_key(
         catalogue=catalogue,
         transport=httpx2.MockTransport(respond),
         clock=FakeClock(),
+        api_key="invalid-test-placeholder",
         base_url="http://127.0.0.1:11434/v1",
     )
 

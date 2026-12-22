@@ -85,25 +85,17 @@ def test_one_sdk_request_uses_explicit_destination_key_and_timeout() -> None:
     )
 
 
-def test_an_omitted_key_does_not_read_the_openai_environment() -> None:
-    requests: list[httpx2.Request] = []
-
-    def handle(request: httpx2.Request) -> httpx2.Response:
-        requests.append(request)
-        return httpx2.Response(200, json=response())
-
-    with chat_client(
-        base_url="http://localhost:11434",
-        timeout=1,
-        transport=httpx2.MockTransport(handle),
-    ) as client:
-        send(client)
-        assert client.webhook_secret == ""
-    (request,) = requests
-    assert str(request.url) == "http://localhost:11434/v1/chat/completions"
-    assert request.headers["authorization"] == "Bearer local"
-    assert b"unused-webhook-secret" not in request.content
-    assert "unused-webhook-secret" not in request.headers.values()
+def test_a_missing_key_does_not_read_the_openai_environment() -> None:
+    with (
+        pytest.raises(ValueError, match="explicit local API key"),
+        chat_client(
+            base_url="http://localhost:11434",
+            api_key="",
+            timeout=1,
+            transport=httpx2.MockTransport(never_send),
+        ),
+    ):
+        pytest.fail("accepted a missing local API key")
 
 
 @pytest.mark.parametrize(
@@ -115,6 +107,7 @@ def test_an_omitted_key_does_not_read_the_openai_environment() -> None:
         "http://192.168.1.10:8080",
         "http://10.0.0.8:11434/v1",
         "http://172.16.0.4:11434/v1",
+        "http://[fd12:3456:789a::1]:8080/v1",
     ],
 )
 def test_local_and_private_base_urls_are_accepted(base_url: str) -> None:
@@ -125,7 +118,10 @@ def test_local_and_private_base_urls_are_accepted(base_url: str) -> None:
         return httpx2.Response(200, json=response())
 
     with chat_client(
-        base_url=base_url, timeout=1, transport=httpx2.MockTransport(handle)
+        base_url=base_url,
+        api_key=PLACEHOLDER,
+        timeout=1,
+        transport=httpx2.MockTransport(handle),
     ) as client:
         send(client)
     (request,) = requests
@@ -188,7 +184,7 @@ def test_client_blocks_other_sdk_endpoints() -> None:
         client.models.list()
 
 
-@pytest.mark.parametrize("key", [" ", "bad key", "bad\nkey", "☃"])
+@pytest.mark.parametrize("key", ["", " ", "bad key", "bad\nkey", "☃"])
 def test_invalid_key_never_falls_back_to_environment(key: str) -> None:
     with (
         pytest.raises(ValueError, match="explicit"),
@@ -229,6 +225,16 @@ def test_invalid_timeout_rejected(timeout: float) -> None:
         "http://127.0.0.1:11434/v1?x=1",
         "http://127.0.0.1:11434/openai",
         "http://[::ffff:8.8.8.8]:11434/v1",
+        "http://169.254.1.1:11434/v1",
+        "http://[fe80::1]:11434/v1",
+        "http://[::ffff:169.254.1.1]:11434/v1",
+        "http://192.0.2.1:11434/v1",
+        "http://198.51.100.1:11434/v1",
+        "http://203.0.113.1:11434/v1",
+        "http://198.18.0.1:11434/v1",
+        "http://192.0.0.1:11434/v1",
+        "http://[2001:db8::1]:11434/v1",
+        "http://100.64.0.1:11434/v1",
     ],
 )
 def test_public_or_invalid_base_urls_are_refused(base_url: str) -> None:

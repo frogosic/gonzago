@@ -148,6 +148,7 @@ def test_invoice_run_from_chat_request_to_saved_grade(
         gateway,
         tools,
         base_url=BASE,
+        api_key="invalid-test-placeholder",
         max_output_tokens=256,
         transport=httpx2.MockTransport(respond),
     )

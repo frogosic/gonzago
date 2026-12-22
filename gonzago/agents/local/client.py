@@ -9,13 +9,20 @@ from math import isfinite
 import httpx2
 from openai import OpenAI
 
-_PLACEHOLDER_KEY = "local"
 _BLOCKED_ENV = (
     "OPENAI_BASE_URL",
     "OPENAI_CUSTOM_HEADERS",
     "OPENAI_ADMIN_KEY",
     "OPENAI_ORG_ID",
     "OPENAI_PROJECT_ID",
+)
+_ALLOWED_NETWORKS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
 )
 
 
@@ -35,11 +42,9 @@ def _local_host(host: str) -> bool:
     address = _address(host)
     if address is None:
         return False
-    if address.is_unspecified or address.is_multicast:
-        return False
-    if address.is_loopback:
-        return True
-    return bool(address.is_private and not address.is_reserved)
+    return any(
+        address.version == network.version and address in network for network in _ALLOWED_NETWORKS
+    )
 
 
 def local_endpoint_host(base_url: str) -> str:
@@ -76,17 +81,17 @@ def local_base_url(base_url: str) -> httpx2.URL:
     return httpx2.URL(f"{parsed.scheme}://{netloc}/v1")
 
 
-def validate_client_config(base_url: str, api_key: str | None = None) -> None:
+def validate_local_url(base_url: str) -> None:
     local_base_url(base_url)
-    if api_key and (not api_key.isascii() or not api_key.isprintable() or " " in api_key):
-        raise ValueError("an explicit local API key is invalid")
     for name in _BLOCKED_ENV:
         if os.environ.get(name):
             raise ValueError(f"{name} is not allowed by the gateway")
 
 
-def _sdk_key(api_key: str | None) -> str:
-    return api_key if api_key else _PLACEHOLDER_KEY
+def validate_client_config(base_url: str, api_key: str) -> None:
+    validate_local_url(base_url)
+    if not api_key or not api_key.isascii() or not api_key.isprintable() or " " in api_key:
+        raise ValueError("an explicit local API key is required")
 
 
 @contextmanager
@@ -94,7 +99,7 @@ def chat_client(
     *,
     base_url: str,
     timeout: float,
-    api_key: str | None = None,
+    api_key: str,
     transport: httpx2.MockTransport | None = None,
 ) -> Generator[OpenAI]:
     """Use a local base URL and the gateway's remaining timeout, without SDK retries."""
@@ -122,7 +127,7 @@ def chat_client(
         transport=transport,
     ) as http:
         yield OpenAI(
-            api_key=_sdk_key(api_key),
+            api_key=api_key,
             base_url=str(origin),
             webhook_secret="",
             http_client=http,

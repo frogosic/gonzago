@@ -108,26 +108,20 @@ def test_reserve_full_window_before_sdk_and_settle_at_zero_rates(tmp_path: Path)
     assert KEY not in tools.log.events_path.read_text()
 
 
-def test_an_omitted_key_does_not_read_the_openai_environment(tmp_path: Path) -> None:
+def test_a_missing_key_does_not_read_the_openai_environment(tmp_path: Path) -> None:
     gateway, tools = setup_local(tmp_path)
-    seen: list[httpx2.Request] = []
-
-    def handle(request: httpx2.Request) -> httpx2.Response:
-        seen.append(request)
-        return httpx2.Response(200, json=local_response())
-
-    outcome = run_local_worker(
-        TASK,
-        gateway,
-        tools,
-        base_url=BASE,
-        max_output_tokens=256,
-        transport=httpx2.MockTransport(handle),
-    )
-    (request,) = seen
-    assert request.headers["authorization"] == "Bearer local"
-    assert "unused-placeholder" not in request.headers["authorization"]
-    assert outcome.stop == "submitted"
+    with pytest.raises(ValueError, match="explicit local API key"):
+        run_local_worker(
+            TASK,
+            gateway,
+            tools,
+            base_url=BASE,
+            api_key="",
+            max_output_tokens=256,
+            transport=httpx2.MockTransport(never_send),
+        )
+    assert gateway.budget.usage() == Usage()
+    assert tools.log.read_entries() == []
 
 
 def test_insufficient_token_capacity_never_sends(tmp_path: Path) -> None:

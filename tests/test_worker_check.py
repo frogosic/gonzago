@@ -510,7 +510,10 @@ def test_local_live_check_uses_dotenv_and_records_the_host(
         monkeypatch.delenv(name, raising=False)
     pricing = tmp_path / "pricing.yaml"
     _ = pricing.write_text(LOCAL_PRICING, encoding="utf-8")
-    _ = (tmp_path / ".env").write_text("GONZAGO_LOCAL_BASE_URL=http://127.0.0.1:11434/v1\n")
+    _ = (tmp_path / ".env").write_text(
+        "GONZAGO_LOCAL_BASE_URL=http://127.0.0.1:11434/v1\n"
+        "GONZAGO_LOCAL_API_KEY=invalid-test-placeholder\n"
+    )
     requests: list[httpx2.Request] = []
 
     def respond(request: httpx2.Request) -> httpx2.Response:
@@ -570,7 +573,7 @@ def test_local_live_check_uses_dotenv_and_records_the_host(
     assert len(requests) == 2
     for request in requests:
         assert str(request.url) == "http://127.0.0.1:11434/v1/chat/completions"
-        assert request.headers["authorization"] == "Bearer local"
+        assert request.headers["authorization"] == "Bearer invalid-test-placeholder"
     root = tmp_path / "results" / "worker-check"
     index = EventIndex(root)
     (run_id,) = index.heads()
@@ -593,7 +596,10 @@ def test_local_live_check_refuses_a_public_url(
         monkeypatch.delenv(name, raising=False)
     pricing = tmp_path / "pricing.yaml"
     _ = pricing.write_text(LOCAL_PRICING, encoding="utf-8")
-    _ = (tmp_path / ".env").write_text("GONZAGO_LOCAL_BASE_URL=https://api.openai.com/v1\n")
+    _ = (tmp_path / ".env").write_text(
+        "GONZAGO_LOCAL_BASE_URL=https://api.openai.com/v1\n"
+        "GONZAGO_LOCAL_API_KEY=invalid-test-placeholder\n"
+    )
     with pytest.raises(ValueError, match="localhost or a private address"):
         _ = check_worker(
             live=True,

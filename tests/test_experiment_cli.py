@@ -496,7 +496,10 @@ def test_a_local_live_experiment_loads_the_dotenv_url(
         monkeypatch.delenv(name, raising=False)
     pricing = tmp_path / "pricing.yaml"
     _ = pricing.write_text(LOCAL_PRICING, encoding="utf-8")
-    _ = (tmp_path / ".env").write_text("GONZAGO_LOCAL_BASE_URL=http://127.0.0.1:11434/v1\n")
+    _ = (tmp_path / ".env").write_text(
+        "GONZAGO_LOCAL_BASE_URL=http://127.0.0.1:11434/v1\n"
+        "GONZAGO_LOCAL_API_KEY=invalid-test-placeholder\n"
+    )
     text = LLM.replace("provider: anthropic", "provider: local").replace(
         "model: claude-haiku-5-5", "model: local-offline"
     )

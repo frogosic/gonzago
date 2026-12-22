@@ -53,7 +53,7 @@ def run_local_worker(
     *,
     base_url: str,
     max_output_tokens: int,
-    api_key: str | None = None,
+    api_key: str,
     disclose_budget: bool = False,
     transport: httpx2.MockTransport | None = None,
 ) -> WorkerRun:

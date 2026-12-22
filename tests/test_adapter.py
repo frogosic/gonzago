@@ -211,7 +211,8 @@ def test_local_load_reads_dotenv_only(tmp_path: Path, monkeypatch: pytest.Monkey
 
     _ = (tmp_path / ".env").write_text("GONZAGO_LOCAL_BASE_URL=http://127.0.0.1:11434/v1\n")
     assert adapter.load_base_url() == "http://127.0.0.1:11434/v1"
-    assert adapter.load_key() == ""
+    with pytest.raises(ValueError, match="explicit local API key"):
+        _ = adapter.load_key()
 
     _ = (tmp_path / ".env").write_text(
         "GONZAGO_LOCAL_BASE_URL=http://127.0.0.1:11434/v1\n"
