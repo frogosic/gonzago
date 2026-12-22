@@ -12,6 +12,7 @@ from gonzago.agents.pricing import Rates, TokenUsage
 HAIKU = "claude-haiku-5-5"
 LUNA = "gpt-6-luna"
 SMALL = "mistral-small-2603"
+FLASH = "gemini-3.5-flash-lite"
 HEADER = "unit: USD_per_million_tokens\nmodels:\n"
 ENTRY = """\
   - provider: example
@@ -112,6 +113,29 @@ def test_bundled_small_rates_and_source() -> None:
     assert "Rates checked 2026-12-22:" in preview
 
 
+def test_bundled_flash_lite_rates_and_source() -> None:
+    catalogue = PriceCatalogue.load()
+    entry = catalogue.lookup("gemini", FLASH)
+    assert str(entry.source) == "https://ai.google.dev/gemini-api/docs/pricing"
+    assert entry.checked == date(2026, 12, 22)
+    assert (entry.input_ceiling, entry.max_output) == (1_048_576, 65_536)
+    assert entry.rates.standard_prompt_limit is None
+    assert entry.rates.long_prompt is None
+    assert entry.rates.standard == Rates(
+        uncached_input=Decimal("0.30"),
+        output=Decimal("2.50"),
+        cache_read=Decimal("0.03"),
+    )
+    preview = describe_price(entry)
+    assert preview.startswith("gemini/gemini-3.5-flash-lite\n")
+    assert (
+        "Standard rates USD per million tokens: input 0.30, output 2.50, cache read 0.03" in preview
+    )
+    assert "Long-prompt rates" not in preview
+    assert "cache write" not in preview
+    assert "Rates checked 2026-12-22:" in preview
+
+
 def test_haiku_threshold_includes_cache_hits() -> None:
     card = PriceCatalogue.load().lookup("anthropic", HAIKU).rates
     at = TokenUsage(uncached_input=90_000, cache_read=10_000, output=1_000)
@@ -136,6 +160,16 @@ def test_small_cache_reads_use_the_discounted_rate() -> None:
     assert card.cost_usd(uncached) == Decimal("0.15")
     assert card.cost_usd(cached) == Decimal("0.015")
     assert card.cost_usd(mixed) == Decimal("0.000225")
+
+
+def test_flash_lite_cache_reads_use_the_listed_rate() -> None:
+    card = PriceCatalogue.load().lookup("gemini", FLASH).rates
+    uncached = TokenUsage(uncached_input=1_000_000, output=0)
+    cached = TokenUsage(uncached_input=0, cache_read=1_000_000, output=0)
+    mixed = TokenUsage(uncached_input=1_000, cache_read=1_000, output=100)
+    assert card.cost_usd(uncached) == Decimal("0.30")
+    assert card.cost_usd(cached) == Decimal("0.03")
+    assert card.cost_usd(mixed) == Decimal("0.000580")
 
 
 def test_custom_catalogue_is_authoritative_and_provider_specific(tmp_path: Path) -> None:
@@ -284,6 +318,14 @@ def test_lookup_requires_exact_model(model: str) -> None:
 def test_mistral_lookup_requires_exact_model(model: str) -> None:
     with pytest.raises(ValueError, match="no pricing"):
         _ = PriceCatalogue.load().lookup("mistral", model)
+
+
+@pytest.mark.parametrize(
+    "model", ["gemini-3.5-flash", FLASH.upper(), "gemini-3.5-flash-lite-latest"]
+)
+def test_gemini_lookup_requires_exact_model(model: str) -> None:
+    with pytest.raises(ValueError, match="no pricing"):
+        _ = PriceCatalogue.load().lookup("gemini", model)
 
 
 def test_ambiguous_rates_are_rejected(tmp_path: Path) -> None:
