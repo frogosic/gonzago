@@ -236,10 +236,34 @@ def test_bounds_use_the_card_and_reject_a_zero_rate() -> None:
     for change in ({"provider": "other"}, {"source": "self-hosted"}):
         with pytest.raises(ValueError, match="direct OpenAI"):
             openai_bounds(model.model_copy(update=change), max_output_tokens=256)
-    card = model.rates.model_copy(
-        update={"long_prompt": model.rates.standard.model_copy(update={"output": Decimal(0)})}
-    )
-    with pytest.raises(ValueError, match="positive"):
-        openai_bounds(model.model_copy(update={"rates": card}), max_output_tokens=256)
+    with pytest.raises(ValueError, match="input ceiling"):
+        openai_bounds(model.model_copy(update={"input_ceiling": None}), max_output_tokens=256)
     with pytest.raises(ValueError, match="max_output_tokens"):
         openai_bounds(other, max_output_tokens=41)
+
+
+@pytest.mark.parametrize("tier", ["standard", "long_prompt"])
+@pytest.mark.parametrize("field", ["uncached_input", "output"])
+def test_a_zero_rate_is_refused(tier: str, field: str) -> None:
+    model = PRICE
+    rates = getattr(model.rates, tier)
+    updated = rates.model_copy(update={field: Decimal(0)})
+    card = model.rates.model_copy(update={tier: updated})
+    with pytest.raises(ValueError, match="positive"):
+        openai_bounds(model.model_copy(update={"rates": card}), max_output_tokens=256)
+
+
+def test_an_understated_ceiling_is_refused_before_dispatch(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    gateway = replace(gateway, model=gateway.model.model_copy(update={"input_ceiling": 1}))
+    with pytest.raises(ValueError, match="reserved input ceiling"):
+        run_openai_worker(
+            TASK,
+            gateway,
+            tools,
+            api_key=KEY,
+            max_output_tokens=256,
+            transport=httpx2.MockTransport(never_send),
+        )
+    assert gateway.budget.usage() == Usage()
+    assert tools.log.read_entries() == []

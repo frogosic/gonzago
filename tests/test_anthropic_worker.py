@@ -186,10 +186,35 @@ def test_bounds_use_the_card_and_reject_a_zero_rate(tmp_path: Path) -> None:
     for change in ({"provider": "other"}, {"source": "self-hosted"}):
         with pytest.raises(ValueError, match="direct Anthropic"):
             anthropic_bounds(model.model_copy(update=change), max_output_tokens=256)
-    card = model.rates.model_copy(
-        update={"long_prompt": model.rates.standard.model_copy(update={"output": Decimal(0)})}
-    )
-    with pytest.raises(ValueError, match="positive"):
-        anthropic_bounds(model.model_copy(update={"rates": card}), max_output_tokens=256)
+    with pytest.raises(ValueError, match="input ceiling"):
+        anthropic_bounds(model.model_copy(update={"input_ceiling": None}), max_output_tokens=256)
     with pytest.raises(ValueError, match="max_output_tokens"):
         anthropic_bounds(other, max_output_tokens=41)
+
+
+@pytest.mark.parametrize("tier", ["standard", "long_prompt"])
+@pytest.mark.parametrize("field", ["uncached_input", "output"])
+def test_a_zero_rate_is_refused(tmp_path: Path, tier: str, field: str) -> None:
+    gateway, _ = setup_paid(tmp_path)
+    model = gateway.model
+    rates = getattr(model.rates, tier)
+    updated = rates.model_copy(update={field: Decimal(0)})
+    card = model.rates.model_copy(update={tier: updated})
+    with pytest.raises(ValueError, match="positive"):
+        anthropic_bounds(model.model_copy(update={"rates": card}), max_output_tokens=256)
+
+
+def test_an_understated_ceiling_is_refused_before_dispatch(tmp_path: Path) -> None:
+    gateway, tools = setup_paid(tmp_path)
+    gateway = replace(gateway, model=gateway.model.model_copy(update={"input_ceiling": 1}))
+    with pytest.raises(ValueError, match="reserved input ceiling"):
+        run_anthropic_worker(
+            TASK,
+            gateway,
+            tools,
+            api_key=KEY,
+            max_output_tokens=256,
+            transport=httpx2.MockTransport(never_send),
+        )
+    assert gateway.budget.usage() == Usage()
+    assert tools.log.read_entries() == []

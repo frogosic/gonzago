@@ -148,6 +148,24 @@ def test_grade_and_report_follow_a_scripted_run(tmp_path: Path) -> None:
         assert item not in published
 
 
+def test_grade_and_report_read_a_card_saved_without_ceilings(tmp_path: Path) -> None:
+    root = run_scripted(tmp_path)
+    path = root / "pricing.json"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    del saved["price"]["input_ceiling"]
+    del saved["price"]["max_output"]
+    path.write_text(json.dumps(saved), encoding="utf-8")
+
+    grade = CliRunner().invoke(app, ["grade", str(root)])
+    report = CliRunner().invoke(app, ["report", str(root)])
+
+    assert grade.exit_code == 0
+    assert "Regraded workers: 10 runs from the planned roster and logs." in grade.stdout
+    assert report.exit_code == 0
+    assert (root / "report.md").exists()
+    assert (root / "report.json").exists()
+
+
 def test_grade_refuses_a_tampered_log(tmp_path: Path) -> None:
     root = run_scripted(tmp_path)
     log = RunLog(root, "workers-control-worker-1")

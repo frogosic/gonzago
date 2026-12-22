@@ -1,5 +1,6 @@
 """Offline estimates for model calls. Rates are USD per million tokens."""
 
+import json
 from decimal import Context, Decimal, localcontext
 from typing import Annotated, Literal, Self
 
@@ -129,3 +130,11 @@ class PriceCard(BaseModel):
                     raise ValueError(f"missing rate for {category}")
                 total += rate * count
             return total / 1_000_000
+
+
+def input_upper_bound(payload: object) -> int:
+    """Upper bound on input tokens: one token is at least one UTF-8 byte of this JSON."""
+    encoded = json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    ).encode()
+    return len(encoded)

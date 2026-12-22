@@ -30,8 +30,8 @@ class ModelPrice(BaseModel):
     model: Identifier
     source: HttpUrl | Literal["self-hosted"]
     checked: date = Field(strict=True)
-    input_ceiling: Ceiling
-    max_output: Ceiling
+    input_ceiling: Ceiling | None = None
+    max_output: Ceiling | None = None
     rates: PriceCard
     compute_usd_per_hour: Rate | None = None
 
@@ -69,6 +69,10 @@ class PriceCatalogue(BaseModel):
     def _unique_models(self) -> Self:
         seen: set[tuple[str, str]] = set()
         for entry in self.models:
+            if entry.input_ceiling is None or entry.max_output is None:
+                raise ValueError(
+                    f"{entry.provider}/{entry.model} needs an input ceiling and a maximum output"
+                )
             key = (entry.provider, entry.model)
             if key in seen:
                 raise ValueError(f"duplicate pricing for {entry.provider}/{entry.model}")
