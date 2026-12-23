@@ -15,7 +15,7 @@ from gonzago.cli import app
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 from gonzago.worker_check import check_worker
-from tests.test_price_catalogue import HEADER, OPENAI_PAIR
+from tests.agents.test_price_catalogue import HEADER, OPENAI_PAIR
 
 
 @pytest.fixture(autouse=True)

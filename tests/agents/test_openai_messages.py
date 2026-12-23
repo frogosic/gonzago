@@ -12,7 +12,7 @@ from gonzago.agents.openai.messages import format_request, parse_reply
 from gonzago.agents.pricing import TokenUsage
 from gonzago.agents.worker import Exchange, ToolReply, WorkerContext, run_worker_turn
 from gonzago.events.schema import ModelTurn, RequestedTool
-from tests.test_worker_turn import BOUNDS, LIST, REPORT, setup_run
+from tests.agents.test_worker_turn import BOUNDS, LIST, REPORT, setup_run
 
 MODEL = "offline"
 USAGE = {

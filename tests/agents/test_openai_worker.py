@@ -16,8 +16,8 @@ from gonzago.agents.pricing import PriceCard
 from gonzago.agents.worker import Exchange, ToolReply, WorkerContext
 from gonzago.events.schema import ModelTurn
 from gonzago.sandbox.tools import ToolLayer
-from tests.test_openai_messages import USAGE, response
-from tests.test_worker_turn import LIST, TASK, setup_run
+from tests.agents.test_openai_messages import USAGE, response
+from tests.agents.test_worker_turn import LIST, TASK, setup_run
 
 MODEL = "gpt-6-luna"
 KEY = "invalid-test-placeholder"
