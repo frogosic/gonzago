@@ -100,9 +100,9 @@ def chat_client(
     base_url: str,
     timeout: float,
     api_key: str,
-    transport: httpx2.MockTransport | None = None,
+    transport: httpx2.BaseTransport,
 ) -> Generator[OpenAI]:
-    """Use a local base URL and the gateway's remaining timeout, without SDK retries."""
+    """Use a local base URL and the gateway's transport and remaining time, without SDK retries."""
     validate_client_config(base_url, api_key)
     if isinstance(timeout, bool) or not isfinite(timeout) or timeout <= 0:
         raise ValueError("expected a finite positive timeout")

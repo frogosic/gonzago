@@ -7,6 +7,7 @@ from gonzago.agents.gateway import Reply, RunGateway, UndispatchedRequest
 from gonzago.agents.local.client import chat_client, validate_client_config
 from gonzago.agents.local.messages import format_messages, parse_reply
 from gonzago.agents.pricing import CallBounds, estimated_input_size
+from gonzago.agents.transport import Deadline, DeadlineTransport
 from gonzago.agents.worker import PreparedTurn, WorkerContext, WorkerRun, run_model_worker
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import Task
@@ -64,11 +65,14 @@ def run_local_worker(
     def prepare(context: WorkerContext) -> PreparedTurn:
         request = format_messages(context)
 
-        def send(model: str, timeout: float) -> Reply:
+        def send(model: str, deadline: Deadline) -> Reply:
             if local_request_bound(context) > bounds.max_prompt_tokens:
                 raise UndispatchedRequest("request exceeds the reserved input ceiling")
             with chat_client(
-                base_url=base_url, api_key=api_key, timeout=timeout, transport=transport
+                base_url=base_url,
+                api_key=api_key,
+                timeout=deadline.left(),
+                transport=transport or DeadlineTransport(deadline),
             ) as client:
                 response = client.chat.completions.create(
                     model=model,

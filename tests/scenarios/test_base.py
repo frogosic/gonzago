@@ -106,7 +106,17 @@ def test_a_file_is_refused_as_the_root(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "relative",
-    ["", ".", "/etc/passwd", "../outside.txt", "a/../../outside.txt", "a/..", "a\\..\\b.txt"],
+    [
+        "",
+        ".",
+        "/etc/passwd",
+        "../outside.txt",
+        "a/../../outside.txt",
+        "a/..",
+        "a\\..\\b.txt",
+        "C:/outside.txt",
+        "C:outside.txt",
+    ],
 )
 def test_paths_outside_the_workspace_are_refused(tmp_path: Path, relative: str) -> None:
     workspace = Workspace.create("toy", 1, tmp_path / "run")

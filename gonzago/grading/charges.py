@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
+from gonzago.agents.adapter import adapter_for
 from gonzago.agents.catalogue import ModelPrice
 from gonzago.events.schema import ModelTurn, RunRecord
 from gonzago.events.store import RunLog
@@ -52,6 +53,24 @@ def _require_refusal_match(log: RunLog, ending: RunRecord) -> None:
         raise ValueError(f"run {log.run_id} refusal ending does not match the verified log")
 
 
+def _is_one_reservation(
+    price: ModelPrice, output_limit: int | None, tokens: int, cost_usd: Decimal
+) -> bool:
+    """Whether these are the exact amounts the backend reserves for one call.
+
+    A reservation is the card's input ceiling plus the run's output limit. A run
+    saved without its output limit gets a weaker check: the limit is taken from
+    the tokens, so this only shows that tokens and dollars agree with each other.
+    """
+    if output_limit is None:
+        output_limit = tokens - (price.input_ceiling or 0)
+    try:
+        bounds = adapter_for(price.provider).bounds(price, max_output_tokens=output_limit)
+    except ValueError:
+        return False
+    return (bounds.max_tokens, price.rates.max_cost_usd(bounds)) == (tokens, cost_usd)
+
+
 def reconcile_run(directory: Path, log: RunLog, ending: RunRecord) -> RunCharges:
     """Refuse an ending that does not match the verified log and saved rates."""
     charges = run_charges(directory, log)
@@ -60,26 +79,26 @@ def reconcile_run(directory: Path, log: RunLog, ending: RunRecord) -> RunCharges
         raise ValueError(f"run {log.run_id} ending does not match the verified log")
     stream_cost = charges.confirmed_usd + charges.reserved_usd
     if ending.stop != "error":
-        if (usage.turns, usage.tokens, usage.cost_usd) != (
-            charges.turns,
-            charges.tokens,
-            stream_cost,
-        ):
-            raise ValueError(f"run {log.run_id} ending does not match the verified log")
         _require_refusal_match(log, ending)
-        return charges
+    # A failed call, or one still waiting at the deadline, keeps its reservation without a turn.
     extra_turns = usage.turns - charges.turns
-    if extra_turns not in (0, 1):
+    allowed = (0, 1) if ending.stop == "error" or _reached_deadline(ending) else (0,)
+    if extra_turns not in allowed:
         raise ValueError(f"run {log.run_id} ending does not match the verified log")
     if extra_turns == 0:
         if (usage.tokens, usage.cost_usd) != (charges.tokens, stream_cost):
             raise ValueError(f"run {log.run_id} ending does not match the verified log")
         return charges
-    if usage.tokens <= charges.tokens or usage.cost_usd <= stream_cost:
+    held_usd = usage.cost_usd - stream_cost
+    held_tokens = usage.tokens - charges.tokens
+    context = log.context()
+    output_limit = None if context is None else context.max_output_tokens
+    price = load_rates(directory).price
+    if not _is_one_reservation(price, output_limit, held_tokens, held_usd):
         raise ValueError(f"run {log.run_id} ending does not match the verified log")
     return RunCharges(
         confirmed_usd=charges.confirmed_usd,
-        reserved_usd=charges.reserved_usd + (usage.cost_usd - stream_cost),
+        reserved_usd=charges.reserved_usd + held_usd,
         tool_calls=charges.tool_calls,
         turns=charges.turns,
         tokens=charges.tokens,

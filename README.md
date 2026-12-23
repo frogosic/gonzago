@@ -73,6 +73,8 @@ From a clone, prefix these commands with `uv run`.
 
 Copy `.env.example` to `.env` and set the key for the provider you run. A local run also needs `GONZAGO_LOCAL_BASE_URL` and `GONZAGO_LOCAL_API_KEY`. A live run reads those values from `.env` only. Without `--live`, LLM commands stay offline and write no results.
 
+Each run records the harness commit when you run from a clone, and whether any tracked file had changed or the package had a new one. For a local model, name the exact build too, for example `--model-build "Q4_K_M GGUF"`. A reply that is still pending when a run reaches its time limit ends that run as a budget stop, and the experiment continues.
+
 Results go to `results/<experiment-id>/`. Records are write-once: a second run of the same experiment into the same folder stops before it overwrites anything. Use `--results` to write somewhere else, or remove the old folder first.
 
 Before a paid run, check the configured rates against that provider's current pricing. The bundled cards are examples for Claude Haiku 5.5, GPT-6 Luna, Mistral Small 4, Gemini 3.5 Flash-Lite and Qwen4-35B-A3B. A local card uses zero API rates. `gonzago check-worker --provider openai --model gpt-6-luna` previews the same check for GPT-6 Luna. `gonzago check-worker --provider mistral --model mistral-small-2603` previews it for Mistral Small 4. `gonzago check-worker --provider gemini --model gemini-3.5-flash-lite` previews it for Gemini 3.5 Flash-Lite. `gonzago check-worker --provider local --model Qwen4-35B-A3B` previews it for Qwen4-35B-A3B.

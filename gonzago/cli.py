@@ -109,6 +109,13 @@ def run_command(
             help="Merge this pricing file over the bundled catalogue.",
         ),
     ] = None,
+    model_build: Annotated[
+        str | None,
+        typer.Option(
+            "--model-build",
+            help="Record the exact model build, such as its quantisation and server version.",
+        ),
+    ] = None,
 ) -> None:
     """Run a scripted experiment, or preview an LLM experiment.
 
@@ -124,6 +131,7 @@ def run_command(
             provider=provider,
             model=model,
             pricing=pricing,
+            model_build=model_build,
         )
     except Exception as error:
         _fail(error, "Experiment stopped")

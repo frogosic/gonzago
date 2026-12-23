@@ -38,6 +38,8 @@ def test_local_socket_pairs_and_event_loops_still_work() -> None:
     with left, right:
         left.sendall(b"ping")
         assert right.recv(4) == b"ping"
+    with pytest.raises(AssertionError, match=BLOCKED):
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
     async def answer() -> int:
         return 42

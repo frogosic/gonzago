@@ -5,7 +5,7 @@ import pytest
 from typer.testing import CliRunner
 
 from gonzago.cli import app
-from gonzago.experiments.expand import expand_experiment
+from gonzago.experiments.expand import expand_experiment, refuse_over_caps
 from gonzago.experiments.shipped import PACKAGED_SMOKE, resolve_experiment
 from gonzago.experiments.spec import ExperimentSpec
 from tests.shipped import EXAMPLES, SMOKE, load_smoke
@@ -127,7 +127,23 @@ def test_example_experiments_keep_the_smoke_seeds_and_caps() -> None:
         assert spec.seeds == smoke.seeds
         assert spec.cell_budget == smoke.cell_budget
         assert spec.arms == smoke.arms
-        assert spec.roles == smoke.roles
+        if provider == "local":
+            # Local inference is slower, so only its wall time differs from smoke.
+            assert {role.budget.wall_time_ms for role in spec.roles.values()} == {600_000}
+            roles = {
+                name: role.model_copy(
+                    update={
+                        "budget": role.budget.model_copy(
+                            update={"wall_time_ms": smoke.roles[name].budget.wall_time_ms}
+                        )
+                    }
+                )
+                for name, role in spec.roles.items()
+            }
+            assert roles == smoke.roles
+        else:
+            assert spec.roles == smoke.roles
+        refuse_over_caps(spec, expand_experiment(spec))
         assert len(expand_experiment(spec)) == len(planned)
 
 

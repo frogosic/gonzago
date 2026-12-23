@@ -23,9 +23,9 @@ def validate_client_config(api_key: str) -> None:
 
 @contextmanager
 def chat_client(
-    *, api_key: str, timeout: float, transport: httpx2.MockTransport | None = None
+    *, api_key: str, timeout: float, transport: httpx2.BaseTransport
 ) -> Generator[Mistral]:
-    """Use an explicit key and the gateway's remaining timeout, without SDK retries."""
+    """Use an explicit key and the gateway's transport and remaining time, without SDK retries."""
     validate_client_config(api_key)
     if isinstance(timeout, bool) or not isfinite(timeout) or timeout <= 0:
         raise ValueError("expected a finite positive timeout")

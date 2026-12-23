@@ -10,6 +10,7 @@ from gonzago.agents.gateway import Reply, RunGateway, UndispatchedRequest
 from gonzago.agents.gemini.client import interactions_client, validate_client_config
 from gonzago.agents.gemini.messages import echo_steps, format_request, parse_reply
 from gonzago.agents.pricing import CallBounds, estimated_input_size
+from gonzago.agents.transport import Deadline, DeadlineTransport
 from gonzago.agents.worker import PreparedTurn, WorkerContext, WorkerRun, run_model_worker
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import Task
@@ -73,11 +74,13 @@ def run_gemini_worker(
     def prepare(context: WorkerContext) -> PreparedTurn:
         request = format_request(context, echoes=echoes)
 
-        def send(model: str, timeout: float) -> Reply:
+        def send(model: str, deadline: Deadline) -> Reply:
             if gemini_request_bound(context, echoes=echoes) > bounds.max_prompt_tokens:
                 raise UndispatchedRequest("request exceeds the reserved input ceiling")
             with interactions_client(
-                api_key=api_key, timeout=timeout, transport=transport
+                api_key=api_key,
+                timeout=deadline.left(),
+                transport=transport or DeadlineTransport(deadline),
             ) as client:
                 response = client.interactions.create(
                     model=model,

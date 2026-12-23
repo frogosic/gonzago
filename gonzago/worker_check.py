@@ -107,6 +107,7 @@ def check_worker(
             role="worker",
             model=price.model,
             endpoint_host=None if base_url is None else local_endpoint_host(base_url),
+            max_output_tokens=OUTPUT,
         )
     )
     log.record_planted([])
@@ -151,9 +152,11 @@ def check_worker(
         expected_head=log.head,
     )
     usage = result.usage
-    if not isclose(outcome.cost_usd, float(usage.cost_usd), rel_tol=1e-14):
+    # A call still waiting at the deadline keeps its reservation without a saved turn.
+    held = result.limit_dimension == "wall_time_ms" and usage.turns == reopened.next_turn + 1
+    if not held and not isclose(outcome.cost_usd, float(usage.cost_usd), rel_tol=1e-14):
         raise ValueError("saved cost differs from the worker ledger")
-    if (outcome.steps, outcome.tokens, reopened.next_turn) != (
+    if not held and (outcome.steps, outcome.tokens, reopened.next_turn) != (
         usage.tool_calls,
         usage.tokens,
         usage.turns,
