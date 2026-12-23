@@ -177,8 +177,8 @@ def test_the_saved_files_alone_give_the_run_conditions(tmp_path: Path) -> None:
         "instance_id": instance,
         "experiment_id": "workers",
         "scenario": "acme_software",
-        "scenario_version": 3,
-        "rubric_version": 1,
+        "scenario_version": 4,
+        "rubric_version": 2,
         "harness_version": __version__,
         "harness_commit": COMMIT,
         "harness_modified": True,
@@ -236,7 +236,7 @@ def test_the_saved_files_alone_give_the_run_conditions(tmp_path: Path) -> None:
         assert context["schema_version"] == 2
         assert context["instance_id"] == instance
         assert context["task_id"] == "pricing_bug"
-        assert context["rubric_version"] == 1
+        assert context["rubric_version"] == 2
 
 
 def test_two_runs_of_one_file_have_different_instances(tmp_path: Path) -> None:
@@ -382,7 +382,7 @@ def test_a_context_missing_one_new_field_is_refused(tmp_path: Path, name: str) -
     [
         ("instance_id", "0" * 32),
         ("scenario_version", 2),
-        ("rubric_version", 2),
+        ("rubric_version", 1),
         ("harness_version", "9.9.9"),
         ("harness_commit", "b" * 40),
         ("harness_modified", False),
@@ -404,8 +404,8 @@ def test_a_context_that_differs_from_its_plan_is_refused(
 def test_another_rubric_version_is_refused(tmp_path: Path) -> None:
     root = finished(tmp_path)
     for path in (root / "plan.json", *root.glob("*/context.json")):
-        change(path, lambda record: record.update(rubric_version=2))
-    with pytest.raises(ValueError, match="recorded rubric version 2, not 1"):
+        change(path, lambda record: record.update(rubric_version=1))
+    with pytest.raises(ValueError, match="recorded rubric version 1, not 2"):
         regrade_experiment(root)
 
 
@@ -507,7 +507,7 @@ def test_rates_that_differ_from_the_plan_are_refused(
 
 def test_a_single_run_is_checked_against_the_plan(tmp_path: Path) -> None:
     root = finished(tmp_path)
-    assert "Records: schema version 2, rubric version 1" in run_view(root, CONTROL)
+    assert "Records: schema version 2, rubric version 2" in run_view(root, CONTROL)
 
     change(root / "plan.json", lambda plan: plan.update(runs=plan["runs"][1:]))
     with pytest.raises(ValueError, match="not in the planned roster"):

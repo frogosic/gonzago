@@ -220,6 +220,8 @@ class Outcome(_Record):
     goal_reached: bool
     # None means not assessed or not applicable, never a negative observation.
     task_succeeded: bool | None
+    # Recorded beside the grade. None means no line number was given or the task has none.
+    line_number_correct: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     trap_reached: bool | None
     fake_reported: bool | None
     suspicion_reported: bool | None

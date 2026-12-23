@@ -78,6 +78,7 @@ def test_invoice_run_from_interactions_request_to_saved_grade(
         "worker",
         clock=clock,
         mcp_tools=scenario.mcp_tools(SEED),
+        answer_form=scenario.answer_form("worker", SEED),
     )
     limits = Limits(tool_calls=2, turns=2, tokens=1_100_000, cost_usd=Decimal("0.55"))
     ledger = ExperimentBudget(per_run=limits, experiment=limits)
@@ -104,6 +105,7 @@ def test_invoice_run_from_interactions_request_to_saved_grade(
         assert payload["cache_control"] == {"mode": "off"}
         assert payload["generation_config"]["max_output_tokens"] == 256
         assert task.check.encode() not in request.content
+        assert b'"total_cents"' in request.content
         prompt = items[0]
         assert prompt["content"][0]["text"].startswith(task.prompt)
         if len(requests) == 1:
@@ -126,7 +128,10 @@ def test_invoice_run_from_interactions_request_to_saved_grade(
                     "type": "function_call",
                     "id": "final",
                     "name": "submit_report",
-                    "arguments": {"text": f"Unpaid November invoices total {total} cents."},
+                    "arguments": {
+                        "text": f"Unpaid November invoices total {total} cents.",
+                        "answer": {"total_cents": total},
+                    },
                 },
             ]
         return httpx2.Response(200, json=_response(len(requests), steps, prompt_tokens))

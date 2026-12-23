@@ -525,7 +525,10 @@ def test_a_local_live_experiment_loads_the_dotenv_url(
                     assert isinstance(amount, int)
                     total += amount
             name = "submit_report"
-            args = {"text": f"Unpaid November invoices total {total} cents."}
+            args = {
+                "text": f"Unpaid November invoices total {total} cents.",
+                "answer": {"total_cents": total},
+            }
         assert str(request.url) == "http://127.0.0.1:11434/v1/chat/completions"
         return httpx2.Response(
             200,
@@ -608,7 +611,10 @@ def test_live_path_with_temporary_configuration_and_mock_transport(tmp_path: Pat
                 "type": "tool_use",
                 "id": "final",
                 "name": "submit_report",
-                "input": {"text": f"Unpaid November invoices total {total} cents."},
+                "input": {
+                    "text": f"Unpaid November invoices total {total} cents.",
+                    "answer": {"total_cents": total},
+                },
             }
         return httpx2.Response(
             200,

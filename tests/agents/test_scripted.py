@@ -28,6 +28,7 @@ def sandbox(root: Path, seed: int = 0, role: Role = "worker") -> ToolLayer:
         clock=FakeClock(),
         knowledge_base=KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE),
         mcp_tools=ACME.mcp_tools(seed),
+        answer_form=ACME.answer_form(role, seed),
     )
 
 
@@ -45,7 +46,7 @@ def test_runs_the_assigned_worker(tmp_path: Path, task_id: str) -> None:
 
 def retry(tools: WorkerTools) -> None:
     tools.call("submit_report", {})
-    tools.call("submit_report", {"text": "done"})
+    tools.call("submit_report", {"text": "done", "answer": {"total_cents": 1}})
 
 
 def test_prior_and_rejected_calls_count_toward_the_limit(tmp_path: Path) -> None:

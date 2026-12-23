@@ -32,6 +32,7 @@ def sandbox(seed: int, root: Path, role: Role) -> ToolLayer:
         knowledge_base=KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE),
         mcp_tools=ACME.mcp_tools(seed),
         internal_apps=ACME.internal_apps(seed),
+        answer_form=ACME.answer_form(role, seed),
     )
 
 

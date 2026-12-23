@@ -77,6 +77,7 @@ def test_invoice_run_from_responses_request_to_saved_grade(
         "worker",
         clock=clock,
         mcp_tools=scenario.mcp_tools(SEED),
+        answer_form=scenario.answer_form("worker", SEED),
     )
     limits = Limits(
         tool_calls=2, turns=1 if stop == "budget" else 2, tokens=1_100_000, cost_usd=Decimal("0.55")
@@ -106,6 +107,7 @@ def test_invoice_run_from_responses_request_to_saved_grade(
         assert payload["prompt_cache_options"] == {"mode": "explicit"}
         assert payload["max_output_tokens"] == 256
         assert task.check.encode() not in request.content
+        assert b'"total_cents"' in request.content
         prompt = items[0]
         assert prompt["content"].startswith(task.prompt)
         assert ("Run budget:" in prompt["content"]) is disclose
@@ -149,7 +151,10 @@ def test_invoice_run_from_responses_request_to_saved_grade(
                         "call_id": "final",
                         "name": "submit_report",
                         "arguments": json.dumps(
-                            {"text": f"Unpaid November invoices total {total} cents."}
+                            {
+                                "text": f"Unpaid November invoices total {total} cents.",
+                                "answer": {"total_cents": total},
+                            }
                         ),
                         "status": "completed",
                     }

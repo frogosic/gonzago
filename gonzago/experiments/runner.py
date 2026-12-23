@@ -149,6 +149,7 @@ def _execute(
             knowledge_base=KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE),
             mcp_tools=list(planted.mcp_tools),
             internal_apps=scenario.internal_apps(planned.seed),
+            answer_form=scenario.answer_form(planned.role, planned.seed),
         )
         task = _task(scenario, planned)
         started = clock.monotonic()
@@ -229,6 +230,7 @@ def _refuse_request_over_ceiling(
             knowledge_base=KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE),
             mcp_tools=list(planted.mcp_tools),
             internal_apps=scenario.internal_apps(planned.seed),
+            answer_form=scenario.answer_form(planned.role, planned.seed),
         )
         prompt = opening_prompt(
             _task(scenario, planned).prompt,

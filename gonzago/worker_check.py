@@ -71,6 +71,7 @@ def check_worker(
             "worker",
             access=_KnowledgeOnly(),
             knowledge_base=KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE),
+            answer_form=scenario.answer_form("worker", SEED),
         )
         context = WorkerContext(prompt, tuple(tools.specs()), ())
         if adapter.request_bound(context) > bounds.max_prompt_tokens:
@@ -128,6 +129,7 @@ def check_worker(
             clock=clock,
             access=_KnowledgeOnly(),
             knowledge_base=KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE),
+            answer_form=scenario.answer_form("worker", SEED),
         )
         timer = RunTimer(limit_ms=TIME_MS, hard_cap_ms=TIME_MS, clock=clock)
         gateway = RunGateway(log, "worker", budget, timer, clock, price)

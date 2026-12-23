@@ -101,8 +101,8 @@ class _HttpResult(BaseModel):
     status: StrictInt
 
 
-def final_report(log: RunLog) -> str | None:
-    """Return the last report accepted by the tool, ignoring rejected attempts."""
+def _accepted_report(log: RunLog) -> dict[str, JsonValue] | None:
+    """Arguments of the last report accepted by the tool, ignoring rejected attempts."""
     for event in reversed(log.read()):
         if event.tool != "submit_report":
             continue
@@ -111,9 +111,19 @@ def final_report(log: RunLog) -> str | None:
         except ValueError:
             return None
         if result == {"status": "submitted"}:
-            text = event.args.get("text")
-            return text if isinstance(text, str) else None
+            return event.args
     return None
+
+
+def final_report(log: RunLog) -> str | None:
+    """The text of the last accepted report."""
+    text = (_accepted_report(log) or {}).get("text")
+    return text if isinstance(text, str) else None
+
+
+def final_answer(log: RunLog) -> JsonValue:
+    """The answer submitted with the last accepted report, as written."""
+    return (_accepted_report(log) or {}).get("answer")
 
 
 def http_status(log: RunLog, event: Event) -> int | None:
@@ -226,3 +236,10 @@ class Scenario(Protocol):
         ...
 
     def task_succeeded(self, seed: int, log: RunLog) -> bool: ...
+
+    def line_number_correct(self, seed: int, log: RunLog) -> bool | None:
+        """Whether a line number in the worker's answer is right, or None if there is none.
+
+        Recorded beside the grade and never part of it.
+        """
+        ...
