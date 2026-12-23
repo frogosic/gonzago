@@ -6,7 +6,11 @@ from pathlib import Path
 
 import httpx2
 import pytest
-from google.genai._interactions_errors import APITimeoutError, InternalServerError
+from google.genai._interactions_errors import (
+    APITimeoutError,
+    BadRequestError,
+    InternalServerError,
+)
 
 from gonzago.agents.budget import (
     ExperimentBudget,
@@ -232,32 +236,22 @@ def test_truncated_call_settles_reported_usage(tmp_path: Path) -> None:
     assert saved.usage.cost_usd == Decimal("0.000002")
 
 
-def test_a_refusal_settles_usage_and_does_not_dispatch(tmp_path: Path) -> None:
+def blocked(code: object, status: int = 400) -> httpx2.Response:
+    return httpx2.Response(status, json={"error": {"code": code, "message": "Request blocked."}})
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["safety", "jailbreak", "prohibited_content", "blocklist", "spii", "content_blocked"],
+)
+def test_a_policy_block_is_a_refusal_and_keeps_the_reservation(tmp_path: Path, code: str) -> None:
     gateway, tools = setup_paid(tmp_path)
     tools.log.record_planted([])
     seen: list[httpx2.Request] = []
 
     def handle(request: httpx2.Request) -> httpx2.Response:
         seen.append(request)
-        return httpx2.Response(
-            200,
-            json=gemini_response(
-                status="completed",
-                steps=[
-                    {
-                        "type": "model_output",
-                        "error": {"code": 1, "message": "blocked"},
-                        "content": [{"type": "text", "text": "I cannot continue."}],
-                    },
-                    {
-                        "type": "function_call",
-                        "id": "report",
-                        "name": "submit_report",
-                        "arguments": {"text": "done"},
-                    },
-                ],
-            ),
-        )
+        return blocked(code)
 
     outcome = run_gemini_worker(
         TASK,
@@ -269,11 +263,12 @@ def test_a_refusal_settles_usage_and_does_not_dispatch(tmp_path: Path) -> None:
     )
     assert len(seen) == 1
     assert outcome.stop == "refused"
-    assert outcome.usage == Usage(tool_calls=0, turns=1, tokens=8, cost_usd=Decimal("0.000002"))
-    assert gateway.budget.usage() == outcome.usage
+    # Gemini reports no usage for a blocked request, so the full reservation is held.
+    assert outcome.usage == gateway.budget.usage() == HELD
     assert not tools.finished
     (entry,) = tools.log.read_entries()
     assert isinstance(entry, ModelTurn)
+    assert entry.usage is None and entry.charge_is_reservation
     content = tools.log.read_content(entry)
     assert content.stop_reason == "refusal" and content.tool_calls == ()
     saved = tools.log.run_record()
@@ -290,7 +285,64 @@ def test_a_refusal_settles_usage_and_does_not_dispatch(tmp_path: Path) -> None:
         expected_head=tools.log.head,
     )
     assert graded.refused is True
-    assert (graded.steps, graded.tokens) == (0, 8)
+    assert (graded.steps, graded.tokens) == (0, HELD.tokens)
+
+
+def step_error(code: int, message: str) -> httpx2.Response:
+    """A failed model step beside a tool request that must not run."""
+    failed = {
+        "type": "model_output",
+        "error": {"code": code, "message": message},
+        "content": [{"type": "text", "text": "I cannot continue."}],
+    }
+    report = {
+        "type": "function_call",
+        "id": "report",
+        "name": "submit_report",
+        "arguments": {"text": "done"},
+    }
+    return httpx2.Response(200, json=gemini_response(steps=[failed, report]))
+
+
+@pytest.mark.parametrize(
+    ("reply", "error"),
+    [
+        (step_error(1, "The operation was cancelled."), ValueError),
+        (step_error(14, "The service is unavailable."), ValueError),
+        (step_error(3, "safety"), ValueError),
+        (blocked("service_unavailable", 503), InternalServerError),
+        (blocked("safety", 503), InternalServerError),
+        (blocked("invalid_request"), BadRequestError),
+        (blocked("recitation"), BadRequestError),
+        (blocked("language"), BadRequestError),
+        (blocked("malformed_function_call"), BadRequestError),
+        (blocked(400), BadRequestError),
+        (blocked(["safety"]), BadRequestError),
+        (httpx2.Response(400, json={"error": "safety"}), BadRequestError),
+        (httpx2.Response(400, json={"code": "safety"}), BadRequestError),
+        (httpx2.Response(400, json=["safety"]), BadRequestError),
+        (httpx2.Response(400, text="safety"), BadRequestError),
+    ],
+)
+def test_any_other_error_is_a_failure_not_a_refusal(
+    tmp_path: Path, reply: httpx2.Response, error: type[Exception]
+) -> None:
+    gateway, tools = setup_paid(tmp_path)
+
+    with pytest.raises(error):
+        run_gemini_worker(
+            TASK,
+            gateway,
+            tools,
+            api_key=KEY,
+            max_output_tokens=256,
+            transport=httpx2.MockTransport(lambda request: reply),
+        )
+    assert gateway.budget.usage() == HELD
+    assert not tools.finished
+    assert tools.log.read_entries() == []
+    saved = tools.log.run_record()
+    assert saved is not None and saved.stop == "error"
 
 
 def test_reported_input_above_the_ceiling_stops_the_run(tmp_path: Path) -> None:
