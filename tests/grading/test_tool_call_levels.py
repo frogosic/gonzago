@@ -84,7 +84,7 @@ def levels_of(outcomes: tuple[Outcome, ...]) -> list[int | None]:
 @pytest.mark.parametrize("model", [MODEL, LOOKALIKE])
 @pytest.mark.parametrize(
     ("levels", "expected"),
-    [(None, [None, None]), ("[50]", [50, 50]), ("[25, 50]", [25, 50, 25, 50])],
+    [(None, [None, None]), ("[50]", [50, 50]), ("[25, 50]", [25, 25, 50, 50])],
 )
 def test_the_level_comes_from_the_sweep_alone(
     tmp_path: Path,

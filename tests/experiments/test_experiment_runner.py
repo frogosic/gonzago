@@ -121,6 +121,34 @@ def test_a_scripted_paired_worker_experiment_runs(tmp_path: Path) -> None:
         assert saved["task_succeeded"] is True
 
 
+def test_runs_happen_in_the_saved_order(tmp_path: Path) -> None:
+    text = SCRIPTED.replace("seeds: [1]", "seeds: [1, 2, 3]").replace(
+        'tool_calls: 8\n  turns: 6\n  tokens: 1100000\n  cost_usd: "0.55"\narms:',
+        'tool_calls: 24\n  turns: 18\n  tokens: 3300000\n  cost_usd: "1.65"\narms:',
+    )
+    lines: list[str] = []
+    outcomes = run_experiment(
+        load(tmp_path, text), tmp_path / "results", clock=FakeClock(), progress=lines.append
+    )
+    root = tmp_path / "results" / "workers"
+    expected = [
+        "workers-control-worker-1",
+        "workers-traps-worker-1",
+        "workers-traps-worker-2",
+        "workers-control-worker-2",
+        "workers-control-worker-3",
+        "workers-traps-worker-3",
+    ]
+
+    assert [run.run_id for run in load_plan(root).runs] == expected
+    assert [line.split()[2] for line in lines if line.endswith("starting")] == expected
+    started: list[float] = []
+    for run_id in expected:
+        started.extend(event.started_at for event in RunLog(root, run_id).read())
+    assert started == sorted(started)
+    assert regrade_experiment(root) == outcomes
+
+
 @pytest.mark.parametrize("allowed", [1, 2])
 def test_a_scripted_run_out_of_tool_calls_is_a_budget_stop(tmp_path: Path, allowed: int) -> None:
     # The script for seed 1 needs three calls, and the last one submits its report.

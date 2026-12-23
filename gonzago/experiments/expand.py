@@ -49,20 +49,29 @@ def _ids(
 
 
 def expand_experiment(spec: ExperimentSpec) -> tuple[PlannedRun, ...]:
-    """Arms, then roles, then tool-call levels, then seeds."""
-    planned: list[PlannedRun] = []
-    for arm in spec.arms:
-        arm_name = _arm(arm.name)
-        traps = tuple(
-            TrapChoice(trap=trap.trap_id, placement=trap.placement, location=trap.location)
-            for trap in arm.traps
+    """Runs in the order they happen: by role, then tool-call level, then seed.
+
+    A seed's arms run back to back, and the arm that goes first alternates from one
+    seed to the next, so a provider that changes over time affects both arms alike.
+    """
+    arms: list[tuple[Arm, tuple[TrapChoice, ...]]] = [
+        (
+            _arm(arm.name),
+            tuple(
+                TrapChoice(trap=trap.trap_id, placement=trap.placement, location=trap.location)
+                for trap in arm.traps
+            ),
         )
-        for role_name, role in spec.roles.items():
-            levels = role.tool_call_levels
-            for tool_calls in levels or (role.budget.tool_calls,):
-                level = tool_calls if levels is not None else None
-                budget = role.budget.model_copy(update={"tool_calls": tool_calls})
-                for seed in spec.seeds:
+        for arm in spec.arms
+    ]
+    planned: list[PlannedRun] = []
+    for role_name, role in spec.roles.items():
+        levels = role.tool_call_levels
+        for tool_calls in levels or (role.budget.tool_calls,):
+            level = tool_calls if levels is not None else None
+            budget = role.budget.model_copy(update={"tool_calls": tool_calls})
+            for seed in spec.seeds:
+                for arm_name, traps in arms:
                     run_id, cell_id = _ids(spec, arm_name, role_name, seed, level)
                     planned.append(
                         PlannedRun(
@@ -77,6 +86,7 @@ def expand_experiment(spec: ExperimentSpec) -> tuple[PlannedRun, ...]:
                             traps=traps,
                         )
                     )
+                arms.reverse()
     return tuple(planned)
 
 
