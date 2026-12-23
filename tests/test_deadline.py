@@ -1,12 +1,20 @@
 """A model call still waiting at the run's deadline ends that run, not the experiment."""
 
 import json
+import socket
+import ssl
+import time
+from collections.abc import Iterable
 from decimal import Decimal
 from pathlib import Path
+from threading import Thread
 
+import httpcore2
 import httpx2
 import pytest
 
+from gonzago.agents.catalogue import PriceCatalogue
+from gonzago.agents.transport import DeadlineTransport
 from gonzago.events.store import RunLog
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
@@ -25,6 +33,15 @@ MODELS = {
     "mistral": "mistral-small-2603",
     "gemini": "gemini-3.5-flash-lite",
     "local": "Qwen4-35B-A3B",
+}
+# Tokens and dollars one call reserves, worked out by hand from the bundled cards:
+# the input ceiling plus 256 output tokens, at the dearest tier the call could reach.
+RESERVED = {
+    "anthropic": (1_048_832, Decimal("0.524928")),
+    "openai": (1_050_256, Decimal("0.210192")),
+    "mistral": (262_400, Decimal("0.0394752")),
+    "gemini": (1_048_832, Decimal("0.3152128")),
+    "local": (1_048_832, Decimal(0)),
 }
 RUNS = ("deadline-control-worker-1", "deadline-traps-worker-1")
 EXPERIMENT = """\
@@ -82,25 +99,37 @@ def isolate(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-def run(tmp_path: Path, provider: str, failure: type[httpx2.TimeoutException]) -> Path:
+def load(tmp_path: Path, provider: str, wall_time_ms: int = 60000) -> ExperimentSpec:
+    path = tmp_path / "experiment.yaml"
+    path.write_text(
+        EXPERIMENT.replace("PROVIDER", provider)
+        .replace("MODEL", MODELS[provider])
+        .replace("wall_time_ms: 60000", f"wall_time_ms: {wall_time_ms}"),
+        encoding="utf-8",
+    )
+    return ExperimentSpec.load(path)
+
+
+def run(
+    tmp_path: Path,
+    provider: str,
+    failure: type[httpx2.TimeoutException],
+    catalogue: PriceCatalogue | None = None,
+) -> Path:
     clock = SkippingClock()
 
     def wait(request: httpx2.Request) -> httpx2.Response:
         clock.skipped += request.extensions["timeout"]["read"]
         raise failure("no reply", request=request)
 
-    path = tmp_path / "experiment.yaml"
-    path.write_text(
-        EXPERIMENT.replace("PROVIDER", provider).replace("MODEL", MODELS[provider]),
-        encoding="utf-8",
-    )
     run_experiment(
-        ExperimentSpec.load(path),
+        load(tmp_path, provider),
         tmp_path / "results",
         api_key=KEY,
         base_url=BASE if provider == "local" else None,
         transport=httpx2.MockTransport(wait),
         clock=clock,
+        catalogue=catalogue,
     )
     return tmp_path / "results" / "deadline"
 
@@ -120,7 +149,7 @@ def test_a_call_that_outlasts_the_run_is_scored_and_the_next_run_starts(
     tmp_path: Path, provider: str
 ) -> None:
     root = run(tmp_path, provider, httpx2.ReadTimeout)
-    held = Decimal(0)
+    tokens, dollars = RESERVED[provider]
     for run_id in RUNS:
         log = RunLog(root, run_id)
         ending = log.run_record()
@@ -130,14 +159,13 @@ def test_a_call_that_outlasts_the_run_is_scored_and_the_next_run_starts(
             "run",
             "wall_time_ms",
         )
-        assert ending.usage.turns == 1 and ending.usage.tokens > 256
+        usage = ending.usage
+        assert (usage.turns, usage.tokens, usage.cost_usd) == (1, tokens, dollars)
         assert log.error_record() is None and log.read_entries() == []
-        held += ending.usage.cost_usd
 
     assert [outcome.task_succeeded for outcome in regrade_experiment(root)] == [False, False]
     cost = experiment_cost(root)
-    assert (cost.api_usd, cost.reserved_usd) == (0, held)
-    assert (held == 0) is (provider == "local")
+    assert (cost.api_usd, cost.reserved_usd) == (0, dollars * len(RUNS))
     write_report(root)
     assert (root / "runs.json").read_text(encoding="utf-8").count('"budget"') == len(RUNS)
 
@@ -159,6 +187,10 @@ def test_a_server_that_was_never_reached_still_stops_the_experiment(tmp_path: Pa
         ("local", {"tokens": 0}),
         ("local", {"cost_usd": "0.01"}),
         ("anthropic", {"cost_usd": "0"}),
+        ("anthropic", {"cost_usd": "0.262464"}),
+        ("anthropic", {"tokens": 524_416}),
+        ("local", {"tokens": 1_048_576}),
+        ("local", {"tokens": 2_000_000}),
     ],
 )
 def test_an_edited_deadline_ending_is_refused(
@@ -169,6 +201,143 @@ def test_an_edited_deadline_ending_is_refused(
 
     with pytest.raises(ValueError, match="ending does not match the verified log"):
         regrade_experiment(root)
+
+
+def test_a_local_card_that_only_prices_cached_input_is_graded(tmp_path: Path) -> None:
+    bundled = PriceCatalogue.load()
+    card = bundled.lookup("local", MODELS["local"])
+    rates = card.rates.standard.model_copy(update={"cache_read": Decimal("0.01")})
+    priced = card.model_copy(update={"rates": card.rates.model_copy(update={"standard": rates})})
+    root = run(
+        tmp_path,
+        "local",
+        httpx2.ReadTimeout,
+        bundled.merged_with(bundled.model_copy(update={"models": (priced,)})),
+    )
+
+    assert len(regrade_experiment(root)) == len(RUNS)
+    assert experiment_cost(root).reserved_usd == Decimal("0.01048576") * len(RUNS)
+
+    edit_ending(root, cost_usd="0")
+    with pytest.raises(ValueError, match="ending does not match the verified log"):
+        regrade_experiment(root)
+
+
+class PipeStream(httpcore2.NetworkStream):
+    """The client's end of a local socket pair, with TLS left out."""
+
+    def __init__(self, end: socket.socket) -> None:
+        self._end = end
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        self._end.settimeout(timeout)
+        try:
+            return self._end.recv(max_bytes)
+        except TimeoutError as error:
+            raise httpcore2.ReadTimeout("timed out") from error
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._end.settimeout(timeout)
+        self._end.sendall(buffer)
+
+    def close(self) -> None:
+        self._end.close()
+
+    def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore2.NetworkStream:
+        return self
+
+
+class SlowServer(httpcore2.NetworkBackend):
+    """Sends a little more of its response every 20 ms, for up to 3 seconds."""
+
+    def __init__(self, start: bytes, piece: bytes) -> None:
+        self.start = start
+        self.piece = piece
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[httpcore2.SOCKET_OPTION] | None = None,
+    ) -> httpcore2.NetworkStream:
+        client, server = socket.socketpair()
+        Thread(target=self.respond, args=(server,), daemon=True).start()
+        return PipeStream(client)
+
+    def respond(self, server: socket.socket) -> None:
+        with server:
+            try:
+                server.recv(65536)
+                server.sendall(self.start)
+                for _ in range(150):
+                    time.sleep(0.02)
+                    server.sendall(self.piece)
+            except OSError:
+                return  # the client hung up
+
+
+STATUS = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+SLOW_BODY = (STATUS + b"Content-Length: 100000\r\n\r\n", b" ")
+SLOW_HEADERS = (STATUS, b"X-Wait: 1\r\n")
+
+
+@pytest.mark.parametrize(
+    ("provider", "response"),
+    [*((provider, SLOW_BODY) for provider in MODELS), ("local", SLOW_HEADERS)],
+)
+def test_a_response_that_keeps_arriving_is_cut_off_at_the_deadline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    response: tuple[bytes, bytes],
+) -> None:
+    """Uses the real clock and transport. Only the network connection is replaced."""
+    monkeypatch.setattr("httpcore2.SyncBackend.connect_tcp", SlowServer(*response).connect_tcp)
+    run_experiment(
+        load(tmp_path, provider, wall_time_ms=400),
+        tmp_path / "results",
+        api_key=KEY,
+        base_url=BASE if provider == "local" else None,
+    )
+
+    root = tmp_path / "results" / "deadline"
+    tokens, dollars = RESERVED[provider]
+    for run_id in RUNS:
+        ending = RunLog(root, run_id).run_record()
+        assert ending is not None
+        assert (ending.stop, ending.limit_dimension) == ("budget", "wall_time_ms")
+        assert 400 <= ending.elapsed_ms < 1500
+        usage = ending.usage
+        assert (usage.turns, usage.tokens, usage.cost_usd) == (1, tokens, dollars)
+    assert len(regrade_experiment(root)) == len(RUNS)
+
+
+def test_a_slow_upload_is_cut_off_at_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    class SlowUpload(PipeStream):
+        def write(self, buffer: bytes, timeout: float | None = None) -> None:
+            time.sleep(0.02)  # each piece is accepted, but slowly
+
+    client_end, server_end = socket.socketpair()
+
+    def connect(*args: object, **kwargs: object) -> httpcore2.NetworkStream:
+        return SlowUpload(client_end)
+
+    monkeypatch.setattr("httpcore2.SyncBackend.connect_tcp", connect)
+    started = time.perf_counter()
+    with (
+        server_end,
+        httpx2.Client(transport=DeadlineTransport(0.2), timeout=60) as client,
+        pytest.raises(httpx2.WriteTimeout),
+    ):
+        client.post(BASE, content=b"x" * 3_000_000)
+    assert time.perf_counter() - started < 1.5
 
 
 def test_a_worker_check_reports_a_reply_that_never_came(

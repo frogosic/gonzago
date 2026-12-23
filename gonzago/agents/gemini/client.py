@@ -10,6 +10,8 @@ from google import genai
 from google.genai import types
 from google.genai.client import Client, DebugConfig
 
+from gonzago.agents.transport import DeadlineTransport
+
 _ORIGIN = "https://generativelanguage.googleapis.com"
 _INTERACTIONS = httpx2.URL(f"{_ORIGIN}/v1/interactions")
 _BLOCKED_ENV = (
@@ -60,7 +62,7 @@ def interactions_client(
         follow_redirects=False,
         timeout=timeout,
         event_hooks={"request": [guard]},
-        transport=transport,
+        transport=DeadlineTransport(timeout) if transport is None else transport,
     ) as http:
         client = genai.Client(
             api_key=api_key,

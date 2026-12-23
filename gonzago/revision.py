@@ -11,7 +11,7 @@ PACKAGE = Path(__file__).resolve().parent
 @dataclass(frozen=True)
 class Revision:
     commit: str
-    modified: bool  # the package differs from that commit
+    modified: bool  # a tracked file differs from that commit, or the package has a new file
 
 
 def _git(package: Path, *args: str) -> str | None:
@@ -35,7 +35,8 @@ def harness_revision(package: Path = PACKAGE) -> Revision | None:
     if _git(package, "ls-files", "--error-unmatch", "__init__.py") is None:
         return None
     commit = _git(package, "rev-parse", "HEAD")
-    changes = _git(package, "status", "--porcelain", "--", ".")
-    if not commit or changes is None:
+    changed = _git(package, "status", "--porcelain", "--untracked-files=no")
+    added = _git(package, "ls-files", "--others", "--exclude-standard")
+    if not commit or changed is None or added is None:
         return None
-    return Revision(commit, bool(changes))
+    return Revision(commit, bool(changed or added))

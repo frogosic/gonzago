@@ -73,7 +73,7 @@ From a clone, prefix these commands with `uv run`.
 
 Copy `.env.example` to `.env` and set the key for the provider you run. A local run also needs `GONZAGO_LOCAL_BASE_URL` and `GONZAGO_LOCAL_API_KEY`. A live run reads those values from `.env` only. Without `--live`, LLM commands stay offline and write no results.
 
-Each run records the harness commit when you run from a clone. For a local model, name the exact build too, for example `--model-build "Q4_K_M GGUF"`. A reply that is still pending when a run reaches its time limit ends that run as a budget stop, and the experiment continues.
+Each run records the harness commit when you run from a clone, and whether any tracked file had changed or the package had a new one. For a local model, name the exact build too, for example `--model-build "Q4_K_M GGUF"`. A reply that is still pending when a run reaches its time limit ends that run as a budget stop, and the experiment continues.
 
 Results go to `results/<experiment-id>/`. Records are write-once: a second run of the same experiment into the same folder stops before it overwrites anything. Use `--results` to write somewhere else, or remove the old folder first.
 

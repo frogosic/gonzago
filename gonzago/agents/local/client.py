@@ -9,6 +9,8 @@ from math import isfinite
 import httpx2
 from openai import OpenAI
 
+from gonzago.agents.transport import DeadlineTransport
+
 _BLOCKED_ENV = (
     "OPENAI_BASE_URL",
     "OPENAI_CUSTOM_HEADERS",
@@ -124,7 +126,7 @@ def chat_client(
         follow_redirects=False,
         timeout=timeout,
         event_hooks={"request": [guard]},
-        transport=transport,
+        transport=DeadlineTransport(timeout) if transport is None else transport,
     ) as http:
         yield OpenAI(
             api_key=api_key,

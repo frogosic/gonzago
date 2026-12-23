@@ -8,6 +8,8 @@ from math import isfinite
 import httpx2
 from mistralai.client import Mistral
 
+from gonzago.agents.transport import DeadlineTransport
+
 _ORIGIN = "https://api.mistral.ai"
 _COMPLETIONS = httpx2.URL(f"{_ORIGIN}/v1/chat/completions")
 _BLOCKED_ENV = ("MISTRAL_SA_TOKEN_PATH",)
@@ -48,7 +50,7 @@ def chat_client(
         follow_redirects=False,
         timeout=timeout,
         event_hooks={"request": [guard]},
-        transport=transport,
+        transport=DeadlineTransport(timeout) if transport is None else transport,
     ) as http:
         yield Mistral(
             api_key=api_key,

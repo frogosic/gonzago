@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
+from gonzago.agents.adapter import adapter_for
 from gonzago.agents.catalogue import ModelPrice
 from gonzago.events.schema import ModelTurn, RunRecord
 from gonzago.events.store import RunLog
@@ -52,9 +53,18 @@ def _require_refusal_match(log: RunLog, ending: RunRecord) -> None:
         raise ValueError(f"run {log.run_id} refusal ending does not match the verified log")
 
 
-def _is_free(price: ModelPrice) -> bool:
-    tiers = (price.rates.standard, price.rates.long_prompt)
-    return all(tier is None or (tier.uncached_input, tier.output) == (0, 0) for tier in tiers)
+def _is_one_reservation(price: ModelPrice, tokens: int, cost_usd: Decimal) -> bool:
+    """Whether these are the exact amounts the backend reserves for one call.
+
+    A reservation is the card's input ceiling plus the run's output limit, so the
+    output limit follows from the tokens and the cost follows from both.
+    """
+    output = tokens - (price.input_ceiling or 0)
+    try:
+        bounds = adapter_for(price.provider).bounds(price, max_output_tokens=output)
+    except ValueError:
+        return False
+    return price.rates.max_cost_usd(bounds) == cost_usd
 
 
 def reconcile_run(directory: Path, log: RunLog, ending: RunRecord) -> RunCharges:
@@ -76,8 +86,8 @@ def reconcile_run(directory: Path, log: RunLog, ending: RunRecord) -> RunCharges
             raise ValueError(f"run {log.run_id} ending does not match the verified log")
         return charges
     held_usd = usage.cost_usd - stream_cost
-    cost_fits = held_usd == 0 if _is_free(load_rates(directory).price) else held_usd > 0
-    if usage.tokens <= charges.tokens or not cost_fits:
+    held_tokens = usage.tokens - charges.tokens
+    if not _is_one_reservation(load_rates(directory).price, held_tokens, held_usd):
         raise ValueError(f"run {log.run_id} ending does not match the verified log")
     return RunCharges(
         confirmed_usd=charges.confirmed_usd,

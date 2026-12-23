@@ -37,17 +37,27 @@ def package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     folder.mkdir(parents=True)
     (folder / "__init__.py").write_text("", encoding="utf-8")
     (folder.parent / ".gitignore").write_text(".venv/\n", encoding="utf-8")
+    for name in ("uv.lock", "experiment.yaml"):
+        (folder.parent / name).write_text("original", encoding="utf-8")
     git(folder.parent, "init", "-q")
     git(folder.parent, "add", ".")
     git(folder.parent, "commit", "-q", "-m", "first")
     return folder
 
 
-def test_a_clone_reports_its_commit_and_package_changes(package: Path) -> None:
+def test_a_clone_reports_its_commit_and_changes(package: Path) -> None:
     commit = git(package, "rev-parse", "HEAD")
     assert harness_revision(package) == Revision(commit, modified=False)
 
-    (package.parent / "notes.txt").write_text("outside", encoding="utf-8")
+    (package.parent / "my-pricing.yaml").write_text("own file", encoding="utf-8")
+    assert harness_revision(package) == Revision(commit, modified=False)
+
+    for name in ("uv.lock", "experiment.yaml"):
+        tracked = package.parent / name
+        saved = tracked.read_bytes()
+        tracked.write_text("changed", encoding="utf-8")
+        assert harness_revision(package) == Revision(commit, modified=True)
+        tracked.write_bytes(saved)
     assert harness_revision(package) == Revision(commit, modified=False)
 
     (package / "added.py").write_text("", encoding="utf-8")

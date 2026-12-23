@@ -8,6 +8,8 @@ from math import isfinite
 import httpx2
 from anthropic import Anthropic
 
+from gonzago.agents.transport import DeadlineTransport
+
 _ORIGIN = "https://api.anthropic.com"
 _MESSAGES = httpx2.URL(f"{_ORIGIN}/v1/messages")
 
@@ -43,7 +45,7 @@ def messages_client(
         follow_redirects=False,
         timeout=timeout,
         event_hooks={"request": [guard]},
-        transport=transport,
+        transport=DeadlineTransport(timeout) if transport is None else transport,
     ) as http:
         yield Anthropic(
             api_key=api_key,
