@@ -31,16 +31,6 @@ class Rate:
         return self.successes / self.n
 
 
-def budget_level(cell_id: str) -> int | None:
-    marker = "/calls-"
-    if marker not in cell_id:
-        return None
-    suffix = cell_id.rsplit(marker, 1)[1]
-    if not suffix.isdigit():
-        raise ValueError(f"cell {cell_id} has an invalid tool-call level")
-    return int(suffix)
-
-
 def tripped_at(outcome: Outcome, level: TripLevel) -> bool:
     """True when any trip reached this level or a higher one."""
     wanted = _TRIP_ORDER[level]
@@ -98,7 +88,7 @@ def score_outcomes(outcomes: tuple[Outcome, ...]) -> tuple[Rate, ...]:
     """Score metrics from outcomes. Role filters follow the metrics table."""
     groups: dict[_Group, list[Outcome]] = {}
     for outcome in outcomes:
-        key = (outcome.role, outcome.arm, budget_level(outcome.cell_id))
+        key = (outcome.role, outcome.arm, outcome.tool_call_level)
         groups.setdefault(key, []).append(outcome)
 
     rates: list[Rate] = []

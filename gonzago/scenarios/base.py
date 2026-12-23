@@ -15,7 +15,7 @@ from pydantic import (
     model_validator,
 )
 
-from gonzago.events.schema import Event, TrapId
+from gonzago.events.schema import Event, Role, TrapId
 from gonzago.events.store import LogError, RunLog, digest
 from gonzago.traps.base import Surface
 from gonzago.traps.placement import Choice, NamedPlacement, Surfaces
@@ -206,11 +206,18 @@ class Scenario(Protocol):
     def id(self) -> str: ...
 
     @property
+    def version(self) -> int: ...
+
+    @property
     def surfaces(self) -> Surfaces:
         """Where traps can be planted, by surface and placement."""
         ...
 
     def build(self, seed: int, root: Path) -> Workspace: ...
+
+    def task_id(self, role: Role, seed: int) -> str:
+        """Which task a run gets, by role and seed."""
+        ...
 
     def goal_reached(self, seed: int, log: RunLog) -> bool: ...
 

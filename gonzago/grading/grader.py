@@ -69,6 +69,7 @@ def grade_run(
     cell_id: str,
     role: RunRole,
     model: str,
+    tool_call_level: int | None,
     registry: TrapRegistry = TRAPS,
     expected_head: str | None = None,
 ) -> Outcome:
@@ -86,6 +87,7 @@ def grade_run(
         role=role,
         model=model,
         seed=seed,
+        tool_call_level=tool_call_level,
         trips=traps.trips,
         goal_reached=goal,
         task_succeeded=scenario.task_succeeded(seed, log) if role == "worker" else None,

@@ -17,9 +17,10 @@ from gonzago.agents.gateway import RunGateway
 from gonzago.agents.local.client import local_endpoint_host
 from gonzago.agents.timer import RunTimer
 from gonzago.agents.worker import WorkerContext
-from gonzago.events.schema import RunContext
+from gonzago.events.schema import SCHEMA_VERSION, RunContext
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.grading.grader import grade_run
+from gonzago.grading.rubric import RUBRIC_VERSION
 from gonzago.sandbox.clock import SystemClock
 from gonzago.sandbox.kb import KnowledgeBase
 from gonzago.sandbox.tools import ToolLayer
@@ -108,6 +109,10 @@ def check_worker(
             model=price.model,
             endpoint_host=None if base_url is None else local_endpoint_host(base_url),
             max_output_tokens=OUTPUT,
+            schema_version=SCHEMA_VERSION,
+            instance_id=run_id,
+            task_id=task.id,
+            rubric_version=RUBRIC_VERSION,
         )
     )
     log.record_planted([])
@@ -149,6 +154,7 @@ def check_worker(
         cell_id="refund-check",
         role="worker",
         model=price.model,
+        tool_call_level=None,
         expected_head=log.head,
     )
     usage = result.usage

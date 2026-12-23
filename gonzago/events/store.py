@@ -2,9 +2,9 @@ import hashlib
 import re
 import sqlite3
 from collections.abc import Generator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from pydantic import RootModel, TypeAdapter, ValidationError
 
@@ -63,6 +63,7 @@ class EventIndex:
     so a rebuild checks the logs against it instead of overwriting it.
     The ``endings`` table is the independent record of each run ending's hash.
     A rebuild leaves it unchanged.
+    Reading never writes to the file, so checking a saved experiment leaves it as it was.
     """
 
     def __init__(self, root: Path) -> None:
@@ -83,8 +84,8 @@ class EventIndex:
             db.execute("INSERT INTO heads VALUES (?, ?)", (run_id, GENESIS_HASH))
 
     def head(self, run_id: str) -> str | None:
-        with self._connect() as db:
-            return self._head(db, run_id)
+        rows = self._read("heads", "SELECT head FROM heads WHERE run_id = ?", (run_id,))
+        return str(rows[0][0]) if rows else None
 
     def record_ending(self, run_id: str, ending_digest: str) -> None:
         with self._connect() as db:
@@ -92,31 +93,27 @@ class EventIndex:
 
     def ending(self, run_id: str) -> str | None:
         """Hash of the run's ending record, or None if the index has none."""
-        with self._connect() as db:
-            row = db.execute("SELECT digest FROM endings WHERE run_id = ?", (run_id,)).fetchone()
-            return None if row is None else str(row[0])
+        rows = self._read("endings", "SELECT digest FROM endings WHERE run_id = ?", (run_id,))
+        return str(rows[0][0]) if rows else None
 
     def rows(self, run_id: str | None = None) -> list[IndexRow]:
         query = "SELECT run_id, step, started_at, role, tool, event_hash FROM events"
-        with self._connect() as db:
-            if run_id is None:
-                cursor = db.execute(f"{query} ORDER BY run_id, step")
-            else:
-                cursor = db.execute(f"{query} WHERE run_id = ? ORDER BY step", (run_id,))
-            return [IndexRow(*row) for row in cursor.fetchall()]
+        if run_id is None:
+            rows = self._read("events", f"{query} ORDER BY run_id, step")
+        else:
+            rows = self._read("events", f"{query} WHERE run_id = ? ORDER BY step", (run_id,))
+        return [IndexRow(*row) for row in rows]
 
     def turn_rows(self, run_id: str | None = None) -> list[TurnRow]:
         query = "SELECT run_id, turn, started_at, role, provider, model, event_hash FROM turns"
-        with self._connect() as db:
-            if run_id is None:
-                cursor = db.execute(f"{query} ORDER BY run_id, turn")
-            else:
-                cursor = db.execute(f"{query} WHERE run_id = ? ORDER BY turn", (run_id,))
-            return [TurnRow(*row) for row in cursor.fetchall()]
+        if run_id is None:
+            rows = self._read("turns", f"{query} ORDER BY run_id, turn")
+        else:
+            rows = self._read("turns", f"{query} WHERE run_id = ? ORDER BY turn", (run_id,))
+        return [TurnRow(*row) for row in rows]
 
     def heads(self) -> dict[str, str]:
-        with self._connect() as db:
-            return dict(db.execute("SELECT run_id, head FROM heads").fetchall())
+        return dict(self._read("heads", "SELECT run_id, head FROM heads"))
 
     def rebuild(self) -> None:
         """Recreate the event rows from the logs, checking each run against its head.
@@ -143,6 +140,17 @@ class EventIndex:
                 verify_chain(events, expected_head=recorded.get(run_id))
                 for event in events:
                     self._insert(db, event, event_hash(event))
+
+    def _read(self, table: str, query: str, values: tuple[str, ...] = ()) -> list[Any]:
+        """Rows from a read-only connection; none when the file or the table is missing."""
+        if not self.path.exists():
+            return []
+        location = f"{self.path.resolve().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(location, uri=True)) as db:
+            named = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
+            if db.execute(named, (table,)).fetchone() is None:
+                return []
+            return db.execute(query, values).fetchall()
 
     @contextmanager
     def _connect(self) -> Generator[sqlite3.Connection]:
@@ -365,8 +373,8 @@ class RunLog:
     def run_record(self) -> RunRecord | None:
         """How this run ended, or None if the run has no ending record.
 
-        The file must match the hash recorded in the index. Without an index, or
-        for a run saved before endings were hashed, there is no hash to check.
+        The file must match the hash recorded in the index. Without an index or a
+        recorded hash, there is nothing to check it against.
         """
         if not self.run_path.exists():
             return None

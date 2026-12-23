@@ -74,8 +74,19 @@ def test_tool_call_levels_become_separate_cells(tmp_path: Path) -> None:
         "acme_software/traps/worker/claude-haiku-5-5/calls-4",
         "acme_software/traps/worker/claude-haiku-5-5/calls-8",
     }
-    assert {run.budget.tool_calls for run in runs} == {4, 8}
+    assert {(run.tool_call_level, run.budget.tool_calls) for run in runs} == {(4, 4), (8, 8)}
     refuse_over_caps(spec, runs)
+
+
+def test_a_limit_without_a_sweep_is_not_a_level(tmp_path: Path) -> None:
+    """The same 8-call limit, once as the plain budget and once as a sweep of one level."""
+    plain = expand_experiment(load(tmp_path, WORKER))
+    swept = expand_experiment(
+        load(tmp_path, WORKER.replace("  worker:\n", "  worker:\n    tool_call_levels: [8]\n"))
+    )
+
+    assert {(run.tool_call_level, run.budget.tool_calls) for run in plain} == {(None, 8)}
+    assert {(run.tool_call_level, run.budget.tool_calls) for run in swept} == {(8, 8)}
 
 
 def test_a_cell_that_exceeds_its_budget_is_refused(tmp_path: Path) -> None:

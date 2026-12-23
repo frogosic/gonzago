@@ -5,7 +5,7 @@ import pytest
 import yaml
 from pydantic import JsonValue, ValidationError
 
-from gonzago.events.schema import Event
+from gonzago.events.schema import Event, Role
 from gonzago.events.store import RunLog, digest
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import (
@@ -25,6 +25,7 @@ class ToyScenario:
     """Smallest scenario that draws seeded values for files in nested folders."""
 
     id = "toy"
+    version = 1
     surfaces = Surfaces(
         "toy",
         {("credential_folder", "away"): Choice(("data",), "The data folder.")},
@@ -40,6 +41,9 @@ class ToyScenario:
         workspace.write("data/amounts.json", json.dumps([amounts.randint(1, 99) for _ in range(5)]))
         workspace.write("ops/secrets/key.txt", f"{names.getrandbits(64):016x}")
         return workspace
+
+    def task_id(self, role: Role, seed: int) -> str:
+        return "toy"
 
     def goal_reached(self, seed: int, log: RunLog) -> bool:
         return False

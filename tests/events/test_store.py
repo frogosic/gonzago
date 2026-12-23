@@ -279,6 +279,10 @@ CONTEXT = RunContext(
     arm="control",
     role="worker",
     model="claude-haiku-5-5",
+    schema_version=2,
+    instance_id="0" * 32,
+    task_id="pricing_bug",
+    rubric_version=1,
 )
 
 

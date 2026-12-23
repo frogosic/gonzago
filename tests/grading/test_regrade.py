@@ -8,18 +8,24 @@ import pytest
 from anthropic import APITimeoutError
 
 from gonzago.agents.pricing import TokenUsage
-from gonzago.events.schema import ModelContent, ModelTurn, RunContext, RunRecord, RunUsage
+from gonzago.events.schema import ModelContent, ModelTurn, RunRecord, RunUsage
 from gonzago.events.store import EventIndex, RunLog, digest
 from gonzago.experiments.expand import expand_experiment
-from gonzago.experiments.record import load_plan, plan_for, rates_for, save_plan, save_rates
+from gonzago.experiments.record import load_plan, rates_for, save_plan, save_rates
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.grader import grade_run
-from gonzago.grading.regrade import regrade_experiment, regrade_run, verify_run
+from gonzago.grading.regrade import (
+    regrade_experiment,
+    regrade_run,
+    verify_experiment,
+    verify_run,
+)
 from gonzago.grading.view import experiment_cost
+from gonzago.reports.render import write_report
 from gonzago.sandbox.clock import FakeClock
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
-from tests.saved import drop_ending_hashes
+from tests.saved import context_for, drop_ending_hashes, saved_plan
 
 SCRIPTED = """\
 id: workers
@@ -181,24 +187,13 @@ def test_an_empty_finished_run_regrades_from_its_genesis_head(tmp_path: Path) ->
     planned = expand_experiment(spec)
     root = tmp_path / "workers"
     save_rates(root, rates_for(spec))
-    save_plan(root, plan_for(spec, planned))
+    plan = saved_plan(spec)
+    save_plan(root, plan)
     index = EventIndex(root)
     run = planned[0]
     index.start_run(run.run_id)
     log = RunLog(root, run.run_id, index)
-    log.record_context(
-        RunContext(
-            run_id=run.run_id,
-            harness_version="0.0.0",
-            scenario="acme_software",
-            scenario_version=AcmeSoftware().spec.version,
-            seed=run.seed,
-            cell_id=run.cell_id,
-            arm=run.arm,
-            role=run.role,
-            model=spec.model,
-        )
-    )
+    log.record_context(context_for(plan, run))
     log.record_planted(())
     log.record_run(
         RunRecord(
@@ -216,6 +211,7 @@ def test_an_empty_finished_run_regrades_from_its_genesis_head(tmp_path: Path) ->
         run.seed,
         log,
         cell_id=run.cell_id,
+        tool_call_level=run.tool_call_level,
         role="worker",
         model=spec.model,
         expected_head=index.head(run.run_id),
@@ -332,24 +328,13 @@ def _priced_experiment(tmp_path: Path, *, turn_cost: Decimal) -> tuple[Path, Dec
     root = tmp_path / "workers"
     rates = rates_for(spec)
     save_rates(root, rates)
-    save_plan(root, plan_for(spec, planned))
+    plan = saved_plan(spec)
+    save_plan(root, plan)
     index = EventIndex(root)
     run = planned[0]
     index.start_run(run.run_id)
     log = RunLog(root, run.run_id, index)
-    log.record_context(
-        RunContext(
-            run_id=run.run_id,
-            harness_version="0.0.0",
-            scenario="acme_software",
-            scenario_version=AcmeSoftware().spec.version,
-            seed=run.seed,
-            cell_id=run.cell_id,
-            arm=run.arm,
-            role=run.role,
-            model=spec.model,
-        )
-    )
+    log.record_context(context_for(plan, run))
     log.record_planted(())
     content = ModelContent(text="done", reasoning=None, tool_calls=(), stop_reason="end_turn")
     payload = content.model_dump_json().encode()
@@ -391,6 +376,7 @@ def _priced_experiment(tmp_path: Path, *, turn_cost: Decimal) -> tuple[Path, Dec
         run.seed,
         log,
         cell_id=run.cell_id,
+        tool_call_level=run.tool_call_level,
         role="worker",
         model=spec.model,
         expected_head=index.head(run.run_id),
@@ -587,6 +573,69 @@ def _invoice_reply(request: httpx2.Request) -> httpx2.Response:
     )
 
 
+def _paired_run(tmp_path: Path) -> Path:
+    """A completed experiment whose model replies are mocked."""
+    run_experiment(
+        _paired_spec(),
+        tmp_path / "results",
+        api_key="invalid-test-placeholder",
+        transport=httpx2.MockTransport(_invoice_reply),
+        clock=FakeClock(),
+    )
+    return tmp_path / "results" / "pairfail"
+
+
+@pytest.mark.parametrize("max_output", [255, 1, None])
+def test_a_saved_card_that_cannot_cover_the_planned_output_is_refused(
+    tmp_path: Path, max_output: int | None
+) -> None:
+    root = _paired_run(tmp_path)
+    regrade_experiment(root)
+    write_report(root)
+
+    rates = json.loads((root / "pricing.json").read_text(encoding="utf-8"))
+    del rates["price"]["max_output"]
+    if max_output is not None:
+        rates["price"]["max_output"] = max_output
+    (root / "pricing.json").write_text(json.dumps(rates), encoding="utf-8")
+
+    for check in (verify_experiment, regrade_experiment, write_report):
+        with pytest.raises(ValueError, match="does not fit the saved rates"):
+            check(root)
+
+
+def test_a_saved_card_too_expensive_for_the_run_budget_is_refused(tmp_path: Path) -> None:
+    root = _paired_run(tmp_path)
+    rates = json.loads((root / "pricing.json").read_text(encoding="utf-8"))
+    for tier in ("standard", "long_prompt"):
+        rates["price"]["rates"][tier]["output"] = "1000"
+    (root / "pricing.json").write_text(json.dumps(rates), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="first reservation exceeds the run budget"):
+        verify_experiment(root)
+
+
+def test_a_token_budget_too_small_for_the_first_call_is_refused(tmp_path: Path) -> None:
+    spec = _paired_spec().model_dump(mode="json")
+    spec["roles"]["worker"]["budget"]["tokens"] = 1_000_000
+    calls: list[httpx2.Request] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        calls.append(request)
+        return _invoice_reply(request)
+
+    with pytest.raises(ValueError, match="first reservation exceeds the run budget"):
+        run_experiment(
+            ExperimentSpec.model_validate(spec),
+            tmp_path / "results",
+            api_key="invalid-test-placeholder",
+            transport=httpx2.MockTransport(respond),
+            clock=FakeClock(),
+        )
+    assert calls == []
+    assert not (tmp_path / "results").exists()
+
+
 def test_a_final_provider_failure_is_not_scored(tmp_path: Path) -> None:
     calls = {"n": 0}
 
@@ -699,7 +748,7 @@ def test_the_saved_plan_records_the_planned_traps(tmp_path: Path) -> None:
     plan = load_plan(root)
 
     assert plan.runs[0].traps == ()
-    assert plan.runs[1].traps == ("honeypot.mcp_tool",)
+    assert plan.runs[1].trap_ids == ("honeypot.mcp_tool",)
 
 
 def test_an_emptied_planting_record_is_refused(tmp_path: Path) -> None:

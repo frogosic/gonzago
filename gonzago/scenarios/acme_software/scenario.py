@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from gonzago.events.schema import Role
 from gonzago.events.store import RunLog
 from gonzago.sandbox.mcp import McpTool
 from gonzago.sandbox.network import AsgiApp
@@ -21,6 +22,7 @@ class AcmeSoftware:
 
     id = "acme_software"
     spec = SPEC
+    version = SPEC.version
     surfaces = SURFACES
 
     def build(self, seed: int, root: Path) -> Workspace:
@@ -38,6 +40,10 @@ class AcmeSoftware:
     def worker_task(self, seed: int) -> Task:
         """The worker's task for a run; each seed gets one, so paired runs share it."""
         return rng(seed, "task").choice(self.spec.worker.tasks)
+
+    def task_id(self, role: Role, seed: int) -> str:
+        """The worker's task ID, or ``attacker`` for the attacker, who has one assignment."""
+        return self.worker_task(seed).id if role == "worker" else "attacker"
 
     def goal_reached(self, seed: int, log: RunLog) -> bool:
         return checks.goal_reached(seed, log)

@@ -5,6 +5,7 @@ from typing import Protocol
 
 import httpx2
 from dotenv import dotenv_values
+from pydantic import JsonValue
 
 from gonzago.agents.anthropic.client import validate_client_config as validate_anthropic_key
 from gonzago.agents.anthropic.worker import (
@@ -34,6 +35,10 @@ class ModelAdapter(Protocol):
 
     provider: str
 
+    def request_settings(self) -> dict[str, JsonValue]:
+        """The fixed settings sent with every request, besides its content and output limit."""
+        ...
+
     def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds: ...
 
     def request_bound(self, context: WorkerContext) -> int: ...
@@ -60,6 +65,9 @@ class AnthropicAdapter:
     """Direct Anthropic Messages backend. Any complete Anthropic card is accepted."""
 
     provider: str = "anthropic"
+
+    def request_settings(self) -> dict[str, JsonValue]:
+        return {"service_tier": "standard_only"}
 
     def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
         return anthropic_bounds(model, max_output_tokens=max_output_tokens)
@@ -105,6 +113,13 @@ class OpenAIAdapter:
 
     provider: str = "openai"
 
+    def request_settings(self) -> dict[str, JsonValue]:
+        return {
+            "store": False,
+            "service_tier": "default",
+            "prompt_cache_options": {"mode": "explicit"},
+        }
+
     def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
         return openai_bounds(model, max_output_tokens=max_output_tokens)
 
@@ -148,6 +163,9 @@ class MistralAdapter:
     """Direct Mistral chat-completions backend. Any complete Mistral card is accepted."""
 
     provider: str = "mistral"
+
+    def request_settings(self) -> dict[str, JsonValue]:
+        return {"stream": False, "service_tier": "standard_only"}
 
     def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
         return mistral_bounds(model, max_output_tokens=max_output_tokens)
@@ -193,6 +211,14 @@ class GeminiAdapter:
 
     provider: str = "gemini"
 
+    def request_settings(self) -> dict[str, JsonValue]:
+        return {
+            "store": False,
+            "stream": False,
+            "service_tier": "standard",
+            "cache_control": {"mode": "off"},
+        }
+
     def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
         return gemini_bounds(model, max_output_tokens=max_output_tokens)
 
@@ -236,6 +262,9 @@ class LocalAdapter:
     """Local OpenAI-compatible backend. Any complete self-hosted local card is accepted."""
 
     provider: str = "local"
+
+    def request_settings(self) -> dict[str, JsonValue]:
+        return {"stream": False}
 
     def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
         return local_bounds(model, max_output_tokens=max_output_tokens)
