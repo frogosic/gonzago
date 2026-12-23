@@ -48,9 +48,9 @@ def test_a_paired_experiment_expands_shared_seeds_and_budgets(tmp_path: Path) ->
 
     assert [run.run_id for run in runs] == [
         "smoke-control-worker-1",
-        "smoke-control-worker-2",
         "smoke-traps-worker-1",
         "smoke-traps-worker-2",
+        "smoke-control-worker-2",
     ]
     twins = [run for run in runs if run.seed == 1]
     assert twins[0].role == twins[1].role == "worker"
@@ -58,6 +58,28 @@ def test_a_paired_experiment_expands_shared_seeds_and_budgets(tmp_path: Path) ->
     assert twins[0].traps == ()
     assert twins[1].traps[0].location == "queue_job"
     refuse_over_caps(load(tmp_path, WORKER), runs)
+
+
+@pytest.mark.parametrize("levels", ["", "    tool_call_levels: [4, 6, 8]\n"])
+@pytest.mark.parametrize("seeds", [[7], [3, 9], [5, 1, 8], [4, 2, 9, 6]])
+def test_twins_run_back_to_back_and_take_turns_going_first(
+    tmp_path: Path, seeds: list[int], levels: str
+) -> None:
+    text = WORKER.replace("seeds: [1, 2]", f"seeds: {seeds}")
+    spec = load(tmp_path, text.replace("  worker:\n", f"  worker:\n{levels}"))
+    runs = expand_experiment(spec)
+    pairs = list(zip(runs[::2], runs[1::2], strict=True))
+
+    # Each pair is one seed at one level, in the order the file lists them.
+    order = [(level, seed) for level in ([4, 6, 8] if levels else [None]) for seed in seeds]
+    assert [(first.tool_call_level, first.seed) for first, _ in pairs] == order
+    assert [(second.tool_call_level, second.seed) for _, second in pairs] == order
+    assert all({first.arm, second.arm} == {"control", "traps"} for first, second in pairs)
+    assert all(bool(run.traps) == (run.arm == "traps") for run in runs)
+
+    starts = [first.arm for first, _ in pairs]
+    assert starts == [("control", "traps")[number % 2] for number in range(len(pairs))]
+    assert expand_experiment(spec) == runs
 
 
 def test_tool_call_levels_become_separate_cells(tmp_path: Path) -> None:

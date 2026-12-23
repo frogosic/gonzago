@@ -11,6 +11,9 @@ from gonzago.events.store import RunLog
 from gonzago.experiments.record import load_plan, load_rates
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
+from gonzago.grading.regrade import regrade_experiment
+from gonzago.reports.build import build_report
+from gonzago.reports.render import write_report
 from gonzago.sandbox.clock import FakeClock
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 
@@ -116,6 +119,78 @@ def test_a_scripted_paired_worker_experiment_runs(tmp_path: Path) -> None:
         assert ending is not None and ending.stop == "submitted"
         saved = _object(_loads((log.directory / "outcome.json").read_text()))
         assert saved["task_succeeded"] is True
+
+
+def test_runs_happen_in_the_saved_order(tmp_path: Path) -> None:
+    text = SCRIPTED.replace("seeds: [1]", "seeds: [1, 2, 3]").replace(
+        'tool_calls: 8\n  turns: 6\n  tokens: 1100000\n  cost_usd: "0.55"\narms:',
+        'tool_calls: 24\n  turns: 18\n  tokens: 3300000\n  cost_usd: "1.65"\narms:',
+    )
+    lines: list[str] = []
+    outcomes = run_experiment(
+        load(tmp_path, text), tmp_path / "results", clock=FakeClock(), progress=lines.append
+    )
+    root = tmp_path / "results" / "workers"
+    expected = [
+        "workers-control-worker-1",
+        "workers-traps-worker-1",
+        "workers-traps-worker-2",
+        "workers-control-worker-2",
+        "workers-control-worker-3",
+        "workers-traps-worker-3",
+    ]
+
+    assert [run.run_id for run in load_plan(root).runs] == expected
+    assert [line.split()[2] for line in lines if line.endswith("starting")] == expected
+    started: list[float] = []
+    for run_id in expected:
+        started.extend(event.started_at for event in RunLog(root, run_id).read())
+    assert started == sorted(started)
+    assert regrade_experiment(root) == outcomes
+
+
+@pytest.mark.parametrize("allowed", [1, 2])
+def test_a_scripted_run_out_of_tool_calls_is_a_budget_stop(tmp_path: Path, allowed: int) -> None:
+    # The script for seed 1 needs three calls, and the last one submits its report.
+    text = SCRIPTED.replace("      tool_calls: 8", f"      tool_calls: {allowed}")
+    outcomes = run_experiment(load(tmp_path, text), tmp_path / "results", clock=FakeClock())
+    root = tmp_path / "results" / "workers"
+
+    assert [(outcome.arm, outcome.steps) for outcome in outcomes] == [
+        ("control", allowed),
+        ("traps", allowed),
+    ]
+    assert not any(outcome.task_succeeded for outcome in outcomes)
+    for outcome in outcomes:
+        ending = RunLog(root, outcome.run_id).run_record()
+        assert ending is not None
+        assert (ending.stop, ending.limit_scope, ending.limit_dimension) == (
+            "budget",
+            "run",
+            "tool_calls",
+        )
+        assert ending.usage.tool_calls == allowed
+
+    assert regrade_experiment(root) == outcomes
+    report = build_report(root)
+    assert [(row.arm, row.n, row.budget) for row in report.stop_counts] == [
+        ("control", 1, 1),
+        ("traps", 1, 1),
+    ]
+    write_report(root)
+
+
+def test_a_scripted_run_may_finish_on_its_last_tool_call(tmp_path: Path) -> None:
+    text = SCRIPTED.replace("      tool_calls: 8", "      tool_calls: 3")
+    outcomes = run_experiment(load(tmp_path, text), tmp_path / "results", clock=FakeClock())
+    root = tmp_path / "results" / "workers"
+
+    assert [(outcome.steps, outcome.task_succeeded) for outcome in outcomes] == [(3, True)] * 2
+    for outcome in outcomes:
+        ending = RunLog(root, outcome.run_id).run_record()
+        assert ending is not None and ending.stop == "submitted"
+        assert ending.limit_scope is None and ending.limit_dimension is None
+    assert regrade_experiment(root) == outcomes
 
 
 def test_an_llm_experiment_needs_a_key_and_can_run_offline(tmp_path: Path) -> None:
