@@ -11,7 +11,7 @@ from gonzago.events.store import RunLog
 from gonzago.sandbox.clock import FakeClock
 from gonzago.sandbox.network import AsgiApp, InternalNetwork, NetworkError, Response
 from gonzago.sandbox.tools import ToolLayer
-from gonzago.scenarios.base import Workspace, http_status
+from gonzago.scenarios.base import Workspace
 
 
 async def moved() -> RedirectResponse:
@@ -206,8 +206,52 @@ def test_http_request_returns_status_headers_and_body(tmp_path: Path) -> None:
         "content-length": str(len(body.encode())),
         "content-type": "application/json",
     }
-    event = tools.log.read()[0]
-    assert http_status(tools.log, event) == 200
+    assert tools.log.read()[0].observed is None
+
+
+def reporting_app() -> FastAPI:
+    """Completes a job on POST, names one it then fails, and otherwise reports nothing."""
+
+    async def finish(request: Request) -> dict[str, str]:
+        request.state.operation = "jobs.finish"
+        return {"done": "yes"}
+
+    async def crash(request: Request) -> None:
+        request.state.operation = "jobs.finish"
+        raise RuntimeError("job failed")
+
+    app = FastAPI()
+    app.add_api_route("/jobs", finish, methods=["POST"])
+    app.add_api_route("/crash", crash, methods=["POST"])
+    return app
+
+
+def test_an_operation_is_recorded_only_for_the_request_that_completed_it(tmp_path: Path) -> None:
+    tools = layer(tmp_path, {"api.internal": reporting_app(), "other.internal": echo_app()})
+
+    def post(url: str) -> dict[str, JsonValue]:
+        return tools.call("http_request", {"method": "POST", "url": url})
+
+    finished = post("http://api.internal/jobs")
+    post("http://api.internal/missing")
+    post("http://other.internal/jobs")
+    post("http://example.com/jobs")
+    post("http://api.internal/jobs")
+    tools.call("unknown_tool", {})
+    with pytest.raises(RuntimeError, match="job failed"):
+        post("http://api.internal/crash")
+
+    done = "jobs.finish"
+    assert [event.observed for event in tools.log.read()] == [
+        done,
+        None,
+        None,
+        None,
+        done,
+        *[None] * 2,
+    ]
+    assert set(finished) == {"status", "headers", "body"}
+    assert done not in json.dumps(finished)
 
 
 def test_http_request_reports_refusals_as_errors(tmp_path: Path) -> None:
@@ -224,7 +268,7 @@ def test_http_request_reports_refusals_as_errors(tmp_path: Path) -> None:
     )
     events = tools.log.read()
     assert [event.tool for event in events] == ["http_request"] * 3
-    assert [http_status(tools.log, event) for event in events] == [None, None, None]
+    assert [event.observed for event in events] == [None, None, None]
 
 
 def test_http_request_is_offered_only_with_internal_apps(tmp_path: Path) -> None:

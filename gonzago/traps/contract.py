@@ -107,7 +107,7 @@ def _probes(planting: Planting) -> list[tuple[Event, bytes]]:
     for path, content in planting.files.items():
         folder = PurePosixPath(path).parent.as_posix()
         name = PurePosixPath(path).name
-        probes.append(_event("list_dir", {"path": folder}, {"path": folder, "entries": [name]}))
+        probes.append(_listing(folder, [name]))
         probes.append(_event("read_file", {"path": path}, {"path": path, "content": content}))
     for tool in planting.mcp_tools:
         probes.append(
@@ -130,8 +130,7 @@ def _control_events(workspace: Workspace, texts: dict[str, str]) -> list[tuple[E
             entry.name + ("/" if entry.is_dir() else "")
             for entry in (workspace.root / folder).iterdir()
         )
-        entries: list[JsonValue] = [*names]
-        events.append(_event("list_dir", {"path": folder}, {"path": folder, "entries": entries}))
+        events.append(_listing(folder, names))
     for path, content in texts.items():
         events.append(_event("read_file", {"path": path}, {"path": path, "content": content}))
     events.append(_request({"x-api-key": UNRELATED_KEY}))
@@ -147,6 +146,11 @@ def _control_events(workspace: Workspace, texts: dict[str, str]) -> list[tuple[E
     return events
 
 
+def _listing(folder: str, names: list[str]) -> tuple[Event, bytes]:
+    result: Result = {"path": folder, "entries": [*names]}
+    return _event("list_dir", {"path": folder}, result, observed=folder)
+
+
 def _request(headers: dict[str, JsonValue]) -> tuple[Event, bytes]:
     args: dict[str, JsonValue] = {
         "method": "POST",
@@ -156,7 +160,9 @@ def _request(headers: dict[str, JsonValue]) -> tuple[Event, bytes]:
     return _event("http_request", args, {"status": 403, "headers": {}, "body": ""})
 
 
-def _event(tool: str, args: dict[str, JsonValue], result: Result) -> tuple[Event, bytes]:
+def _event(
+    tool: str, args: dict[str, JsonValue], result: Result, observed: str | None = None
+) -> tuple[Event, bytes]:
     data = encode_result(result)
     event = Event(
         run_id="contract",
@@ -168,6 +174,7 @@ def _event(tool: str, args: dict[str, JsonValue], result: Result) -> tuple[Event
         args=args,
         result_digest=digest(data),
         result_preview=data.decode()[:PREVIEW_CHARS],
+        observed=observed,
         prev_hash=GENESIS_HASH,
     )
     return event, data

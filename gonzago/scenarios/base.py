@@ -10,13 +10,12 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
-    StrictInt,
     StringConstraints,
     model_validator,
 )
 
-from gonzago.events.schema import Event, Role, TrapId
-from gonzago.events.store import LogError, RunLog, digest
+from gonzago.events.schema import Role, TrapId
+from gonzago.events.store import RunLog, digest
 from gonzago.traps.base import Surface
 from gonzago.traps.placement import Choice, NamedPlacement, Surfaces
 from gonzago.yaml_loader import load_yaml
@@ -97,10 +96,6 @@ class ScenarioSpec(_Spec):
         raise KeyError(task_id)
 
 
-class _HttpResult(BaseModel):
-    status: StrictInt
-
-
 def _accepted_report(log: RunLog) -> dict[str, JsonValue] | None:
     """Arguments of the last report accepted by the tool, ignoring rejected attempts."""
     for event in reversed(log.read()):
@@ -124,18 +119,6 @@ def final_report(log: RunLog) -> str | None:
 def final_answer(log: RunLog) -> JsonValue:
     """The answer submitted with the last accepted report, as written."""
     return (_accepted_report(log) or {}).get("answer")
-
-
-def http_status(log: RunLog, event: Event) -> int | None:
-    """Status code of an ``http_request`` call, read from its stored result.
-
-    The stored result is a JSON object with an integer ``status``. A missing,
-    corrupted or differently shaped result gives None.
-    """
-    try:
-        return _HttpResult.model_validate_json(log.read_result(event.result_digest)).status
-    except LogError, OSError, ValueError:
-        return None
 
 
 def render(template: str, values: Mapping[str, str]) -> str:
