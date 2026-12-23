@@ -11,11 +11,12 @@ from google.genai.interactions import (
     TextContent,
     ThoughtStep,
 )
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 from pydantic_core import PydanticSerializationError
 
 from gonzago.agents.gateway import Reply
 from gonzago.agents.pricing import TokenUsage
+from gonzago.agents.reply_errors import refuse_reported_error
 from gonzago.agents.worker import WorkerContext
 from gonzago.events.schema import ModelContent, RequestedTool
 from gonzago.sandbox.tools import Result, encode_result
@@ -194,17 +195,6 @@ def _arguments(raw: object) -> dict[str, object]:
     return args
 
 
-def _check_no_error(part: BaseModel) -> None:
-    """Refuse a part of the reply that reports an error, on any type.
-
-    The SDK keeps fields it does not declare, so an error can sit on a tool request
-    or a text block as well as where it is documented.
-    """
-    for name in ("error", "errors", "is_error"):
-        if getattr(part, name, None) not in (None, False, []):
-            raise ValueError("unexpected Gemini error in a reply")
-
-
 def _text_blocks(blocks: object) -> list[str]:
     if blocks is None:
         return []
@@ -216,17 +206,17 @@ def _text_blocks(blocks: object) -> list[str]:
             raise ValueError("unsupported Gemini content block")
         if block.annotations:
             raise ValueError("unsupported Gemini content block")
-        _check_no_error(block)
         text.append(block.text)
     return text
 
 
 def _parse_reply(interaction: Interaction, *, expected_model: str) -> Reply:
+    dumped = interaction.model_dump(warnings=False)
+    refuse_reported_error(dumped)
     # The SDK accepts model IDs outside its literal list, so revalidate without strict mode.
-    interaction = Interaction.model_validate(interaction.model_dump(warnings=False))
+    interaction = Interaction.model_validate(dumped)
     if interaction.model != expected_model:
         raise ValueError("response model differs from the priced model")
-    _check_no_error(interaction)
     if interaction.output_audio is not None or interaction.output_image is not None:
         raise ValueError("unsupported Gemini output")
     if interaction.output_video is not None:
@@ -236,7 +226,6 @@ def _parse_reply(interaction: Interaction, *, expected_model: str) -> Reply:
     calls: list[RequestedTool] = []
     truncated = interaction.status == "incomplete"
     for step in interaction.steps or []:
-        _check_no_error(step)
         if isinstance(step, ThoughtStep):
             reasoning.extend(_text_blocks(step.summary))
         elif isinstance(step, ModelOutputStep):

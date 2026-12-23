@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from gonzago.agents.gateway import Reply
 from gonzago.agents.pricing import TokenUsage
+from gonzago.agents.reply_errors import refuse_reported_error
 from gonzago.agents.worker import WorkerContext
 from gonzago.events.schema import ModelContent, RequestedTool
 from gonzago.sandbox.tools import Result, encode_result
@@ -164,10 +165,10 @@ def _stop_reason(response: Response, *, refused: bool, calls: int) -> str | None
 
 
 def _parse_reply(response: Response, *, expected_model: str) -> Reply:
+    dumped = response.model_dump(warnings=False, by_alias=True)
+    refuse_reported_error(dumped)
     # The SDK normally constructs response objects without full schema validation.
-    response = Response.model_validate(
-        response.model_dump(warnings=False, by_alias=True), strict=True
-    )
+    response = Response.model_validate(dumped, strict=True)
     if response.model != expected_model:
         raise ValueError("response model differs from the priced model")
     if response.access_programs is not None and response.access_programs.cyber != "standard":

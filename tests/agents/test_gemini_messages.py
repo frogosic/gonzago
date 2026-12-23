@@ -329,7 +329,7 @@ THOUGHT: dict[str, object] = {"type": "thought", "signature": "sig", "summary": 
 )
 def test_an_error_anywhere_in_a_reply_is_a_failure(changes: dict[str, object], status: str) -> None:
     raw = Interaction.model_validate(response(**(changes | {"status": status})))
-    with pytest.raises(ValueError, match="unexpected Gemini error in a reply") as caught:
+    with pytest.raises(ValueError, match="the model reply reports an error") as caught:
         parse_reply(raw, expected_model=MODEL)
     assert "LEAKME" not in "".join(traceback.format_exception(caught.value))
 

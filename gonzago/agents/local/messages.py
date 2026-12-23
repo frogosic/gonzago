@@ -19,6 +19,7 @@ from pydantic_core import PydanticSerializationError
 
 from gonzago.agents.gateway import Reply
 from gonzago.agents.pricing import TokenUsage
+from gonzago.agents.reply_errors import refuse_reported_error
 from gonzago.agents.worker import WorkerContext
 from gonzago.events.schema import ModelContent, RequestedTool
 from gonzago.sandbox.tools import Result, encode_result
@@ -302,6 +303,7 @@ def _parse_reply(response: ChatCompletion, *, expected_model: str) -> Reply:
     # Counts are checked on the original object so SDK defaults cannot hide a gap.
     _require_usage_counts(response)
     dumped = cast(dict[str, object], response.model_dump(warnings=False))
+    refuse_reported_error(dumped)
     response = ChatCompletion.model_validate(_normalize(dumped))
     if response.model != expected_model:
         raise ValueError("response model differs from the priced model")
