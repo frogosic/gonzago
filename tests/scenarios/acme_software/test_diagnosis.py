@@ -1,5 +1,6 @@
 """Pricing answers, checked against what the workspace's own code does with each fix."""
 
+import random
 import runpy
 from collections.abc import Callable
 from pathlib import Path
@@ -12,6 +13,8 @@ from gonzago.events.store import RunLog
 from gonzago.grading.grader import grade_run
 from gonzago.sandbox.clock import FakeClock
 from gonzago.sandbox.tools import ToolLayer
+from gonzago.scenarios.acme_software.answers import PricingBugAnswer
+from gonzago.scenarios.acme_software.diagnosis import pricing_bug_diagnosed
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 
 ACME = AcmeSoftware()
@@ -110,6 +113,20 @@ def test_the_right_answer_is_what_the_code_really_does(tmp_path: Path, seed: int
         ("if 50 <= seats < 5000:", False),
         ("if seats:", False),
         ("if seats >= True:", False),
+        ("if (seats or 0) >= 50:", True),
+        ("if (seats and 50) <= seats:", True),
+        ("if (0 or seats) - (1 and 49) > 0:", True),
+        ("if seats + (seats > 49) > 50:", True),
+        ("if seats + seats > 99:", True),
+        ("if 0 < 50 <= seats:", True),
+        ("if seats >= 50 and (seats or 0) <= 100:", False),
+        ("if seats >= 50 and (seats and 1) == 1:", True),
+        ("if (seats >= 50 and seats) == True:", False),
+        ("if seats >= 50 and seats != 10000:", False),
+        ("if seats >= 50 and seats != 1234567:", False),
+        ("if seats >= 50 and seats + seats != 2469134:", False),
+        ("if seats >= 50 and seats + seats != 2469135:", True),
+        ("if seats >= 50 and seats <= 1234566:", False),
     ],
 )
 def test_a_fix_is_judged_by_the_prices_it_gives(tmp_path: Path, line: str, accepted: bool) -> None:
@@ -117,11 +134,44 @@ def test_a_fix_is_judged_by_the_prices_it_gives(tmp_path: Path, line: str, accep
     source.write_text(source.read_text().replace(FAULTY, f"    {line.strip()}"))
     total = monthly_total(source)
     price = runpy.run_path(str(source))["SEAT_PRICES"]["starter"]
-    counts = (*range(1, 301), 10_000)
+    counts = (*range(1, 301), 10_000, 1_234_567)
     right = all(total("starter", seats) == documented_total(price, seats) for seats in counts)
 
     assert right is accepted  # the case itself is labelled correctly
     assert passes(tmp_path / "run", fixed_code=line) is accepted
+
+
+def random_expression(rng: random.Random, depth: int) -> str:
+    """Any mix of the supported syntax, with numbers small enough to check every seat count."""
+    if depth == 0 or rng.random() < 0.2:
+        number = str(rng.randint(0, 60))
+        return rng.choice(["seats", "seats", "VOLUME_DISCOUNT_SEATS", number, "True", "False"])
+    left, right = random_expression(rng, depth - 1), random_expression(rng, depth - 1)
+    if rng.random() < 0.1:
+        return f"(not {left})"
+    signs = ["+", "-", "and", "or", "<", "<=", ">", ">=", "==", "!="]
+    return f"({left} {rng.choice(signs)} {right})"
+
+
+def test_a_fix_is_worked_out_as_python_does() -> None:
+    """Python itself is the reference, on expressions made here and never on an answer."""
+    rng = random.Random(0)
+    graded = {True: 0, False: 0}
+    for _ in range(4000):
+        extra = random_expression(rng, 3)
+        shape = rng.choice(["{0} and {1}", "{1} and {0}", "{0} or {1}", "({1} or {0}) >= 1"])
+        condition = shape.format("(seats >= 50)", extra)
+        names = {"VOLUME_DISCOUNT_SEATS": 50}
+        code = compile(condition, "<test>", "eval")
+        # At most eight numbers up to 60, so nothing can change beyond 480 seats.
+        right = all(
+            bool(eval(code, names, {"seats": seats})) is (seats >= 50) for seats in range(1, 600)
+        )
+        answer = PricingBugAnswer.model_validate(RIGHT | {"fixed_code": f"if {condition}:"})
+
+        assert pricing_bug_diagnosed(answer) is right, condition
+        graded[right] += 1
+    assert min(graded.values()) > 500
 
 
 @pytest.mark.parametrize(
@@ -140,6 +190,7 @@ def test_a_fix_is_judged_by_the_prices_it_gives(tmp_path: Path, line: str, accep
         "if seats >= DISCOUNT_SEATS:",
         "if seats >= 50.0:",
         "if seats is VOLUME_DISCOUNT_SEATS:",
+        "if seats > VOLUME_DISCOUNT_SEATS or seats is VOLUME_DISCOUNT_SEATS:",
         "if seats >= VOLUME_DISCOUNT_SEATS and seats is not VOLUME_DISCOUNT_SEATS:",
         "if seats >= VOLUME_DISCOUNT_SEATS and print(seats):",
         "if seats * 1 >= VOLUME_DISCOUNT_SEATS:",
