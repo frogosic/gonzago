@@ -95,6 +95,8 @@ def test_read_file_refuses_binary_and_oversized_files(
         "..",
         "services\\..\\..\\outside.txt",
         "README.md\0",
+        "C:/outside.txt",
+        "C:README.md",
     ],
 )
 def test_paths_that_leave_the_workspace_are_refused(tools: ToolLayer, path: str) -> None:
@@ -107,11 +109,12 @@ def test_paths_that_leave_the_workspace_are_refused(tools: ToolLayer, path: str)
 def test_an_absolute_path_inside_the_workspace_is_still_refused(
     workspace: Workspace, tools: ToolLayer
 ) -> None:
-    path = str(workspace.root / "README.md")
+    file = workspace.root / "README.md"
 
-    assert tools.call("read_file", {"path": path}) == {
-        "error": f"path is outside the workspace: {path}"
-    }
+    for path in (str(file), file.as_posix()):
+        assert tools.call("read_file", {"path": path}) == {
+            "error": f"path is outside the workspace: {path}"
+        }
 
 
 def test_symlinks_that_escape_the_workspace_are_refused(

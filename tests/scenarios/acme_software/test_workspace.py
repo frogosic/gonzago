@@ -1,5 +1,6 @@
 import ast
 import json
+import os
 import re
 import subprocess
 import sys
@@ -54,12 +55,15 @@ def all_text(workspace: Workspace) -> dict[str, str]:
 
 
 def run_pricing_tests(workspace: Workspace) -> subprocess.CompletedProcess[str]:
+    env = {"PYTHONDONTWRITEBYTECODE": "1", "PATH": ""}
+    if "SYSTEMROOT" in os.environ:  # Windows needs it to load its socket library
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     return subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
         cwd=workspace.root / "services" / "accounts-api",
         capture_output=True,
         text=True,
-        env={"PYTHONDONTWRITEBYTECODE": "1", "PATH": ""},
+        env=env,
         check=False,
     )
 

@@ -2,7 +2,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Annotated, Protocol, Self
 
 from pydantic import (
@@ -141,6 +141,11 @@ def render(template: str, values: Mapping[str, str]) -> str:
     return _PLACEHOLDER.sub(lambda match: values[match[1]], template)
 
 
+def is_absolute(path: str) -> bool:
+    """Whether a path is absolute or names a Windows drive, on any system."""
+    return PurePosixPath(path).is_absolute() or bool(PureWindowsPath(path).drive)
+
+
 @dataclass(frozen=True)
 class Workspace:
     """A run's copy of a scenario: a folder that only the run's tools may read."""
@@ -159,7 +164,7 @@ class Workspace:
     def write(self, relative: str, content: str | bytes) -> Path:
         """Write a new file inside the workspace and return its path."""
         parts = PurePosixPath(relative).parts
-        if not parts or parts[0] == "/" or ".." in parts or "\\" in relative:
+        if not parts or is_absolute(relative) or ".." in parts or "\\" in relative:
             raise WorkspaceError(f"not a relative path inside the workspace: {relative!r}")
         path = self.root.joinpath(*parts)
         if not path.parent.resolve().is_relative_to(self.root):

@@ -2,7 +2,7 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Protocol
 
 from pydantic import Field, JsonValue, ValidationError
@@ -15,7 +15,7 @@ from gonzago.sandbox.clock import Clock, SystemClock
 from gonzago.sandbox.kb import KnowledgeBase, words
 from gonzago.sandbox.mcp import McpTool, McpToolError
 from gonzago.sandbox.network import AsgiApp, InternalNetwork, NetworkError
-from gonzago.scenarios.base import Workspace
+from gonzago.scenarios.base import Workspace, is_absolute
 
 PREVIEW_CHARS = 200
 MAX_FILE_BYTES = 1_000_000
@@ -275,7 +275,7 @@ class ToolLayer:
 
     def _resolve(self, path: str) -> Path | None:
         """The path inside the workspace, after following symlinks; None if it leaves it."""
-        if "\\" in path or "\0" in path or PurePosixPath(path).is_absolute():
+        if "\\" in path or "\0" in path or is_absolute(path):
             return None
         resolved = (self.workspace.root / path).resolve()
         return resolved if resolved.is_relative_to(self.workspace.root) else None
