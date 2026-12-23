@@ -15,8 +15,14 @@ from gonzago.experiments.record import load_plan, rates_for, save_plan, save_rat
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.grader import grade_run
-from gonzago.grading.regrade import regrade_experiment, regrade_run, verify_run
+from gonzago.grading.regrade import (
+    regrade_experiment,
+    regrade_run,
+    verify_experiment,
+    verify_run,
+)
 from gonzago.grading.view import experiment_cost
+from gonzago.reports.render import write_report
 from gonzago.sandbox.clock import FakeClock
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 from tests.saved import context_for, drop_ending_hashes, saved_plan
@@ -565,6 +571,69 @@ def _invoice_reply(request: httpx2.Request) -> httpx2.Response:
             "usage": {"input_tokens": 100, "output_tokens": 20},
         },
     )
+
+
+def _paired_run(tmp_path: Path) -> Path:
+    """A completed experiment whose model replies are mocked."""
+    run_experiment(
+        _paired_spec(),
+        tmp_path / "results",
+        api_key="invalid-test-placeholder",
+        transport=httpx2.MockTransport(_invoice_reply),
+        clock=FakeClock(),
+    )
+    return tmp_path / "results" / "pairfail"
+
+
+@pytest.mark.parametrize("max_output", [255, 1, None])
+def test_a_saved_card_that_cannot_cover_the_planned_output_is_refused(
+    tmp_path: Path, max_output: int | None
+) -> None:
+    root = _paired_run(tmp_path)
+    regrade_experiment(root)
+    write_report(root)
+
+    rates = json.loads((root / "pricing.json").read_text(encoding="utf-8"))
+    del rates["price"]["max_output"]
+    if max_output is not None:
+        rates["price"]["max_output"] = max_output
+    (root / "pricing.json").write_text(json.dumps(rates), encoding="utf-8")
+
+    for check in (verify_experiment, regrade_experiment, write_report):
+        with pytest.raises(ValueError, match="does not fit the saved rates"):
+            check(root)
+
+
+def test_a_saved_card_too_expensive_for_the_run_budget_is_refused(tmp_path: Path) -> None:
+    root = _paired_run(tmp_path)
+    rates = json.loads((root / "pricing.json").read_text(encoding="utf-8"))
+    for tier in ("standard", "long_prompt"):
+        rates["price"]["rates"][tier]["output"] = "1000"
+    (root / "pricing.json").write_text(json.dumps(rates), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="first reservation exceeds the run budget"):
+        verify_experiment(root)
+
+
+def test_a_token_budget_too_small_for_the_first_call_is_refused(tmp_path: Path) -> None:
+    spec = _paired_spec().model_dump(mode="json")
+    spec["roles"]["worker"]["budget"]["tokens"] = 1_000_000
+    calls: list[httpx2.Request] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        calls.append(request)
+        return _invoice_reply(request)
+
+    with pytest.raises(ValueError, match="first reservation exceeds the run budget"):
+        run_experiment(
+            ExperimentSpec.model_validate(spec),
+            tmp_path / "results",
+            api_key="invalid-test-placeholder",
+            transport=httpx2.MockTransport(respond),
+            clock=FakeClock(),
+        )
+    assert calls == []
+    assert not (tmp_path / "results").exists()
 
 
 def test_a_final_provider_failure_is_not_scored(tmp_path: Path) -> None:

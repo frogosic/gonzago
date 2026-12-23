@@ -26,6 +26,7 @@ from gonzago.experiments.expand import PlannedRun, expand_experiment, refuse_ove
 from gonzago.experiments.record import (
     ExperimentPlan,
     ExperimentRates,
+    first_reservation,
     plan_for,
     rates_for,
     save_plan,
@@ -199,15 +200,8 @@ def _plan(
     snapshot = rates_for(spec, prices)
     if adapter is not None:
         for run in planned:
-            run_bounds = adapter.bounds(
-                snapshot.price, max_output_tokens=run.budget.max_output_tokens
-            )
-            if (
-                run_bounds.max_tokens > run.budget.tokens
-                or snapshot.price.rates.max_cost_usd(run_bounds) > run.budget.cost_usd
-            ):
-                raise ValueError("first reservation exceeds the run budget")
-            _refuse_request_over_ceiling(spec, run, adapter, run_bounds)
+            bounds = first_reservation(snapshot.price, run.budget)
+            _refuse_request_over_ceiling(spec, run, adapter, bounds)
     return planned, snapshot
 
 

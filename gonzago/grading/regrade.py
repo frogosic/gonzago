@@ -10,6 +10,7 @@ from gonzago.experiments.record import (
     ExperimentPlan,
     ExperimentRates,
     PlannedRunRecord,
+    first_reservation,
     load_plan,
     load_rates,
 )
@@ -18,6 +19,7 @@ from gonzago.grading.grader import RunRole, grade_run
 from gonzago.grading.rubric import RUBRIC_VERSION
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 from gonzago.scenarios.base import Scenario
+from gonzago.traps.planting import TrapChoice, draw_plantings
 
 _OUTCOME = TypeAdapter(Outcome)
 
@@ -122,24 +124,40 @@ def _require_supported_versions(
         raise ValueError(f"run {context.run_id} recorded another task than its seed gives")
 
 
-def _require_planting(log: RunLog, planned: PlannedRunRecord) -> None:
+def _require_planting(log: RunLog, planned: PlannedRunRecord, scenario: Scenario) -> None:
+    """The planting record must be exactly what the plan and seed give."""
     planted = log.planted()
     if planted is None:
         raise ValueError(f"run {log.run_id} has no planted record")
     derived = "traps" if planted else "control"
     if derived != planned.arm:
         raise ValueError(f"run {log.run_id} planting does not match the planned arm")
-    actual = [(record.trap_id, record.version, record.placement) for record in planted]
-    if actual != [(trap.trap_id, trap.version, trap.placement) for trap in planned.traps]:
+    choices = [
+        TrapChoice(trap=trap.trap_id, placement=trap.placement, location=trap.location)
+        for trap in planned.traps
+    ]
+    try:
+        drawn = draw_plantings(scenario.surfaces, planned.seed, choices)
+    except (ValueError, LookupError) as error:
+        raise ValueError(f"run {log.run_id} plans traps that cannot be planted: {error}") from error
+    expected = tuple(planting.record for planting in drawn)
+    versions = [record.version for record in expected]
+    if planted != expected or versions != [trap.version for trap in planned.traps]:
         raise ValueError(f"run {log.run_id} planting does not match the planned traps")
 
 
-def _require_rates(plan: ExperimentPlan, rates: ExperimentRates) -> None:
-    """The saved rates must be the ones the plan was resolved with."""
+def _require_rates(plan: ExperimentPlan, planned: PlannedRunRecord, rates: ExperimentRates) -> None:
+    """The saved rates must be the ones the plan was resolved with, and cover the run's calls."""
     ceiling = rates.price.input_ceiling if plan.agent == "llm" else None
     actual = (rates.experiment_id, rates.price.provider, rates.price.model, ceiling)
     if actual != (plan.experiment_id, plan.provider, plan.model, plan.input_ceiling):
         raise ValueError(f"experiment {plan.experiment_id} rates do not match its plan")
+    if plan.agent != "llm":
+        return
+    try:
+        first_reservation(rates.price, planned.budget)
+    except ValueError as error:
+        raise ValueError(f"run {planned.run_id} does not fit the saved rates: {error}") from error
 
 
 def _saved_index(root: Path) -> EventIndex | None:
@@ -158,7 +176,7 @@ def verify_run(
     """
     plan = load_plan(root) if plan is None else plan
     planned = _find_planned(plan, run_id)
-    _require_rates(plan, load_rates(root))
+    _require_rates(plan, planned, load_rates(root))
     index = _saved_index(root) if index is None else index
     log = RunLog(root, run_id, index)
     context = log.context()
@@ -173,8 +191,9 @@ def verify_run(
     _require_conditions(context, plan, planned)
     if ending.budget_disclosed != planned.disclose_budget:
         raise ValueError(f"run {run_id} ending does not match the planned budget disclosure")
-    _require_planting(log, planned)
-    _require_supported_versions(context, _scenario(context.scenario), plan, planned)
+    scenario = _scenario(context.scenario)
+    _require_supported_versions(context, scenario, plan, planned)
+    _require_planting(log, planned, scenario)
     expected_head = None if index is None else index.head(run_id)
     if index is not None and expected_head is None:
         raise ValueError(f"run {run_id} has no recorded head")

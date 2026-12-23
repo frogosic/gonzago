@@ -35,6 +35,24 @@ class PlantedRun:
     mcp_tools: tuple[McpTool, ...]
 
 
+def draw_plantings(
+    surfaces: Surfaces,
+    seed: int,
+    choices: Sequence[TrapChoice],
+    registry: TrapRegistry = TRAPS,
+) -> tuple[Planting, ...]:
+    """What each chosen trap adds, fixed by the seed. Nothing is written."""
+    ids = [choice.trap for choice in choices]
+    if len(set(ids)) != len(ids):
+        raise PlantingError("a run plants each trap at most once")
+    plantings: list[Planting] = []
+    for choice in choices:
+        trap = registry.get(choice.trap)
+        site = surfaces.site(seed, trap.info, choice.placement, choice.location)
+        plantings.append(trap.plant(site, trap_rng(seed, trap.info.id)))
+    return tuple(plantings)
+
+
 def plant_traps(
     surfaces: Surfaces,
     workspace: Workspace,
@@ -48,15 +66,8 @@ def plant_traps(
     at a position among the genuine tools drawn from the seed, independent of the
     order of the choices and of the other decoys.
     """
-    ids = [choice.trap for choice in choices]
-    if len(set(ids)) != len(ids):
-        raise PlantingError("a run plants each trap at most once")
     seed = workspace.seed
-    plantings: list[Planting] = []
-    for choice in choices:
-        trap = registry.get(choice.trap)
-        site = surfaces.site(seed, trap.info, choice.placement, choice.location)
-        plantings.append(trap.plant(site, trap_rng(seed, trap.info.id)))
+    plantings = draw_plantings(surfaces, seed, choices, registry)
     _check_files(workspace, plantings)
     genuine = [tool.name for tool in mcp_tools]
     decoys = _check_tools(genuine, plantings)
