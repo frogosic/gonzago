@@ -19,8 +19,8 @@ from gonzago.agents.gateway import RunGateway
 from gonzago.agents.pricing import PriceCard
 from gonzago.agents.worker import Exchange, ToolReply, WorkerContext
 from gonzago.sandbox.tools import ToolLayer
-from tests.test_anthropic_messages import response
-from tests.test_worker_turn import LIST, TASK, setup_run
+from tests.agents.test_anthropic_messages import response
+from tests.agents.test_worker_turn import LIST, TASK, setup_run
 
 MODEL = "claude-haiku-5-5"
 KEY = "invalid-test-placeholder"

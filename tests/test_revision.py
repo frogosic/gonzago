@@ -13,7 +13,7 @@ from gonzago.experiments.runner import run_experiment, run_experiment_file
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.revision import Revision, harness_revision
 from gonzago.sandbox.clock import FakeClock
-from tests.test_experiment_runner import LLM, LOCAL_LLM, LOCAL_PRICING, SCRIPTED, load
+from tests.experiments.test_experiment_runner import LLM, LOCAL_LLM, LOCAL_PRICING, SCRIPTED, load
 
 COMMIT = "a" * 40
 

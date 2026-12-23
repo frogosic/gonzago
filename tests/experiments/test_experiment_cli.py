@@ -14,7 +14,7 @@ from gonzago.cli import app
 from gonzago.events.store import RunLog
 from gonzago.experiments.record import load_rates
 from gonzago.experiments.runner import run_experiment_file
-from tests.test_price_catalogue import HEADER, OPENAI_PAIR
+from tests.agents.test_price_catalogue import HEADER, OPENAI_PAIR
 
 SCRIPTED = """\
 id: workers
