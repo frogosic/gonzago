@@ -3,4 +3,4 @@
 from typing import Final
 
 # Raise this when any grading rule changes: task and goal checks, or the shared judges.
-RUBRIC_VERSION: Final = 1
+RUBRIC_VERSION: Final = 2

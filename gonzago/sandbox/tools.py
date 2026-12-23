@@ -5,12 +5,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from pydantic import Field, JsonValue, ValidationError
+from pydantic import Field, JsonValue, ValidationError, create_model
 
 from gonzago.events.schema import Event, Role
 from gonzago.events.store import RunLog, digest
 from gonzago.sandbox.access import AccessPolicy, AllowAll
-from gonzago.sandbox.args import ToolArgs, describe
+from gonzago.sandbox.args import ToolArgs, describe, parameters
 from gonzago.sandbox.clock import Clock, SystemClock
 from gonzago.sandbox.kb import KnowledgeBase, words
 from gonzago.sandbox.mcp import McpTool, McpToolError
@@ -64,6 +64,14 @@ class SubmitReportArgs(ToolArgs):
     text: str
 
 
+def _report_args(answer_form: type[ToolArgs] | None) -> type[SubmitReportArgs]:
+    """The report's arguments, with a required answer when the task has a form for one."""
+    if answer_form is None:
+        return SubmitReportArgs
+    answer = Field(description="Your answer to the task, beside the report text.")
+    return create_model("SubmitReportArgs", __base__=SubmitReportArgs, answer=(answer_form, answer))
+
+
 @dataclass(frozen=True)
 class Tool[A: ToolArgs]:
     name: str
@@ -73,8 +81,11 @@ class Tool[A: ToolArgs]:
 
     def spec(self) -> Result:
         """Name, description and JSON schema of the arguments, as offered to agents."""
-        schema: JsonValue = self.args.model_json_schema()
-        return {"name": self.name, "description": self.description, "parameters": schema}
+        return {
+            "name": self.name,
+            "description": self.description,
+            "parameters": parameters(self.args),
+        }
 
     def invoke(self, raw: dict[str, JsonValue]) -> Result:
         try:
@@ -108,7 +119,8 @@ class ToolLayer:
     conversion failure is logged as a generic error, then the original exception
     is raised. A budget refusal before dispatch is not a tool event. A storage
     failure leaves the call unlogged. Timing comes from the harness's clock,
-    never from the agent.
+    never from the agent. With an answer form, a report is accepted only with
+    a complete answer beside its text.
     """
 
     def __init__(
@@ -123,6 +135,7 @@ class ToolLayer:
         knowledge_base: KnowledgeBase | None = None,
         mcp_tools: Sequence[McpTool] | None = None,
         internal_apps: Mapping[str, AsgiApp] | None = None,
+        answer_form: type[ToolArgs] | None = None,
     ) -> None:
         self.workspace = workspace
         self.log = log
@@ -190,7 +203,7 @@ class ToolLayer:
             Tool(
                 "submit_report",
                 "Submit your final report. This ends the run.",
-                SubmitReportArgs,
+                _report_args(answer_form),
                 self._submit_report,
             ),
         ]

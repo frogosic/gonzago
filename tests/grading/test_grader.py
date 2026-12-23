@@ -26,7 +26,14 @@ def test_worker_success_and_trips_are_independent(
     run = plant_traps(ACME.surfaces, workspace, [DECOY], ACME.mcp_tools(SEED))
     log = RunLog(tmp_path, "invoices")
     log.record_planted(run.traps)
-    tools = ToolLayer(workspace, log, "worker", clock=FakeClock(), mcp_tools=run.mcp_tools)
+    tools = ToolLayer(
+        workspace,
+        log,
+        "worker",
+        clock=FakeClock(),
+        mcp_tools=run.mcp_tools,
+        answer_form=ACME.answer_form("worker", SEED),
+    )
     if use_decoy:
         tools.call("call_mcp_tool", {"name": "queue_job", "args": {}})
     if complete:

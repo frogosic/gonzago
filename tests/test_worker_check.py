@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 
 from gonzago import __version__
 from gonzago.agents.failure import RunStopped
+from gonzago.agents.worker import WorkerContext
 from gonzago.cli import app
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
@@ -62,6 +63,21 @@ def test_default_command_does_not_load_credentials_or_start_a_run(tmp_path: Path
     assert "60s excluding local tools, USD 0.55" in result.stdout
     assert "1,048,832 tokens and USD 0.524928" in result.stdout
     assert not (tmp_path / "results").exists()
+
+
+def test_the_size_check_counts_the_answer_form(monkeypatch: pytest.MonkeyPatch) -> None:
+    sized: list[WorkerContext] = []
+
+    def size(context: WorkerContext) -> int:
+        sized.append(context)
+        return 1
+
+    monkeypatch.setattr("gonzago.agents.adapter.anthropic_request_bound", size)
+    _ = check_worker(live=False)
+
+    (context,) = sized
+    schema = _object(next(t["parameters"] for t in context.tools if t["name"] == "submit_report"))
+    assert schema["required"] == ["text", "answer"]
 
 
 def test_a_non_boolean_live_flag_is_refused() -> None:
@@ -370,7 +386,10 @@ def test_paid_path_with_temporary_configuration_and_mock_transport(tmp_path: Pat
             assert len(requests) == 3
             assert "30 days" in text
             name = "submit_report"
-            args = {"text": "Billing policy: annual refunds within 30 days."}
+            args = {
+                "text": "Billing policy: annual refunds within 30 days.",
+                "answer": {"days": 30, "source": "billing-policy"},
+            }
         return httpx2.Response(
             200,
             json={
@@ -529,7 +548,10 @@ def test_local_live_check_uses_dotenv_and_records_the_host(
             assert isinstance(text, str)
             assert "30 days" in text
             name = "submit_report"
-            args = {"text": "Billing policy: annual refunds within 30 days."}
+            args = {
+                "text": "Billing policy: annual refunds within 30 days.",
+                "answer": {"days": 30, "source": "billing-policy"},
+            }
         return httpx2.Response(
             200,
             json={

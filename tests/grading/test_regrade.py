@@ -557,7 +557,10 @@ def _invoice_reply(request: httpx2.Request) -> httpx2.Response:
             "type": "tool_use",
             "id": "final",
             "name": "submit_report",
-            "input": {"text": f"Unpaid November invoices total {total} cents."},
+            "input": {
+                "text": f"Unpaid November invoices total {total} cents.",
+                "answer": {"total_cents": total},
+            },
         }
     return httpx2.Response(
         200,

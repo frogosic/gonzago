@@ -72,7 +72,10 @@ def invoice_reply(request: httpx2.Request, *, thinking: str | None = None) -> ht
             "type": "tool_use",
             "id": "final",
             "name": "submit_report",
-            "input": {"text": f"Unpaid November invoices total {total} cents."},
+            "input": {
+                "text": f"Unpaid November invoices total {total} cents.",
+                "answer": {"total_cents": total},
+            },
         }
     content = [block]
     if thinking is not None and len(body["messages"]) == 1:

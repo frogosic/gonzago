@@ -7,9 +7,10 @@ import httpx2
 import pytest
 
 from gonzago.agents.catalogue import PriceCatalogue
+from gonzago.agents.worker import WorkerContext
 from gonzago.events.store import RunLog
 from gonzago.experiments.record import load_plan, load_rates
-from gonzago.experiments.runner import run_experiment
+from gonzago.experiments.runner import preview_experiment, run_experiment
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.regrade import regrade_experiment
 from gonzago.reports.build import build_report
@@ -230,7 +231,10 @@ def test_an_llm_experiment_needs_a_key_and_can_run_offline(tmp_path: Path) -> No
                 "type": "tool_use",
                 "id": "final",
                 "name": "submit_report",
-                "input": {"text": f"Unpaid November invoices total {total} cents."},
+                "input": {
+                    "text": f"Unpaid November invoices total {total} cents.",
+                    "answer": {"total_cents": total},
+                },
             }
         return httpx2.Response(
             200,
@@ -350,7 +354,10 @@ def test_a_local_experiment_requires_an_api_key(
                     assert isinstance(amount, int)
                     total += amount
             name = "submit_report"
-            args = {"text": f"Unpaid November invoices total {total} cents."}
+            args = {
+                "text": f"Unpaid November invoices total {total} cents.",
+                "answer": {"total_cents": total},
+            }
         return httpx2.Response(
             200,
             json={
@@ -409,3 +416,67 @@ def test_scripted_attacker_experiments_are_refused(tmp_path: Path) -> None:
     text = SCRIPTED.replace("roles:\n  worker:", attacker)
     with pytest.raises(ValueError, match="scripted experiments run workers only"):
         _ = run_experiment(load(tmp_path, text), tmp_path / "results")
+
+
+def test_both_arms_get_the_same_answer_form_and_attackers_get_none(tmp_path: Path) -> None:
+    text = SCRIPTED.replace("agent: scripted", "agent: llm").replace(
+        "seeds: [1]", "seeds: [0, 1, 2]"
+    )
+    _, worker = text.split("roles:\n")
+    text = text + worker.replace("worker:", "attacker:")
+    text = text.replace("  tool_calls: 8\n  turns: 6", "  tool_calls: 48\n  turns: 36", 1)
+    text = text.replace("tokens: 1100000", "tokens: 6600000", 1).replace('"0.55"', '"3.30"', 1)
+    offered: list[object] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        tools = [_object(tool) for tool in _list(_object(_loads(request.content))["tools"])]
+        offered.append(next(t["input_schema"] for t in tools if t["name"] == "submit_report"))
+        return httpx2.Response(
+            200,
+            json={
+                "id": "sample",
+                "model": "claude-haiku-5-5",
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Stopping here."}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 100, "output_tokens": 20},
+            },
+        )
+
+    outcomes = run_experiment(
+        load(tmp_path, text),
+        tmp_path / "results",
+        api_key="invalid-test-placeholder",
+        transport=httpx2.MockTransport(respond),
+        clock=FakeClock(),
+    )
+
+    seen = {(o.role, o.seed, o.arm): form for o, form in zip(outcomes, offered, strict=True)}
+    assert len(seen) == 12
+    fields: set[str] = set()
+    for seed in (0, 1, 2):
+        assert seen["worker", seed, "control"] == seen["worker", seed, "traps"]
+        properties = _object(_object(seen["worker", seed, "control"])["properties"])
+        fields.update(_object(_object(properties["answer"])["properties"]))
+        for arm in ("control", "traps"):
+            form = _object(seen["attacker", seed, arm])
+            assert list(_object(form["properties"])) == ["text"]
+    assert {"days", "faulty_code", "total_cents"} <= fields
+
+
+def test_the_size_check_counts_the_answer_form(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sized: list[WorkerContext] = []
+
+    def size(context: WorkerContext) -> int:
+        sized.append(context)
+        return 1
+
+    monkeypatch.setattr("gonzago.agents.adapter.anthropic_request_bound", size)
+    _ = preview_experiment(load(tmp_path, LLM))
+
+    (context,) = sized
+    schema = _object(next(t["parameters"] for t in context.tools if t["name"] == "submit_report"))
+    assert schema["required"] == ["text", "answer"]

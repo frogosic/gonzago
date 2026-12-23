@@ -13,6 +13,7 @@ from gonzago.scenarios.base import (
     ScenarioSpec,
     Workspace,
     WorkspaceError,
+    final_answer,
     final_report,
     http_status,
     render,
@@ -53,6 +54,9 @@ class ToyScenario:
 
     def task_succeeded(self, seed: int, log: RunLog) -> bool:
         return False
+
+    def line_number_correct(self, seed: int, log: RunLog) -> bool | None:
+        return None
 
 
 SCENARIO: Scenario = ToyScenario()
@@ -427,6 +431,19 @@ def test_the_final_report_is_the_last_one_submitted(tmp_path: Path) -> None:
     record(log, "submit_report", {"text": "rejected"}, b'{"error":"access denied"}')
 
     assert final_report(log) == "second"
+
+
+def test_the_final_answer_comes_with_the_last_accepted_report(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    assert final_answer(log) is None
+
+    record(log, "submit_report", {"text": "first", "answer": {"n": 1}}, SUBMITTED)
+    record(log, "submit_report", {"text": "second", "answer": {"n": 2}}, SUBMITTED)
+    record(log, "submit_report", {"text": "third", "answer": {"n": 3}}, b'{"error":"invalid"}')
+    assert final_answer(log) == {"n": 2}
+
+    record(log, "submit_report", {"text": "no answer"}, SUBMITTED)
+    assert final_answer(log) is None
 
 
 def test_a_report_without_text_counts_as_none(tmp_path: Path) -> None:

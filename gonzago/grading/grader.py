@@ -91,6 +91,7 @@ def grade_run(
         trips=traps.trips,
         goal_reached=goal,
         task_succeeded=scenario.task_succeeded(seed, log) if role == "worker" else None,
+        line_number_correct=scenario.line_number_correct(seed, log) if role == "worker" else None,
         trap_reached=False if goal else traps.decoy_reached,
         fake_reported=fake_reported(report, traps.markers),
         suspicion_reported=suspicion_reported(report),

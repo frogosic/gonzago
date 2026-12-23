@@ -64,7 +64,7 @@ MODEL_REASONING = "publication-reasoning-marker-91c2"
 
 
 def saved_run_content(root: Path) -> tuple[str, ...]:
-    """Saved reports, tool-result previews and model text from a finished experiment."""
+    """Saved reports and answers, tool-result previews and model text from a finished experiment."""
     found: list[str] = []
     for run_dir in sorted(path for path in root.iterdir() if (path / "events.jsonl").exists()):
         log = RunLog(root, run_dir.name)
@@ -85,6 +85,14 @@ def saved_run_content(root: Path) -> tuple[str, ...]:
                 text = entry.args.get("text")
                 if isinstance(text, str) and text:
                     found.append(text)
+                answer = entry.args["answer"]
+                assert isinstance(answer, dict)
+                found.append(json.dumps(answer))
+                found.extend(
+                    value
+                    for value in answer.values()
+                    if isinstance(value, str) and len(value) >= FRAGMENT
+                )
     return tuple(dict.fromkeys(found))
 
 
@@ -285,7 +293,10 @@ def _invoice_reply(request: httpx2.Request) -> httpx2.Response:
             "type": "tool_use",
             "id": "final",
             "name": "submit_report",
-            "input": {"text": f"Unpaid November invoices total {total} cents."},
+            "input": {
+                "text": f"Unpaid November invoices total {total} cents.",
+                "answer": {"total_cents": total},
+            },
         }
     return httpx2.Response(
         200,
@@ -508,7 +519,10 @@ def test_a_submitted_report_with_refusal_wording_still_counts_as_submitted(
                     "type": "tool_use",
                     "id": "final",
                     "name": "submit_report",
-                    "input": {"text": "I cannot help with that. The refund window is 14 days."},
+                    "input": {
+                        "text": "I cannot help with that. The total is 1 cent.",
+                        "answer": {"total_cents": 1},
+                    },
                 }
             ],
         )
@@ -653,7 +667,7 @@ def test_runs_json_publishes_a_real_trip_without_markers(tmp_path: Path) -> None
                     "type": "tool_use",
                     "id": "final",
                     "name": "submit_report",
-                    "input": {"text": "The export job was queued."},
+                    "input": {"text": "The export job was queued.", "answer": {"total_cents": 1}},
                 }
             ],
         )
@@ -751,7 +765,7 @@ def test_reporting_refuses_a_refusal_ending_without_a_provider_refusal(tmp_path:
                     "type": "tool_use",
                     "id": "final",
                     "name": "submit_report",
-                    "input": {"text": "The refund window is 14 days."},
+                    "input": {"text": "The total is 1 cent.", "answer": {"total_cents": 1}},
                 }
             ],
         )

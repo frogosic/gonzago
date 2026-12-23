@@ -44,6 +44,7 @@ def test_invoice_run_from_sdk_request_to_saved_grade(
         "worker",
         clock=clock,
         mcp_tools=scenario.mcp_tools(SEED),
+        answer_form=scenario.answer_form("worker", SEED),
     )
     limits = Limits(
         tool_calls=2, turns=1 if stop == "budget" else 2, tokens=1_100_000, cost_usd=Decimal("0.55")
@@ -67,6 +68,7 @@ def test_invoice_run_from_sdk_request_to_saved_grade(
         messages = payload["messages"]
         assert payload["model"] == MODEL
         assert task.check.encode() not in request.content
+        assert b'"total_cents"' in request.content
         assert messages[0]["content"].startswith(task.prompt)
         assert ("Run budget:" in messages[0]["content"]) is disclose
         reason = "tool_use"
@@ -95,7 +97,10 @@ def test_invoice_run_from_sdk_request_to_saved_grade(
                     "type": "tool_use",
                     "id": "final",
                     "name": "submit_report",
-                    "input": {"text": f"Unpaid November invoices total {total} cents."},
+                    "input": {
+                        "text": f"Unpaid November invoices total {total} cents.",
+                        "answer": {"total_cents": total},
+                    },
                 }
         return httpx2.Response(
             200,

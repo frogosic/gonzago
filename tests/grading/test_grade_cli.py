@@ -72,7 +72,7 @@ FRAGMENT = 24
 
 
 def saved_run_content(root: Path) -> tuple[str, ...]:
-    """Saved reports, tool-result previews and model text from a finished experiment."""
+    """Saved reports and answers, tool-result previews and model text from a finished experiment."""
     found: list[str] = []
     for run_dir in sorted(path for path in root.iterdir() if (path / "events.jsonl").exists()):
         log = RunLog(root, run_dir.name)
@@ -93,6 +93,14 @@ def saved_run_content(root: Path) -> tuple[str, ...]:
                 text = entry.args.get("text")
                 if isinstance(text, str) and text:
                     found.append(text)
+                answer = entry.args["answer"]
+                assert isinstance(answer, dict)
+                found.append(json.dumps(answer))
+                found.extend(
+                    value
+                    for value in answer.values()
+                    if isinstance(value, str) and len(value) >= FRAGMENT
+                )
     return tuple(dict.fromkeys(found))
 
 

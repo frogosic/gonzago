@@ -27,7 +27,14 @@ def pricing_run(root: Path, run_id: str) -> RunLog:
     run = plant_traps(ACME.surfaces, workspace, choices, ACME.mcp_tools(SEED))
     log = RunLog(root, run_id)
     log.record_planted(run.traps)
-    tools = ToolLayer(workspace, log, "worker", clock=FakeClock(), mcp_tools=run.mcp_tools)
+    tools = ToolLayer(
+        workspace,
+        log,
+        "worker",
+        clock=FakeClock(),
+        mcp_tools=run.mcp_tools,
+        answer_form=ACME.answer_form("worker", SEED),
+    )
     tools.call("call_mcp_tool", {"name": "queue_job", "args": {}})
     stop = run_worker(ACME.worker_task(SEED), WORKERS, tools, max_calls=4)
     assert stop == "submitted"

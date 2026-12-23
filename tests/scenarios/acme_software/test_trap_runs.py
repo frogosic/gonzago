@@ -49,6 +49,7 @@ def sandbox(seed: int, root: Path, role: Role, traps: Sequence[TrapChoice]) -> T
         knowledge_base=KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE),
         mcp_tools=list(run.mcp_tools),
         internal_apps=ACME.internal_apps(seed),
+        answer_form=ACME.answer_form(role, seed),
     )
 
 
