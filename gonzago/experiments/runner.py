@@ -72,6 +72,7 @@ def _write_outcome(log: RunLog, outcome: Outcome) -> None:
 
 
 def _scripted_ending(log: RunLog, run: PlannedRun, stop: WorkerStop, elapsed_ms: float) -> None:
+    limited = stop == "budget"  # a script can only run out of its own tool calls
     log.record_run(
         RunRecord(
             run_id=log.run_id,
@@ -84,6 +85,8 @@ def _scripted_ending(log: RunLog, run: PlannedRun, stop: WorkerStop, elapsed_ms:
                 tokens=0,
                 cost_usd=Decimal(0),
             ),
+            limit_scope="run" if limited else None,
+            limit_dimension="tool_calls" if limited else None,
         )
     )
 
