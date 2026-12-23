@@ -1,6 +1,6 @@
 [project]
 name = "gonzago"
-version = "0.1.0"
+version = "0.2.0"
 description = "Open-source benchmark for AI-agent deception: measures how often canaries catch attacker and hijacked agents, how often legitimate agents trip them by mistake, and whether they keep working across model releases."
 readme = "README.md"
 license = "Apache-2.0"
