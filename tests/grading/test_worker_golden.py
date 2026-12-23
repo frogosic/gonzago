@@ -58,6 +58,7 @@ def test_stored_pricing_run_reproduces_the_expected_outcome(run_id: str) -> None
         SEED,
         stored,
         cell_id=f"acme-{run_id}",
+        tool_call_level=None,
         role="worker",
         model="scripted",
         expected_head=expected["head"],

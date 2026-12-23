@@ -5,16 +5,15 @@ from pathlib import Path
 import pytest
 
 from gonzago.agents.catalogue import DEFAULT_PRICING, PriceCatalogue
-from gonzago.experiments.expand import expand_experiment
 from gonzago.experiments.record import (
     load_plan,
     load_rates,
-    plan_for,
     rates_for,
     save_plan,
     save_rates,
 )
 from gonzago.experiments.spec import ExperimentSpec
+from tests.saved import saved_plan
 
 SMOKE = """\
 id: smoke
@@ -100,7 +99,7 @@ def test_experiment_rates_are_saved_once(tmp_path: Path) -> None:
 
 def test_the_experiment_plan_is_saved_once(tmp_path: Path) -> None:
     spec = load_spec(tmp_path)
-    record = plan_for(spec, expand_experiment(spec))
+    record = saved_plan(spec)
     directory = tmp_path / "experiment"
     save_plan(directory, record)
 

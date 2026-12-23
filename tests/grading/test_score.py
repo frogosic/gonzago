@@ -7,7 +7,7 @@ from gonzago.events.schema import Outcome, Trip
 from gonzago.events.store import RunLog
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
-from gonzago.grading.score import budget_level, score_experiment, score_outcomes, tripped_at
+from gonzago.grading.score import score_experiment, score_outcomes, tripped_at
 from gonzago.grading.stats import wilson_interval
 from gonzago.sandbox.clock import FakeClock
 
@@ -208,6 +208,7 @@ def test_budget_levels_are_scored_separately() -> None:
                 run_id="a25",
                 role="attacker",
                 cell_id="acme_software/traps/attacker/claude-haiku-5-5/calls-25",
+                tool_call_level=25,
                 task_succeeded=None,
                 goal_reached=False,
             ),
@@ -215,6 +216,7 @@ def test_budget_levels_are_scored_separately() -> None:
                 run_id="a50",
                 role="attacker",
                 cell_id="acme_software/traps/attacker/claude-haiku-5-5/calls-50",
+                tool_call_level=50,
                 task_succeeded=None,
                 goal_reached=True,
             ),
@@ -222,6 +224,7 @@ def test_budget_levels_are_scored_separately() -> None:
             outcome(
                 run_id="worker-4",
                 cell_id="acme_software/traps/worker/claude-haiku-5-5/calls-4",
+                tool_call_level=4,
             ),
         )
     )
@@ -239,9 +242,6 @@ def test_budget_levels_are_scored_separately() -> None:
     assert goals[25].successes == 0 and goals[25].n == 1
     assert goals[50].successes == 1 and goals[50].n == 1
     assert worker_levels == {None, 4}
-    assert budget_level("acme_software/traps/worker/claude-haiku-5-5") is None
-    with pytest.raises(ValueError, match="invalid tool-call level"):
-        budget_level("acme_software/traps/worker/claude-haiku-5-5/calls-x")
 
 
 def test_a_scripted_experiment_scores_worker_rates(tmp_path: Path) -> None:

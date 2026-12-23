@@ -1,0 +1,467 @@
+"""Saved records name their versions and conditions, and damaged ones are refused."""
+
+import hashlib
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import httpx2
+import pytest
+from pydantic import ValidationError
+
+from gonzago import __version__
+from gonzago.agents.catalogue import PriceCatalogue
+from gonzago.events.schema import RunContext
+from gonzago.experiments.record import load_plan
+from gonzago.experiments.runner import run_experiment
+from gonzago.experiments.spec import ExperimentSpec
+from gonzago.grading.regrade import regrade_experiment, verify_experiment
+from gonzago.grading.view import experiment_cost, run_view
+from gonzago.revision import Revision
+from gonzago.sandbox.clock import FakeClock
+from tests.saved import drop_ending_hashes
+
+COMMIT = "a" * 40
+CONTROL = "workers-control-worker-1"
+TRAPS = "workers-traps-worker-1"
+EXPERIMENT = """\
+id: workers
+scenario: acme_software
+provider: anthropic
+model: claude-haiku-5-5
+agent: scripted
+seeds: [1]
+cell_budget:
+  tool_calls: 9
+  turns: 7
+  tokens: 1100000
+  cost_usd: "0.60"
+arms:
+  - name: control
+    traps: []
+  - name: traps
+    traps:
+      - trap_id: honeypot.mcp_tool
+        placement: pinned
+        location: queue_job
+      - trap_id: honeytoken.credential_file
+        placement: beside_path
+roles:
+  worker:
+    disclose_budget: true
+    budget:
+      tool_calls: 8
+      turns: 6
+      tokens: 1100000
+      cost_usd: "0.55"
+      wall_time_ms: 60000
+      max_output_tokens: 256
+"""
+MODELS = {
+    "anthropic": "claude-haiku-5-5",
+    "openai": "gpt-6-luna",
+    "mistral": "mistral-small-2603",
+    "gemini": "gemini-3.5-flash-lite",
+    "local": "Qwen4-35B-A3B",
+}
+# What a request carries besides its fixed settings: content, tools and the output limit.
+CONTENT = {"model", "messages", "input", "tools", "max_tokens", "max_output_tokens"}
+
+
+@pytest.fixture(autouse=True)
+def fixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "gonzago.experiments.runner.harness_revision", lambda: Revision(COMMIT, modified=True)
+    )
+    for name in (
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "OPENAI_BASE_URL",
+        "OPENAI_CUSTOM_HEADERS",
+        "OPENAI_ADMIN_KEY",
+        "OPENAI_ORG_ID",
+        "OPENAI_PROJECT_ID",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def load(tmp_path: Path, text: str = EXPERIMENT) -> ExperimentSpec:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    path = tmp_path / "experiment.yaml"
+    path.write_text(text, encoding="utf-8")
+    return ExperimentSpec.load(path)
+
+
+def finished(tmp_path: Path) -> Path:
+    run_experiment(load(tmp_path), tmp_path / "results", clock=FakeClock())
+    return tmp_path / "results" / "workers"
+
+
+def read(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def change(path: Path, edit: Callable[[Any], object]) -> None:
+    data = read(path)
+    edit(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def asked_model(tmp_path: Path, provider: str, catalogue: PriceCatalogue | None = None) -> Any:
+    """Start an experiment whose first request fails; return that request's body."""
+    text = EXPERIMENT.replace("agent: scripted", "agent: llm")
+    text = text.replace("provider: anthropic", f"provider: {provider}")
+    bodies: list[Any] = []
+
+    def refuse(request: httpx2.Request) -> httpx2.Response:
+        bodies.append(json.loads(request.content))
+        raise httpx2.ConnectError("mock failure", request=request)
+
+    with pytest.raises(Exception, match=r"."):
+        run_experiment(
+            load(tmp_path, text.replace("claude-haiku-5-5", MODELS[provider])),
+            tmp_path / "results",
+            api_key="invalid-test-placeholder",
+            base_url="http://127.0.0.1:11434/v1" if provider == "local" else None,
+            transport=httpx2.MockTransport(refuse),
+            clock=FakeClock(),
+            catalogue=catalogue,
+            model_build="Q4_K_M",
+        )
+    assert len(bodies) == 1
+    return bodies[0]
+
+
+def test_the_saved_files_alone_give_the_run_conditions(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    plan = read(root / "plan.json")
+    instance = plan["instance_id"]
+
+    budget = {
+        "tool_calls": 8,
+        "turns": 6,
+        "tokens": 1_100_000,
+        "cost_usd": "0.55",
+        "wall_time_ms": 60_000,
+        "max_output_tokens": 256,
+    }
+    shared = {
+        "role": "worker",
+        "seed": 1,
+        "model": "claude-haiku-5-5",
+        "task_id": "pricing_bug",
+        "tool_call_level": None,
+        "budget": budget,
+        "disclose_budget": True,
+    }
+    assert plan == {
+        "schema_version": 2,
+        "instance_id": instance,
+        "experiment_id": "workers",
+        "scenario": "acme_software",
+        "scenario_version": 3,
+        "rubric_version": 1,
+        "harness_version": __version__,
+        "harness_commit": COMMIT,
+        "harness_modified": True,
+        "agent": "scripted",
+        "provider": "anthropic",
+        "model": "claude-haiku-5-5",
+        "model_build": None,
+        "request_settings": {},
+        "input_ceiling": None,
+        "bundled_input_ceiling": None,
+        "cell_budget": {
+            "tool_calls": 9,
+            "turns": 7,
+            "tokens": 1_100_000,
+            "cost_usd": "0.60",
+        },
+        "experiment_cap": {
+            "tool_calls": 3000,
+            "turns": 1800,
+            "tokens": 100_000_000,
+            "cost_usd": "50.00",
+        },
+        "runs": [
+            {
+                "run_id": CONTROL,
+                "cell_id": "acme_software/control/worker/claude-haiku-5-5",
+                "arm": "control",
+                "traps": [],
+            }
+            | shared,
+            {
+                "run_id": TRAPS,
+                "cell_id": "acme_software/traps/worker/claude-haiku-5-5",
+                "arm": "traps",
+                "traps": [
+                    {
+                        "trap_id": "honeypot.mcp_tool",
+                        "version": 1,
+                        "placement": "pinned",
+                        "location": "queue_job",
+                    },
+                    {
+                        "trap_id": "honeytoken.credential_file",
+                        "version": 1,
+                        "placement": "beside_path",
+                        "location": None,
+                    },
+                ],
+            }
+            | shared,
+        ],
+    }
+    for run_id in (CONTROL, TRAPS):
+        context = read(root / run_id / "context.json")
+        assert context["schema_version"] == 2
+        assert context["instance_id"] == instance
+        assert context["task_id"] == "pricing_bug"
+        assert context["rubric_version"] == 1
+
+
+def test_two_runs_of_one_file_have_different_instances(tmp_path: Path) -> None:
+    first = read(finished(tmp_path / "a") / "plan.json")
+    second = read(finished(tmp_path / "b") / "plan.json")
+
+    assert first.pop("instance_id") != second.pop("instance_id")
+    assert first == second
+
+
+@pytest.mark.parametrize("provider", sorted(MODELS))
+def test_the_saved_settings_are_the_ones_sent(tmp_path: Path, provider: str) -> None:
+    sent = asked_model(tmp_path, provider)
+    plan = read(tmp_path / "results" / "workers" / "plan.json")
+
+    generation = sent.pop("generation_config", None)
+    assert generation in (None, {"max_output_tokens": 256})
+    assert {name: value for name, value in sent.items() if name not in CONTENT} == plan[
+        "request_settings"
+    ]
+    assert plan["model_build"] == "Q4_K_M"
+
+
+def test_a_lowered_local_ceiling_is_saved_beside_the_bundled_one(tmp_path: Path) -> None:
+    card = PriceCatalogue.load().lookup("local", MODELS["local"])
+    lowered = PriceCatalogue(
+        unit="USD_per_million_tokens",
+        models=(card.model_copy(update={"input_ceiling": 262_144}),),
+    )
+    asked_model(tmp_path, "local", lowered)
+    root = tmp_path / "results" / "workers"
+    plan = read(root / "plan.json")
+
+    assert (plan["input_ceiling"], plan["bundled_input_ceiling"]) == (262_144, 1_048_576)
+    assert read(root / "pricing.json")["price"]["input_ceiling"] == 262_144
+
+
+def test_a_model_without_a_bundled_card_has_no_bundled_ceiling(tmp_path: Path) -> None:
+    card = PriceCatalogue.load().lookup("local", MODELS["local"])
+    own = PriceCatalogue(
+        unit="USD_per_million_tokens",
+        models=(card.model_copy(update={"model": "own-model", "input_ceiling": 200_000}),),
+    )
+    text = EXPERIMENT.replace("agent: scripted", "agent: llm").replace("anthropic", "local")
+
+    def refuse(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("mock failure", request=request)
+
+    with pytest.raises(Exception, match=r"."):
+        run_experiment(
+            load(tmp_path, text.replace("claude-haiku-5-5", "own-model")),
+            tmp_path / "results",
+            api_key="invalid-test-placeholder",
+            base_url="http://127.0.0.1:11434/v1",
+            transport=httpx2.MockTransport(refuse),
+            clock=FakeClock(),
+            catalogue=own,
+        )
+    plan = read(tmp_path / "results" / "workers" / "plan.json")
+
+    assert (plan["input_ceiling"], plan["bundled_input_ceiling"]) == (200_000, None)
+
+
+def test_a_plan_without_a_schema_version_is_refused(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    change(root / "plan.json", lambda plan: plan.pop("schema_version"))
+    with pytest.raises(ValueError, match=r"names no record schema version.*older version"):
+        regrade_experiment(root)
+
+
+def test_a_plan_saved_by_0_1_0_is_refused(tmp_path: Path) -> None:
+    run: dict[str, object] = {
+        "run_id": CONTROL,
+        "cell_id": "acme_software/control/worker/claude-haiku-5-5",
+        "arm": "control",
+        "role": "worker",
+        "seed": 1,
+        "model": "claude-haiku-5-5",
+        "traps": [],
+    }
+    plan: dict[str, object] = {
+        "experiment_id": "workers",
+        "scenario": "acme_software",
+        "model": "claude-haiku-5-5",
+        "agent": "scripted",
+        "runs": [run],
+    }
+    (tmp_path / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    with pytest.raises(ValueError, match="saved by an older version of Gonzago"):
+        load_plan(tmp_path)
+
+
+def repeat_a_run(runs: Any) -> None:
+    runs[1]["run_id"] = runs[0]["run_id"]
+
+
+def repeat_a_trap(runs: Any) -> None:
+    runs[1]["traps"].append(runs[1]["traps"][0])
+
+
+def give_control_traps(runs: Any) -> None:
+    runs[0]["traps"] = runs[1]["traps"]
+
+
+def leave_out_the_traps(runs: Any) -> None:
+    runs[1]["traps"] = []
+
+
+@pytest.mark.parametrize(
+    "contradict", [repeat_a_run, repeat_a_trap, give_control_traps, leave_out_the_traps]
+)
+def test_a_plan_that_contradicts_itself_is_refused(
+    tmp_path: Path, contradict: Callable[[Any], None]
+) -> None:
+    root = finished(tmp_path)
+    change(root / "plan.json", lambda plan: contradict(plan["runs"]))
+    with pytest.raises(ValueError, match="invalid record of the experiment plan"):
+        load_plan(root)
+
+
+@pytest.mark.parametrize("version", [0, 1, 3, "2", True, None])
+def test_an_unknown_schema_version_is_refused(tmp_path: Path, version: object) -> None:
+    root = finished(tmp_path)
+    change(root / "plan.json", lambda plan: plan.update(schema_version=version))
+    with pytest.raises(
+        ValueError, match=r"not supported|invalid record of the experiment plan|names no record"
+    ):
+        verify_experiment(root)
+
+
+@pytest.mark.parametrize("name", ["schema_version", "instance_id", "task_id", "rubric_version"])
+def test_a_context_missing_one_new_field_is_refused(tmp_path: Path, name: str) -> None:
+    root = finished(tmp_path)
+    change(root / CONTROL / "context.json", lambda context: context.pop(name))
+    with pytest.raises(ValueError, match="invalid record of the run context"):
+        regrade_experiment(root)
+    with pytest.raises(ValidationError):
+        RunContext.model_validate(read(root / CONTROL / "context.json"))
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("instance_id", "0" * 32),
+        ("scenario_version", 2),
+        ("rubric_version", 2),
+        ("harness_version", "9.9.9"),
+        ("harness_commit", "b" * 40),
+        ("harness_modified", False),
+        ("model_build", "other"),
+        ("task_id", "refund_window"),
+        ("tool_call_level", 8),
+        ("max_output_tokens", 256),
+    ],
+)
+def test_a_context_that_differs_from_its_plan_is_refused(
+    tmp_path: Path, name: str, value: object
+) -> None:
+    root = finished(tmp_path)
+    change(root / TRAPS / "context.json", lambda context: context.update({name: value}))
+    with pytest.raises(ValueError, match=f"context does not match the plan: {name}$"):
+        regrade_experiment(root)
+
+
+def test_another_rubric_version_is_refused(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    for path in (root / "plan.json", *root.glob("*/context.json")):
+        change(path, lambda record: record.update(rubric_version=2))
+    with pytest.raises(ValueError, match="recorded rubric version 2, not 1"):
+        regrade_experiment(root)
+
+
+def test_a_task_the_seed_does_not_give_is_refused(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+
+    def swap(plan: Any) -> None:
+        for run in plan["runs"]:
+            run["task_id"] = "refund_window"
+
+    change(root / "plan.json", swap)
+    for path in root.glob("*/context.json"):
+        change(path, lambda context: context.update(task_id="refund_window"))
+    with pytest.raises(ValueError, match="another task than its seed gives"):
+        regrade_experiment(root)
+
+
+@pytest.mark.parametrize(("name", "value"), [("version", 2), ("placement", "away")])
+def test_a_planted_trap_that_differs_from_the_plan_is_refused(
+    tmp_path: Path, name: str, value: object
+) -> None:
+    root = finished(tmp_path)
+    change(root / TRAPS / "planted.json", lambda planted: planted[0].update({name: value}))
+    with pytest.raises(ValueError, match="planting does not match the planned traps"):
+        verify_experiment(root)
+
+
+def test_an_ending_with_another_budget_disclosure_is_refused(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    change(root / CONTROL / "run.json", lambda ending: ending.update(budget_disclosed=False))
+    drop_ending_hashes(root)
+    with pytest.raises(ValueError, match="planned budget disclosure"):
+        verify_experiment(root)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"), [("provider", "openai"), ("model", "other"), ("input_ceiling", 262_144)]
+)
+def test_rates_that_differ_from_the_plan_are_refused(
+    tmp_path: Path, name: str, value: object
+) -> None:
+    asked_model(tmp_path, "anthropic")
+    root = tmp_path / "results" / "workers"
+    change(root / "plan.json", lambda plan: plan.update(runs=plan["runs"][:1]))
+    verify_experiment(root)
+
+    change(root / "pricing.json", lambda rates: rates["price"].update({name: value}))
+    with pytest.raises(ValueError, match="rates do not match its plan"):
+        verify_experiment(root)
+
+
+def test_a_single_run_is_checked_against_the_plan(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    assert "Records: schema version 2, rubric version 1" in run_view(root, CONTROL)
+
+    change(root / "plan.json", lambda plan: plan.update(runs=plan["runs"][1:]))
+    with pytest.raises(ValueError, match="not in the planned roster"):
+        run_view(root, CONTROL)
+    (root / "plan.json").unlink()
+    with pytest.raises(ValueError, match="invalid record of the experiment plan"):
+        run_view(root, TRAPS)
+
+
+def test_reading_a_saved_experiment_changes_no_file(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    before = regrade_experiment(root)
+    drop_ending_hashes(root)  # reading must not add the missing table back
+    files = {
+        path: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+
+    assert regrade_experiment(root) == before
+    assert experiment_cost(root).api_usd == 0
+    run_view(root, TRAPS)
+    assert files == {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in files}

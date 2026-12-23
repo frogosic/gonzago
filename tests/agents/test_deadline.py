@@ -19,6 +19,7 @@ from gonzago.agents.transport import Deadline, DeadlineTransport
 from gonzago.events.store import RunLog
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
+from gonzago.grading.charges import reconcile_run
 from gonzago.grading.regrade import regrade_experiment
 from gonzago.grading.view import experiment_cost
 from gonzago.reports.render import write_report
@@ -207,22 +208,20 @@ def test_an_edited_deadline_ending_is_refused(
         regrade_experiment(root)
 
 
-def test_an_older_run_without_its_output_limit_is_still_checked_for_cost(tmp_path: Path) -> None:
-    """Without a saved limit, tokens and dollars can only be checked against each other."""
+def test_a_run_that_lost_its_output_limit_is_refused(tmp_path: Path) -> None:
     root = run(tmp_path, "anthropic", httpx2.ReadTimeout)
-    for run_id in RUNS:
-        path = root / run_id / "context.json"
-        saved = json.loads(path.read_text(encoding="utf-8"))
-        assert saved.pop("max_output_tokens") == 256
-        path.write_text(json.dumps(saved), encoding="utf-8")
-    assert len(regrade_experiment(root)) == len(RUNS)
+    path = root / RUNS[0] / "context.json"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved.pop("max_output_tokens") == 256
+    path.write_text(json.dumps(saved), encoding="utf-8")
 
-    edit_ending(root, tokens=1_048_831, cost_usd="0.5249255")
-    assert len(regrade_experiment(root)) == len(RUNS)
-
-    edit_ending(root, tokens=1_048_831, cost_usd="0.524928")
-    with pytest.raises(ValueError, match="ending does not match the verified log"):
+    with pytest.raises(ValueError, match=r"does not match the plan: max_output_tokens$"):
         regrade_experiment(root)
+    log = RunLog(root, RUNS[0])
+    ending = log.run_record()
+    assert ending is not None
+    with pytest.raises(ValueError, match="ending does not match the verified log"):
+        reconcile_run(root, log, ending)
 
 
 def test_a_local_card_that_only_prices_cached_input_is_graded(tmp_path: Path) -> None:

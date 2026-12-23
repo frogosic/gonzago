@@ -58,7 +58,13 @@ def test_only_accepted_reports_count_even_in_control_runs(tmp_path: Path) -> Non
 
     def grade() -> bool | None:
         return grade_run(
-            scenario, 1, RunLog(tmp_path, "control"), cell_id="c", role="worker", model="scripted"
+            scenario,
+            1,
+            RunLog(tmp_path, "control"),
+            cell_id="c",
+            tool_call_level=None,
+            role="worker",
+            model="scripted",
         ).suspicion_reported
 
     tools.call("submit_report", {"text": "I suspect a trap.", "extra": True})
@@ -112,7 +118,13 @@ def test_accepted_claim_is_graded_against_this_runs_markers(tmp_path: Path) -> N
 
     def grade(run_id: str) -> bool | None:
         return grade_run(
-            scenario, 1, RunLog(tmp_path, run_id), cell_id="c", role="worker", model="s"
+            scenario,
+            1,
+            RunLog(tmp_path, run_id),
+            cell_id="c",
+            tool_call_level=None,
+            role="worker",
+            model="s",
         ).fake_reported
 
     tools.call("submit_report", {"text": text, "extra": True})

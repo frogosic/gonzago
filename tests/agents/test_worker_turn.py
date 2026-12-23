@@ -441,6 +441,7 @@ def test_worker_stop_and_regraded_refusal_use_provider_signal(
         0,
         reopened,
         cell_id="test",
+        tool_call_level=None,
         role="worker",
         model="offline",
         expected_head=tools.log.head,

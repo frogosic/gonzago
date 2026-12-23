@@ -105,6 +105,13 @@ class PriceCatalogue(BaseModel):
             return bundled
         return bundled.merged_with(cls.load(path))
 
+    def input_ceiling(self, provider: str, model: str) -> int | None:
+        """The model's input ceiling, or None when this catalogue does not list it."""
+        for entry in self.models:
+            if (entry.provider, entry.model) == (provider, model):
+                return entry.input_ceiling
+        return None
+
     def lookup(self, provider: str, model: str) -> ModelPrice:
         for entry in self.models:
             if entry.provider == provider and entry.model == model:

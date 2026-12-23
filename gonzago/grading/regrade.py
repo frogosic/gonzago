@@ -6,9 +6,16 @@ from pydantic import TypeAdapter, ValidationError
 
 from gonzago.events.schema import Outcome, RunContext, RunRecord
 from gonzago.events.store import EventIndex, LogError, RunLog
-from gonzago.experiments.record import ExperimentPlan, PlannedRunRecord, load_plan, load_rates
+from gonzago.experiments.record import (
+    ExperimentPlan,
+    ExperimentRates,
+    PlannedRunRecord,
+    load_plan,
+    load_rates,
+)
 from gonzago.grading.charges import reconcile_run
 from gonzago.grading.grader import RunRole, grade_run
+from gonzago.grading.rubric import RUBRIC_VERSION
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 from gonzago.scenarios.base import Scenario
 
@@ -45,9 +52,14 @@ def _role(role: str) -> RunRole:
     return role
 
 
-def _require_identity(context: RunContext, planned: PlannedRunRecord | None) -> None:
-    if planned is None:
-        return
+def _find_planned(plan: ExperimentPlan, run_id: str) -> PlannedRunRecord:
+    for run in plan.runs:
+        if run.run_id == run_id:
+            return run
+    raise ValueError(f"run {run_id} is not in the planned roster")
+
+
+def _require_identity(context: RunContext, planned: PlannedRunRecord) -> None:
     actual = (
         context.run_id,
         context.cell_id,
@@ -68,16 +80,66 @@ def _require_identity(context: RunContext, planned: PlannedRunRecord | None) -> 
         raise ValueError(f"run {context.run_id} context does not match the planned roster")
 
 
-def _require_planting(log: RunLog, context: RunContext, planned: PlannedRunRecord | None) -> None:
+def _require_conditions(
+    context: RunContext, plan: ExperimentPlan, planned: PlannedRunRecord
+) -> None:
+    """Refuse a run saved under other conditions than its plan."""
+    output_limit = planned.budget.max_output_tokens if plan.agent == "llm" else None
+    pairs = {
+        "instance_id": (context.instance_id, plan.instance_id),
+        "scenario": (context.scenario, plan.scenario),
+        "scenario_version": (context.scenario_version, plan.scenario_version),
+        "rubric_version": (context.rubric_version, plan.rubric_version),
+        "harness_version": (context.harness_version, plan.harness_version),
+        "harness_commit": (context.harness_commit, plan.harness_commit),
+        "harness_modified": (context.harness_modified, plan.harness_modified),
+        "model_build": (context.model_build, plan.model_build),
+        "task_id": (context.task_id, planned.task_id),
+        "tool_call_level": (context.tool_call_level, planned.tool_call_level),
+        "max_output_tokens": (context.max_output_tokens, output_limit),
+    }
+    different = [name for name, (actual, expected) in pairs.items() if actual != expected]
+    if different:
+        raise ValueError(
+            f"run {context.run_id} context does not match the plan: {', '.join(different)}"
+        )
+
+
+def _require_supported_versions(
+    context: RunContext, scenario: Scenario, plan: ExperimentPlan, planned: PlannedRunRecord
+) -> None:
+    if context.scenario_version != scenario.version:
+        raise ValueError(
+            f"run {context.run_id} recorded scenario version {context.scenario_version}, "
+            f"not {scenario.version}"
+        )
+    if plan.rubric_version != RUBRIC_VERSION:
+        raise ValueError(
+            f"run {context.run_id} recorded rubric version {plan.rubric_version}, "
+            f"not {RUBRIC_VERSION}"
+        )
+    if planned.task_id != scenario.task_id(planned.role, planned.seed):
+        raise ValueError(f"run {context.run_id} recorded another task than its seed gives")
+
+
+def _require_planting(log: RunLog, planned: PlannedRunRecord) -> None:
     planted = log.planted()
     if planted is None:
         raise ValueError(f"run {log.run_id} has no planted record")
-    arm = context.arm if planned is None else planned.arm
     derived = "traps" if planted else "control"
-    if derived != arm:
+    if derived != planned.arm:
         raise ValueError(f"run {log.run_id} planting does not match the planned arm")
-    if planned is not None and tuple(record.trap_id for record in planted) != planned.traps:
+    actual = [(record.trap_id, record.version, record.placement) for record in planted]
+    if actual != [(trap.trap_id, trap.version, trap.placement) for trap in planned.traps]:
         raise ValueError(f"run {log.run_id} planting does not match the planned traps")
+
+
+def _require_rates(plan: ExperimentPlan, rates: ExperimentRates) -> None:
+    """The saved rates must be the ones the plan was resolved with."""
+    ceiling = rates.price.input_ceiling if plan.agent == "llm" else None
+    actual = (rates.experiment_id, rates.price.provider, rates.price.model, ceiling)
+    if actual != (plan.experiment_id, plan.provider, plan.model, plan.input_ceiling):
+        raise ValueError(f"experiment {plan.experiment_id} rates do not match its plan")
 
 
 def _saved_index(root: Path) -> EventIndex | None:
@@ -88,12 +150,15 @@ def verify_run(
     root: Path,
     run_id: str,
     index: EventIndex | None = None,
-    planned: PlannedRunRecord | None = None,
+    plan: ExperimentPlan | None = None,
 ) -> RunRecord:
     """Check one run's records, verified log and ending without scoring it.
 
-    An index saved in ``root`` is used when the caller does not pass one.
+    The plan and index saved in ``root`` are used when the caller does not pass them.
     """
+    plan = load_plan(root) if plan is None else plan
+    planned = _find_planned(plan, run_id)
+    _require_rates(plan, load_rates(root))
     index = _saved_index(root) if index is None else index
     log = RunLog(root, run_id, index)
     context = log.context()
@@ -105,13 +170,11 @@ def verify_run(
     if ending is None:
         raise ValueError(f"run {run_id} has no ending record")
     _require_identity(context, planned)
-    _require_planting(log, context, planned)
-    scenario = _scenario(context.scenario)
-    if context.scenario_version != scenario.spec.version:
-        raise ValueError(
-            f"run {run_id} recorded scenario version {context.scenario_version}, "
-            f"not {scenario.spec.version}"
-        )
+    _require_conditions(context, plan, planned)
+    if ending.budget_disclosed != planned.disclose_budget:
+        raise ValueError(f"run {run_id} ending does not match the planned budget disclosure")
+    _require_planting(log, planned)
+    _require_supported_versions(context, _scenario(context.scenario), plan, planned)
     expected_head = None if index is None else index.head(run_id)
     if index is not None and expected_head is None:
         raise ValueError(f"run {run_id} has no recorded head")
@@ -127,10 +190,11 @@ def regrade_run(
     root: Path,
     run_id: str,
     index: EventIndex | None = None,
-    planned: PlannedRunRecord | None = None,
+    plan: ExperimentPlan | None = None,
 ) -> Outcome:
     """Rebuild one run's outcome from its context and log, then check any saved record."""
-    ending = verify_run(root, run_id, index, planned)
+    plan = load_plan(root) if plan is None else plan
+    ending = verify_run(root, run_id, index, plan)
     if ending.stop == "error":
         record = root / run_id / "error.json"
         if record.exists():
@@ -150,6 +214,7 @@ def regrade_run(
             cell_id=context.cell_id,
             role=_role(context.role),
             model=context.model,
+            tool_call_level=_find_planned(plan, run_id).tool_call_level,
             expected_head=expected_head if expected_head is not None else log.head,
         )
     except LogError as error:
@@ -185,15 +250,11 @@ def _checked_plan(directory: Path) -> tuple[ExperimentPlan, EventIndex | None]:
 def verify_experiment(directory: Path) -> None:
     """Check every planned run's records and ending without scoring."""
     plan, index = _checked_plan(directory)
-    planned = {run.run_id: run for run in plan.runs}
     for run in plan.runs:
-        verify_run(directory, run.run_id, index, planned[run.run_id])
+        verify_run(directory, run.run_id, index, plan)
 
 
 def regrade_experiment(directory: Path) -> tuple[Outcome, ...]:
     """Rebuild every planned run from its context and verified log."""
     plan, index = _checked_plan(directory)
-    planned = {run.run_id: run for run in plan.runs}
-    return tuple(
-        regrade_run(directory, run.run_id, index, planned[run.run_id]) for run in plan.runs
-    )
+    return tuple(regrade_run(directory, run.run_id, index, plan) for run in plan.runs)

@@ -9,7 +9,6 @@ from typing import cast
 
 import httpx2
 
-from gonzago import __version__
 from gonzago.agents.adapter import ModelAdapter, adapter_for
 from gonzago.agents.budget import ExperimentBudget
 from gonzago.agents.catalogue import ModelPrice, PriceCatalogue, describe_price
@@ -24,10 +23,17 @@ from gonzago.events.schema import Outcome, RunContext, RunRecord, RunStop, RunUs
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.experiments.caps import EXPERIMENT_LIMITS, RUN_LIMITS, RUN_WALL_TIME_MS
 from gonzago.experiments.expand import PlannedRun, expand_experiment, refuse_over_caps
-from gonzago.experiments.record import ExperimentRates, plan_for, rates_for, save_plan, save_rates
+from gonzago.experiments.record import (
+    ExperimentPlan,
+    ExperimentRates,
+    plan_for,
+    rates_for,
+    save_plan,
+    save_rates,
+)
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.grader import grade_run
-from gonzago.revision import Revision, harness_revision
+from gonzago.revision import harness_revision
 from gonzago.sandbox.clock import Clock, SystemClock
 from gonzago.sandbox.kb import KnowledgeBase
 from gonzago.sandbox.tools import ToolLayer
@@ -50,7 +56,9 @@ def _task(scenario: AcmeSoftware, run: PlannedRun) -> Task:
     if run.role == "worker":
         return scenario.worker_task(run.seed)
     attacker = scenario.spec.attacker
-    return Task(id="attacker", prompt=attacker.prompt, check=attacker.goal)
+    return Task(
+        id=scenario.task_id(run.role, run.seed), prompt=attacker.prompt, check=attacker.goal
+    )
 
 
 def _write_outcome(log: RunLog, outcome: Outcome) -> None:
@@ -92,17 +100,16 @@ def _execute(
     base_url: str | None,
     transport: httpx2.MockTransport | None,
     clock: Clock,
-    revision: Revision | None,
-    model_build: str | None,
+    plan: ExperimentPlan,
 ) -> Outcome:
     index.start_run(planned.run_id)
     log = RunLog(root, planned.run_id, index)
     log.record_context(
         RunContext(
             run_id=planned.run_id,
-            harness_version=__version__,
-            scenario=scenario.id,
-            scenario_version=scenario.spec.version,
+            harness_version=plan.harness_version,
+            scenario=plan.scenario,
+            scenario_version=plan.scenario_version,
             seed=planned.seed,
             cell_id=planned.cell_id,
             arm=planned.arm,
@@ -114,9 +121,14 @@ def _execute(
                 else None
             ),
             max_output_tokens=planned.budget.max_output_tokens if spec.agent == "llm" else None,
-            harness_commit=None if revision is None else revision.commit,
-            harness_modified=None if revision is None else revision.modified,
-            model_build=model_build,
+            harness_commit=plan.harness_commit,
+            harness_modified=plan.harness_modified,
+            model_build=plan.model_build,
+            schema_version=plan.schema_version,
+            instance_id=plan.instance_id,
+            task_id=scenario.task_id(planned.role, planned.seed),
+            rubric_version=plan.rubric_version,
+            tool_call_level=planned.tool_call_level,
         )
     )
     with TemporaryDirectory() as folder:
@@ -168,6 +180,7 @@ def _execute(
         cell_id=planned.cell_id,
         role=planned.role,
         model=spec.model,
+        tool_call_level=planned.tool_call_level,
         expected_head=log.head,
     )
     _write_outcome(log, outcome)
@@ -301,12 +314,22 @@ def run_experiment(
     planned, snapshot = _plan(spec, catalogue)
     scenario = load_scenario(spec.scenario)
     root = results / spec.id
+    plan = plan_for(
+        spec,
+        planned,
+        scenario=scenario,
+        price=snapshot.price,
+        request_settings=(
+            adapter_for(spec.provider).request_settings() if spec.agent == "llm" else {}
+        ),
+        revision=harness_revision(),
+        model_build=model_build,
+    )
     save_rates(root, snapshot)
-    save_plan(root, plan_for(spec, planned))
+    save_plan(root, plan)
     index = EventIndex(root)
     budget = ExperimentBudget(per_run=RUN_LIMITS, experiment=EXPERIMENT_LIMITS)
     timer_clock = clock if clock is not None else SystemClock()
-    revision = harness_revision()
     outcomes: list[Outcome] = []
     total = len(planned)
     for number, run in enumerate(planned, start=1):
@@ -324,8 +347,7 @@ def run_experiment(
             base_url=base_url,
             transport=transport,
             clock=timer_clock,
-            revision=revision,
-            model_build=model_build,
+            plan=plan,
         )
         outcomes.append(outcome)
         if progress is not None:

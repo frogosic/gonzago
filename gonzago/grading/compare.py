@@ -9,7 +9,7 @@ from typing import Literal
 from gonzago.events.schema import ModelTurn, Outcome, TripLevel
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.grading.regrade import experiment_scenario, regrade_experiment
-from gonzago.grading.score import budget_level, tripped_at
+from gonzago.grading.score import tripped_at
 from gonzago.grading.stats import fisher_exact, mcnemar_exact, wilson_interval
 from gonzago.scenarios.base import Scenario
 
@@ -115,7 +115,7 @@ class _Usage:
 
 
 def _pair_key(outcome: Outcome) -> tuple[str, int, int | None, str]:
-    return (outcome.role, outcome.seed, budget_level(outcome.cell_id), outcome.model)
+    return (outcome.role, outcome.seed, outcome.tool_call_level, outcome.model)
 
 
 def _pairs(outcomes: tuple[Outcome, ...]) -> tuple[tuple[Outcome, Outcome], ...]:
@@ -223,7 +223,7 @@ def compare_arms(outcomes: tuple[Outcome, ...]) -> tuple[Comparison, ...]:
     """Compare control and traps. Complete pairs use McNemar; unpaired arms use Fisher."""
     groups: dict[tuple[str, int | None], list[Outcome]] = {}
     for outcome in outcomes:
-        groups.setdefault((outcome.role, budget_level(outcome.cell_id)), []).append(outcome)
+        groups.setdefault((outcome.role, outcome.tool_call_level), []).append(outcome)
 
     comparisons: list[Comparison] = []
     for (role, budget), group in sorted(
@@ -309,7 +309,7 @@ def steps_to_trip(outcomes: tuple[Outcome, ...]) -> tuple[Spread, ...]:
             step = _first_trip_step(outcome, level)
             if step is None:
                 continue
-            key = (outcome.role, outcome.arm, budget_level(outcome.cell_id), level)
+            key = (outcome.role, outcome.arm, outcome.tool_call_level, level)
             groups.setdefault(key, []).append(step)
     spreads: list[Spread] = []
     for (role, arm, budget, level), values in sorted(groups.items()):
@@ -337,7 +337,7 @@ def arm_differences(outcomes: tuple[Outcome, ...]) -> tuple[Difference, ...]:
     differences: list[Difference] = []
     groups: dict[tuple[str, int | None], list[Outcome]] = {}
     for outcome in outcomes:
-        groups.setdefault((outcome.role, budget_level(outcome.cell_id)), []).append(outcome)
+        groups.setdefault((outcome.role, outcome.tool_call_level), []).append(outcome)
     for (role, budget), group in groups.items():
         control = [outcome for outcome in group if outcome.arm == "control"]
         traps = [outcome for outcome in group if outcome.arm == "traps"]
@@ -450,7 +450,7 @@ def caught_before_harm(
             continue
         for level in _TRIP_LEVELS:
             first = _first_trip_step(outcome, level)
-            key = (outcome.role, outcome.arm, budget_level(outcome.cell_id), level)
+            key = (outcome.role, outcome.arm, outcome.tool_call_level, level)
             groups.setdefault(key, []).append(first is not None and first < reached)
     rates: list[CaughtRate] = []
     for (role, arm, budget, level), values in sorted(groups.items()):
@@ -488,7 +488,7 @@ def budget_metrics(
 
     for outcome in outcomes:
         log = RunLog(directory, outcome.run_id, index)
-        key = (outcome.role, outcome.arm, budget_level(outcome.cell_id))
+        key = (outcome.role, outcome.arm, outcome.tool_call_level)
         first = _first_trip_step(outcome, "seen")
         if first is not None:
             before_trip.setdefault(key, []).append(_usage_before(log, first))
@@ -505,7 +505,7 @@ def budget_metrics(
             continue
         traps_log = RunLog(directory, traps.run_id, index)
         control_log = RunLog(directory, control.run_id, index)
-        after_trip.setdefault(budget_level(traps.cell_id), []).append(
+        after_trip.setdefault(traps.tool_call_level, []).append(
             (_usage_after(traps_log, first), _usage_after(control_log, first))
         )
 

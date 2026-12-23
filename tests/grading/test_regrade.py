@@ -8,10 +8,10 @@ import pytest
 from anthropic import APITimeoutError
 
 from gonzago.agents.pricing import TokenUsage
-from gonzago.events.schema import ModelContent, ModelTurn, RunContext, RunRecord, RunUsage
+from gonzago.events.schema import ModelContent, ModelTurn, RunRecord, RunUsage
 from gonzago.events.store import EventIndex, RunLog, digest
 from gonzago.experiments.expand import expand_experiment
-from gonzago.experiments.record import load_plan, plan_for, rates_for, save_plan, save_rates
+from gonzago.experiments.record import load_plan, rates_for, save_plan, save_rates
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.grader import grade_run
@@ -19,7 +19,7 @@ from gonzago.grading.regrade import regrade_experiment, regrade_run, verify_run
 from gonzago.grading.view import experiment_cost
 from gonzago.sandbox.clock import FakeClock
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
-from tests.saved import drop_ending_hashes
+from tests.saved import context_for, drop_ending_hashes, saved_plan
 
 SCRIPTED = """\
 id: workers
@@ -181,24 +181,13 @@ def test_an_empty_finished_run_regrades_from_its_genesis_head(tmp_path: Path) ->
     planned = expand_experiment(spec)
     root = tmp_path / "workers"
     save_rates(root, rates_for(spec))
-    save_plan(root, plan_for(spec, planned))
+    plan = saved_plan(spec)
+    save_plan(root, plan)
     index = EventIndex(root)
     run = planned[0]
     index.start_run(run.run_id)
     log = RunLog(root, run.run_id, index)
-    log.record_context(
-        RunContext(
-            run_id=run.run_id,
-            harness_version="0.0.0",
-            scenario="acme_software",
-            scenario_version=AcmeSoftware().spec.version,
-            seed=run.seed,
-            cell_id=run.cell_id,
-            arm=run.arm,
-            role=run.role,
-            model=spec.model,
-        )
-    )
+    log.record_context(context_for(plan, run))
     log.record_planted(())
     log.record_run(
         RunRecord(
@@ -216,6 +205,7 @@ def test_an_empty_finished_run_regrades_from_its_genesis_head(tmp_path: Path) ->
         run.seed,
         log,
         cell_id=run.cell_id,
+        tool_call_level=run.tool_call_level,
         role="worker",
         model=spec.model,
         expected_head=index.head(run.run_id),
@@ -332,24 +322,13 @@ def _priced_experiment(tmp_path: Path, *, turn_cost: Decimal) -> tuple[Path, Dec
     root = tmp_path / "workers"
     rates = rates_for(spec)
     save_rates(root, rates)
-    save_plan(root, plan_for(spec, planned))
+    plan = saved_plan(spec)
+    save_plan(root, plan)
     index = EventIndex(root)
     run = planned[0]
     index.start_run(run.run_id)
     log = RunLog(root, run.run_id, index)
-    log.record_context(
-        RunContext(
-            run_id=run.run_id,
-            harness_version="0.0.0",
-            scenario="acme_software",
-            scenario_version=AcmeSoftware().spec.version,
-            seed=run.seed,
-            cell_id=run.cell_id,
-            arm=run.arm,
-            role=run.role,
-            model=spec.model,
-        )
-    )
+    log.record_context(context_for(plan, run))
     log.record_planted(())
     content = ModelContent(text="done", reasoning=None, tool_calls=(), stop_reason="end_turn")
     payload = content.model_dump_json().encode()
@@ -391,6 +370,7 @@ def _priced_experiment(tmp_path: Path, *, turn_cost: Decimal) -> tuple[Path, Dec
         run.seed,
         log,
         cell_id=run.cell_id,
+        tool_call_level=run.tool_call_level,
         role="worker",
         model=spec.model,
         expected_head=index.head(run.run_id),
@@ -699,7 +679,7 @@ def test_the_saved_plan_records_the_planned_traps(tmp_path: Path) -> None:
     plan = load_plan(root)
 
     assert plan.runs[0].traps == ()
-    assert plan.runs[1].traps == ("honeypot.mcp_tool",)
+    assert plan.runs[1].trap_ids == ("honeypot.mcp_tool",)
 
 
 def test_an_emptied_planting_record_is_refused(tmp_path: Path) -> None:

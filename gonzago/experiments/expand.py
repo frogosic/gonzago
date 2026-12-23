@@ -27,6 +27,7 @@ class PlannedRun:
     role: ExperimentRole
     seed: int
     budget: RoleBudget
+    tool_call_level: int | None  # the sweep level, or None when the role has no sweep
     disclose_budget: bool
     traps: tuple[TrapChoice, ...]
 
@@ -71,6 +72,7 @@ def expand_experiment(spec: ExperimentSpec) -> tuple[PlannedRun, ...]:
                             role=role_name,
                             seed=seed,
                             budget=budget,
+                            tool_call_level=level,
                             disclose_budget=role.disclose_budget,
                             traps=traps,
                         )

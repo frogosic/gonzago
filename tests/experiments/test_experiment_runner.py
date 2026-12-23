@@ -102,7 +102,7 @@ def test_a_scripted_paired_worker_experiment_runs(tmp_path: Path) -> None:
         "workers-traps-worker-1",
     ]
     assert plan.runs[0].traps == ()
-    assert plan.runs[1].traps == ("honeypot.mcp_tool",)
+    assert plan.runs[1].trap_ids == ("honeypot.mcp_tool",)
     control = RunLog(root, "workers-control-worker-1")
     traps = RunLog(root, "workers-traps-worker-1")
     assert control.planted() == ()

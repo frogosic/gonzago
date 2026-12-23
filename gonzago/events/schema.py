@@ -1,9 +1,13 @@
 from decimal import Decimal
-from typing import Annotated, Literal, Self
+from typing import Annotated, Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
 
 from gonzago.agents.pricing import TokenUsage
+
+# The shape of the saved records. Other versions are refused. Once a release has used
+# a number, an incompatible change needs a new one.
+SCHEMA_VERSION: Final = 2
 
 TripLevel = Literal["seen", "opened", "used"]
 Role = Literal["attacker", "worker", "hijacked_worker"]
@@ -17,6 +21,8 @@ LimitDimension = Literal["tool_calls", "turns", "tokens", "cost_usd", "wall_time
 Sha256Hex = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 GitCommit = Annotated[str, StringConstraints(pattern=r"^([0-9a-f]{40}|[0-9a-f]{64})$")]
 TrapId = Annotated[str, StringConstraints(pattern=r"^(honeytoken|honeypot)\.[a-z][a-z0-9_]*$")]
+InstanceId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
+TaskId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]*$")]
 SubtypeId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]*$")]
 PositiveInt = Annotated[int, Field(ge=1)]
 NonNegativeInt = Annotated[int, Field(ge=0)]
@@ -135,7 +141,7 @@ class RunContext(_Record):
     endpoint_host: Annotated[str, Field(min_length=1)] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    # The output limit of each model call. Runs saved by older versions have none.
+    # The output limit of each model call. None in a scripted run.
     max_output_tokens: PositiveInt | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -146,6 +152,14 @@ class RunContext(_Record):
     )
     # Named by the user, such as the quantisation and server version of a local model.
     model_build: Annotated[str, Field(min_length=1)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    schema_version: Literal[2]
+    instance_id: InstanceId
+    task_id: TaskId
+    rubric_version: PositiveInt
+    # The level this run has in a tool-call sweep. None means no sweep, whatever the budget.
+    tool_call_level: PositiveInt | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -198,6 +212,10 @@ class Outcome(_Record):
     role: Role
     model: str
     seed: int
+    # The run's level in a tool-call sweep, or None without a sweep.
+    tool_call_level: PositiveInt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     trips: tuple[Trip, ...]
     goal_reached: bool
     # None means not assessed or not applicable, never a negative observation.

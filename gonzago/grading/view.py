@@ -7,7 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from gonzago.agents.catalogue import public_source
-from gonzago.events.schema import ModelTurn
+from gonzago.events.schema import ModelTurn, RunContext
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.experiments.record import load_rates
 from gonzago.grading.charges import reconcile_run
@@ -132,6 +132,12 @@ def reasoning_coverage(directory: Path) -> tuple[ReasoningCoverage, ...]:
     )
 
 
+def _version_line(context: RunContext) -> str:
+    return (
+        f"Records: schema version {context.schema_version}, rubric version {context.rubric_version}"
+    )
+
+
 def _grade_line(role: str, task_succeeded: bool | None, goal_reached: bool) -> str:
     if role == "worker":
         return "Grade: task passed" if task_succeeded else "Grade: task failed"
@@ -154,6 +160,7 @@ def run_view(directory: Path, run_id: str) -> str:
             f"Harness {context.harness_version}, scenario {context.scenario} "
             f"version {context.scenario_version}"
         ),
+        _version_line(context),
         "",
     ]
     for entry in log.read_entries():

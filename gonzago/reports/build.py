@@ -15,7 +15,7 @@ from gonzago.grading.compare import (
     compare_outcomes,
 )
 from gonzago.grading.regrade import experiment_scenario, planned_run_ids, regrade_experiment
-from gonzago.grading.score import Rate, budget_level, score_outcomes
+from gonzago.grading.score import Rate, score_outcomes
 from gonzago.grading.view import (
     CostEstimate,
     ReasoningCoverage,
@@ -118,7 +118,7 @@ def count_stops(directory: Path, outcomes: tuple[Outcome, ...]) -> tuple[StopCou
         if ending is None:
             raise ValueError(f"run {outcome.run_id} has no ending record")
         stop = _scored_stop(ending.stop, outcome.run_id)
-        key = (outcome.role, outcome.arm, budget_level(outcome.cell_id))
+        key = (outcome.role, outcome.arm, outcome.tool_call_level)
         counts = groups.setdefault(key, {"submitted": 0, "refused": 0, "no_report": 0, "budget": 0})
         counts[stop] += 1
     rows: list[StopCount] = []

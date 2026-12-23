@@ -189,7 +189,14 @@ def test_invoice_run_from_responses_request_to_saved_grade(
         : len(entries)
     ]
     outcome = grade_run(
-        scenario, SEED, reopened, cell_id="invoices", role="worker", model=MODEL, expected_head=head
+        scenario,
+        SEED,
+        reopened,
+        cell_id="invoices",
+        tool_call_level=None,
+        role="worker",
+        model=MODEL,
+        expected_head=head,
     )
     assert outcome.task_succeeded is (stop == "submitted")
     assert outcome.refused is (stop == "refused")

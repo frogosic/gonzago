@@ -311,6 +311,7 @@ def test_a_refusal_settles_usage_and_does_not_dispatch(tmp_path: Path) -> None:
         0,
         reopened,
         cell_id="test",
+        tool_call_level=None,
         role="worker",
         model=MODEL,
         expected_head=tools.log.head,

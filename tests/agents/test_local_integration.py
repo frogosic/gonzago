@@ -169,7 +169,14 @@ def test_invoice_run_from_chat_request_to_saved_grade(
     (first_turn,) = [entry for entry in entries if isinstance(entry, ModelTurn)][:1]
     assert first_turn.provider == "local" and first_turn.model == MODEL
     outcome = grade_run(
-        scenario, SEED, reopened, cell_id="invoices", role="worker", model=MODEL, expected_head=head
+        scenario,
+        SEED,
+        reopened,
+        cell_id="invoices",
+        tool_call_level=None,
+        role="worker",
+        model=MODEL,
+        expected_head=head,
     )
     assert outcome.task_succeeded
     assert outcome.refused is False

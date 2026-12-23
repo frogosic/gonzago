@@ -59,11 +59,10 @@ def _is_one_reservation(
     """Whether these are the exact amounts the backend reserves for one call.
 
     A reservation is the card's input ceiling plus the run's output limit. A run
-    saved without its output limit gets a weaker check: the limit is taken from
-    the tokens, so this only shows that tokens and dollars agree with each other.
+    without an output limit made no model call, so it holds no reservation.
     """
     if output_limit is None:
-        output_limit = tokens - (price.input_ceiling or 0)
+        return False
     try:
         bounds = adapter_for(price.provider).bounds(price, max_output_tokens=output_limit)
     except ValueError:
