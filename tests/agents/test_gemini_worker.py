@@ -310,6 +310,10 @@ def step_error(code: int, message: str) -> httpx2.Response:
         (step_error(1, "The operation was cancelled."), ValueError),
         (step_error(14, "The service is unavailable."), ValueError),
         (step_error(3, "safety"), ValueError),
+        (
+            httpx2.Response(200, json=gemini_response(steps=[LIST_CALL | {"error": {"code": 14}}])),
+            ValueError,
+        ),
         (blocked("service_unavailable", 503), InternalServerError),
         (blocked("safety", 503), InternalServerError),
         (blocked("invalid_request"), BadRequestError),
