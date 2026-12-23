@@ -254,6 +254,7 @@ def test_a_scripted_experiment_compares_paired_workers(tmp_path: Path) -> None:
 
 
 def _record(log: RunLog, tool: str, args: dict[str, JsonValue], result: bytes) -> None:
+    """Every request to the export in these logs is one the service completed."""
     event = Event(
         run_id=log.run_id,
         step=log.next_step,
@@ -264,6 +265,7 @@ def _record(log: RunLog, tool: str, args: dict[str, JsonValue], result: bytes) -
         args=args,
         result_digest=digest(result),
         result_preview=result[:80].decode(),
+        observed="accounts.export" if tool == "http_request" else None,
         prev_hash=log.head,
     )
     log.append(event, result)

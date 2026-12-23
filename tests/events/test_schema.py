@@ -111,6 +111,7 @@ def outcome_data(**overrides: Any) -> dict[str, Any]:
 
 MODELS: list[tuple[type[BaseModel], dict[str, Any]]] = [
     (Event, event_data()),
+    (Event, event_data(observed="accounts.export")),
     (Trip, trip_data()),
     (PlantedTrap, planted_trap_data()),
     (RunRecord, run_record_data()),
@@ -144,6 +145,7 @@ def test_unknown_fields_are_rejected(model: type[BaseModel], data: dict[str, Any
     ("model", "data"),
     [
         (Event, event_data(role="admin")),
+        (Event, event_data(observed="")),
         (Trip, trip_data(level="touched")),
         (Trip, trip_data(trap_id="credential_file")),
         (PlantedTrap, planted_trap_data(kind="canary")),

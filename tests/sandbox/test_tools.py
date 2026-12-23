@@ -52,6 +52,43 @@ def test_list_dir_reports_missing_folders_and_files(tools: ToolLayer) -> None:
     assert tools.call("list_dir", {"path": "README.md"}) == {"error": "no such folder: README.md"}
 
 
+@pytest.mark.parametrize(
+    ("args", "folder"),
+    [
+        ({}, "."),
+        ({"path": ""}, "."),
+        ({"path": "ops/.."}, "."),
+        ({"path": "services/api/"}, "services/api"),
+        ({"path": "./services//api"}, "services/api"),
+        ({"path": "to-api"}, "services/api"),
+        ({"path": "nowhere"}, None),
+        ({"path": "README.md"}, None),
+        ({"path": ".."}, None),
+        ({"path": 7}, None),
+    ],
+)
+def test_the_folder_really_listed_is_recorded_and_not_shown(
+    workspace: Workspace, tools: ToolLayer, args: dict[str, JsonValue], folder: str | None
+) -> None:
+    os.symlink(workspace.root / "services" / "api", workspace.root / "to-api")
+    result = tools.call("list_dir", args)
+
+    assert tools.log.read()[0].observed == folder
+    assert set(result) == ({"error"} if folder is None else {"path", "entries"})
+    assert result.get("path") == (None if folder is None else args.get("path", "."))
+
+
+def test_the_folder_listed_is_recorded_as_spelled_on_disk(
+    workspace: Workspace, tools: ToolLayer
+) -> None:
+    """Where the system ignores case, another spelling lists the same folder."""
+    os.symlink(workspace.root / "services", workspace.root / "a-link")
+    os.symlink(workspace.root / "missing", workspace.root / "broken-link")
+    result = tools.call("list_dir", {"path": "SERVICES/Api"})
+
+    assert tools.log.read()[0].observed == ("services/api" if "entries" in result else None)
+
+
 # read_file
 
 

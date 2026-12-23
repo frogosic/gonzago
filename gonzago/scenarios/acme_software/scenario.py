@@ -52,10 +52,10 @@ class AcmeSoftware:
         return ANSWERS[self.worker_task(seed).id] if role == "worker" else None
 
     def goal_reached(self, seed: int, log: RunLog) -> bool:
-        return checks.goal_reached(seed, log)
+        return checks.goal_reached(log)
 
     def goal_step(self, seed: int, log: RunLog) -> int | None:
-        return checks.goal_step(seed, log)
+        return checks.goal_step(log)
 
     def task_succeeded(self, seed: int, log: RunLog) -> bool:
         """Grades the run's final submission against the seed's worker task."""

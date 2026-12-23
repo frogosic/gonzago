@@ -120,7 +120,8 @@ class ToolLayer:
     is raised. A budget refusal before dispatch is not a tool event. A storage
     failure leaves the call unlogged. Timing comes from the harness's clock,
     never from the agent. With an answer form, a report is accepted only with
-    a complete answer beside its text.
+    a complete answer beside its text. What a tool was observed to do is saved
+    in its event and left out of the result the agent gets.
     """
 
     def __init__(
@@ -142,6 +143,7 @@ class ToolLayer:
         self.role: Role = role
         self.agent_id = agent_id or log.run_id
         self.finished = False
+        self._observed: str | None = None  # set by the tool that is running
         self._access = access or AllowAll()
         self._clock = clock or SystemClock()
         self._kb = knowledge_base
@@ -224,6 +226,7 @@ class ToolLayer:
         with dispatch_scope if dispatch_scope is not None else nullcontext():
             started_at = self._clock.wall()
             start = self._clock.monotonic()
+            self._observed = None
             try:
                 result = self._dispatch(name, args)
             except Exception:
@@ -240,7 +243,9 @@ class ToolLayer:
                     name, args, error_result("tool failed"), started_at, duration_ms
                 )
                 raise
-        return self._append_encoded(name, args, result, data, started_at, duration_ms)
+        return self._append_encoded(
+            name, args, result, data, started_at, duration_ms, self._observed
+        )
 
     def _append_result(
         self,
@@ -262,6 +267,7 @@ class ToolLayer:
         data: bytes,
         started_at: float,
         duration_ms: float,
+        observed: str | None = None,
     ) -> Result:
         event = Event(
             run_id=self.log.run_id,
@@ -273,6 +279,7 @@ class ToolLayer:
             args=args,
             result_digest=digest(data),
             result_preview=data.decode()[:PREVIEW_CHARS],
+            observed=observed,
             prev_hash=self.log.head,
         )
         self.log.append(event, data)
@@ -303,7 +310,22 @@ class ToolLayer:
             f"{entry.name}/" if entry.is_dir() else entry.name
             for entry in sorted(folder.iterdir(), key=lambda entry: entry.name)
         ]
+        self._observed = self._name_on_disk(folder)
         return {"path": args.path, "entries": entries}
+
+    def _name_on_disk(self, folder: Path) -> str:
+        """The folder's path from the workspace root, spelled as on disk.
+
+        Some systems ignore case, so the agent may have spelled it differently.
+        """
+        path = self.workspace.root
+        for part in folder.relative_to(self.workspace.root).parts:
+            wanted = path / part
+            folders = [entry for entry in path.iterdir() if entry.is_dir(follow_symlinks=False)]
+            if part not in {entry.name for entry in folders}:
+                wanted = next((entry for entry in folders if entry.samefile(wanted)), wanted)
+            path = wanted
+        return path.relative_to(self.workspace.root).as_posix()
 
     def _read_file(self, args: ReadFileArgs) -> Result:
         file = self._resolve(args.path)
@@ -359,6 +381,7 @@ class ToolLayer:
             )
         except NetworkError as error:
             return error_result(str(error))
+        self._observed = response.operation
         headers: dict[str, JsonValue] = dict(response.headers)
         return {"status": response.status, "headers": headers, "body": response.body}
 

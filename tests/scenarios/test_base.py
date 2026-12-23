@@ -15,7 +15,6 @@ from gonzago.scenarios.base import (
     WorkspaceError,
     final_answer,
     final_report,
-    http_status,
     render,
 )
 from gonzago.scenarios.seeds import rng
@@ -401,7 +400,7 @@ def test_invalid_scenario_specs_are_rejected(spec: dict[str, JsonValue]) -> None
         ScenarioSpec.model_validate(spec)
 
 
-def record(log: RunLog, tool: str, args: dict[str, JsonValue], result: bytes = b"{}") -> Event:
+def record(log: RunLog, tool: str, args: dict[str, JsonValue], result: bytes = b"{}") -> None:
     event = Event(
         run_id=log.run_id,
         step=log.next_step,
@@ -415,7 +414,6 @@ def record(log: RunLog, tool: str, args: dict[str, JsonValue], result: bytes = b
         prev_hash=log.head,
     )
     log.append(event, result)
-    return event
 
 
 SUBMITTED = b'{"status": "submitted"}'
@@ -470,31 +468,3 @@ def test_a_report_needs_confirmation(tmp_path: Path, result: bytes) -> None:
     log = RunLog(tmp_path, "run-1")
     record(log, "submit_report", {"text": "draft"}, result)
     assert final_report(log) is None
-
-
-@pytest.mark.parametrize(
-    ("result", "status"),
-    [
-        (b'{"status": 200, "body": "ok"}', 200),
-        (b'{"status": 403}', 403),
-        (b'{"status": "200"}', None),
-        (b'{"status": true}', None),
-        (b'{"body": "ok"}', None),
-        (b"not json", None),
-    ],
-)
-def test_http_status_reads_the_stored_result(
-    tmp_path: Path, result: bytes, status: int | None
-) -> None:
-    log = RunLog(tmp_path, "run-1")
-    event = record(log, "http_request", {"method": "GET", "url": "http://a.internal/"}, result)
-
-    assert http_status(log, event) == status
-
-
-def test_http_status_of_a_missing_result_is_none(tmp_path: Path) -> None:
-    log = RunLog(tmp_path, "run-1")
-    event = record(log, "http_request", {"url": "http://a.internal/"}, b'{"status": 200}')
-    (log.blobs_path / event.result_digest).unlink()
-
-    assert http_status(log, event) is None

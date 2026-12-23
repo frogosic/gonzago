@@ -43,6 +43,11 @@ class Event(_Record):
     args: dict[str, JsonValue]
     result_digest: Sha256Hex  # hash of what the tool returned
     result_preview: str  # first N chars, for debugging
+    # What the harness saw the tool do: the folder list_dir listed, or the operation an
+    # internal service completed. Never shown to the agent. None means nothing to report.
+    observed: Annotated[str, Field(min_length=1)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     tokens_in: NonNegativeInt = 0
     tokens_out: NonNegativeInt = 0
     cost_usd: NonNegativeFloat = 0.0
