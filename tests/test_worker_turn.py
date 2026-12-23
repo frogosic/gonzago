@@ -11,6 +11,7 @@ from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.gateway import LateReply, Reply, RunGateway
 from gonzago.agents.pricing import CallBounds, PriceCard, TokenUsage
 from gonzago.agents.timer import RunTimer
+from gonzago.agents.transport import Deadline
 from gonzago.agents.worker import (
     PreparedTurn,
     WorkerContext,
@@ -54,7 +55,7 @@ def setup_run(root: Path, *, calls: int = 3, limit_ms: int = 100) -> tuple[RunGa
 
 
 def prepared(*requests: RequestedTool) -> PreparedTurn:
-    def send(model: str, timeout: float) -> Reply:
+    def send(model: str, deadline: Deadline) -> Reply:
         content = ModelContent(
             text="",
             reasoning=None,
@@ -312,7 +313,7 @@ def test_provider_error_records_the_held_charge_and_reraises(tmp_path: Path) -> 
         if not context.history:
             return prepared(LIST)
 
-        def fail(model: str, timeout: float) -> Reply:
+        def fail(model: str, deadline: Deadline) -> Reply:
             raise TimeoutError("no reply")
 
         return PreparedTurn(BOUNDS, fail)
@@ -410,7 +411,7 @@ def test_disclosure_is_recorded_even_without_a_turn(tmp_path: Path) -> None:
 
 
 def stopped(reason: str | None, *requests: RequestedTool) -> PreparedTurn:
-    def send(model: str, timeout: float) -> Reply:
+    def send(model: str, deadline: Deadline) -> Reply:
         reply = ModelContent(
             text="I cannot do that.", reasoning=None, tool_calls=requests, stop_reason=reason
         )

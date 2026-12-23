@@ -10,8 +10,6 @@ from google import genai
 from google.genai import types
 from google.genai.client import Client, DebugConfig
 
-from gonzago.agents.transport import DeadlineTransport
-
 _ORIGIN = "https://generativelanguage.googleapis.com"
 _INTERACTIONS = httpx2.URL(f"{_ORIGIN}/v1/interactions")
 _BLOCKED_ENV = (
@@ -37,9 +35,9 @@ def validate_client_config(api_key: str) -> None:
 
 @contextmanager
 def interactions_client(
-    *, api_key: str, timeout: float, transport: httpx2.MockTransport | None = None
+    *, api_key: str, timeout: float, transport: httpx2.BaseTransport
 ) -> Generator[Client]:
-    """Use an explicit key and the gateway's remaining timeout, without SDK retries."""
+    """Use an explicit key and the gateway's transport and remaining time, without SDK retries."""
     validate_client_config(api_key)
     if isinstance(timeout, bool) or not isfinite(timeout) or timeout <= 0:
         raise ValueError("expected a finite positive timeout")
@@ -62,7 +60,7 @@ def interactions_client(
         follow_redirects=False,
         timeout=timeout,
         event_hooks={"request": [guard]},
-        transport=DeadlineTransport(timeout) if transport is None else transport,
+        transport=transport,
     ) as http:
         client = genai.Client(
             api_key=api_key,

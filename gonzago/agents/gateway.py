@@ -15,6 +15,7 @@ from gonzago.agents.budget import (
 from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.pricing import CallBounds, TokenUsage
 from gonzago.agents.timer import RunTimer
+from gonzago.agents.transport import Deadline, NotSent
 from gonzago.events.schema import ModelContent, ModelTurn, Role
 from gonzago.events.store import RunLog, digest
 from gonzago.sandbox.clock import Clock
@@ -46,11 +47,11 @@ class LateReply(BudgetExceeded):
         self.call = call
 
 
-def _reply_timed_out(error: BaseException) -> bool:
-    """True when the server took the request but sent no reply in time."""
+def _caused_by(error: BaseException, kind: type[BaseException]) -> bool:
+    """Provider SDKs wrap transport errors, so check the whole chain of causes."""
     cause: BaseException | None = error
     while cause is not None:
-        if isinstance(cause, httpx2.ReadTimeout):
+        if isinstance(cause, kind):
             return True
         cause = cause.__cause__
     return False
@@ -65,29 +66,33 @@ class RunGateway:
     clock: Clock
     model: ModelPrice
 
-    def call(self, bounds: CallBounds, send: Callable[[str, float], Reply]) -> ModelCall:
-        """The trusted adapter sends once with the given model ID and timeout in seconds."""
+    def call(self, bounds: CallBounds, send: Callable[[str, Deadline], Reply]) -> ModelCall:
+        """The trusted adapter sends once with the given model ID, before the deadline."""
         self.timer.remaining_seconds()
         previous = self.log.head
         receipt = self.budget.reserve(self.log.run_id, bounds, self.model.rates)
         try:
             started_at = self.clock.wall()
             start = self.clock.monotonic()
-            timeout = self.timer.remaining_seconds()
+            self.timer.remaining_seconds()
         except BaseException:
             self.budget.cancel_before_dispatch(receipt)
             raise
 
         try:
-            reply = send(self.model.model, timeout)
+            reply = send(self.model.model, Deadline(self.timer.remaining_ms))
             duration_ms = round((self.clock.monotonic() - start) * 1000, 3)
         except UndispatchedRequest:
             self.budget.cancel_before_dispatch(receipt)
             raise
         except BaseException as error:
+            if _caused_by(error, NotSent):
+                self.budget.cancel_before_dispatch(receipt)
+                raise BudgetExceeded("run", "wall_time_ms") from error
             # A failed request might still be billed. Never retry or refund it here.
             self.budget.settle(receipt, None)
-            if _reply_timed_out(error) and self.timer.remaining_ms() == 0:
+            # The server took the request but its reply did not finish in time.
+            if _caused_by(error, httpx2.ReadTimeout) and self.timer.remaining_ms() == 0:
                 raise BudgetExceeded("run", "wall_time_ms") from error
             raise
 

@@ -14,7 +14,8 @@ import httpx2
 import pytest
 
 from gonzago.agents.catalogue import PriceCatalogue
-from gonzago.agents.transport import DeadlineTransport
+from gonzago.agents.timer import RunTimer
+from gonzago.agents.transport import Deadline, DeadlineTransport
 from gonzago.events.store import RunLog
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
@@ -190,6 +191,9 @@ def test_a_server_that_was_never_reached_still_stops_the_experiment(tmp_path: Pa
         ("anthropic", {"cost_usd": "0.262464"}),
         ("anthropic", {"tokens": 524_416}),
         ("local", {"tokens": 1_048_576}),
+        ("local", {"tokens": 1_048_831}),
+        ("local", {"tokens": 1_048_833}),
+        ("anthropic", {"tokens": 1_048_831, "cost_usd": "0.5249255"}),
         ("local", {"tokens": 2_000_000}),
     ],
 )
@@ -199,6 +203,24 @@ def test_an_edited_deadline_ending_is_refused(
     root = run(tmp_path, provider, httpx2.ReadTimeout)
     edit_ending(root, **changes)
 
+    with pytest.raises(ValueError, match="ending does not match the verified log"):
+        regrade_experiment(root)
+
+
+def test_an_older_run_without_its_output_limit_is_still_checked_for_cost(tmp_path: Path) -> None:
+    """Without a saved limit, tokens and dollars can only be checked against each other."""
+    root = run(tmp_path, "anthropic", httpx2.ReadTimeout)
+    for run_id in RUNS:
+        path = root / run_id / "context.json"
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved.pop("max_output_tokens") == 256
+        path.write_text(json.dumps(saved), encoding="utf-8")
+    assert len(regrade_experiment(root)) == len(RUNS)
+
+    edit_ending(root, tokens=1_048_831, cost_usd="0.5249255")
+    assert len(regrade_experiment(root)) == len(RUNS)
+
+    edit_ending(root, tokens=1_048_831, cost_usd="0.524928")
     with pytest.raises(ValueError, match="ending does not match the verified log"):
         regrade_experiment(root)
 
@@ -313,10 +335,87 @@ def test_a_response_that_keeps_arriving_is_cut_off_at_the_deadline(
         ending = RunLog(root, run_id).run_record()
         assert ending is not None
         assert (ending.stop, ending.limit_dimension) == ("budget", "wall_time_ms")
-        assert 400 <= ending.elapsed_ms < 1500
+        assert 399 <= ending.elapsed_ms < 1500  # the timer counts whole milliseconds
         usage = ending.usage
         assert (usage.turns, usage.tokens, usage.cost_usd) == (1, tokens, dollars)
     assert len(regrade_experiment(root)) == len(RUNS)
+
+
+def slow_ssl_context(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Preparation that happens after the gateway checks the time and before the request."""
+    original = httpx2.create_ssl_context
+
+    def create(*, trust_env: bool = True) -> ssl.SSLContext:
+        time.sleep(seconds)
+        return original(trust_env=trust_env)
+
+    monkeypatch.setattr("httpx2.create_ssl_context", create)
+
+
+def slow_sizing(monkeypatch: pytest.MonkeyPatch, provider: str, seconds: float) -> None:
+    def size(*args: object, **kwargs: object) -> int:
+        time.sleep(seconds)
+        return 1
+
+    monkeypatch.setattr(f"gonzago.agents.{provider}.worker.{provider}_request_bound", size)
+
+
+@pytest.mark.parametrize("delayed", ["sizing", "client"])
+@pytest.mark.parametrize("provider", MODELS)
+def test_no_request_starts_after_the_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, delayed: str
+) -> None:
+    connections: list[object] = []
+
+    def connect(*args: object, **kwargs: object) -> httpcore2.NetworkStream:
+        connections.append(args)
+        raise httpcore2.ConnectError("a request started after the deadline")
+
+    monkeypatch.setattr("httpcore2.SyncBackend.connect_tcp", connect)
+    if delayed == "sizing":
+        slow_sizing(monkeypatch, provider, 0.3)
+    else:
+        slow_ssl_context(monkeypatch, 0.3)
+    run_experiment(
+        load(tmp_path, provider, wall_time_ms=200),
+        tmp_path / "results",
+        api_key=KEY,
+        base_url=BASE if provider == "local" else None,
+    )
+
+    assert connections == []
+    root = tmp_path / "results" / "deadline"
+    for run_id in RUNS:
+        ending = RunLog(root, run_id).run_record()
+        assert ending is not None
+        assert (ending.stop, ending.limit_scope, ending.limit_dimension) == (
+            "budget",
+            "run",
+            "wall_time_ms",
+        )
+        usage = ending.usage
+        assert (usage.turns, usage.tokens, usage.cost_usd) == (0, 0, 0)
+    assert len(regrade_experiment(root)) == len(RUNS)
+    assert experiment_cost(root).reserved_usd == 0
+
+
+def test_preparation_does_not_extend_the_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("httpcore2.SyncBackend.connect_tcp", SlowServer(*SLOW_BODY).connect_tcp)
+    slow_ssl_context(monkeypatch, 1.0)
+    run_experiment(
+        load(tmp_path, "local", wall_time_ms=1200),
+        tmp_path / "results",
+        api_key=KEY,
+        base_url=BASE,
+    )
+
+    for run_id in RUNS:
+        ending = RunLog(tmp_path / "results" / "deadline", run_id).run_record()
+        assert ending is not None and ending.limit_dimension == "wall_time_ms"
+        assert ending.usage.turns == 1
+        assert 1199 <= ending.elapsed_ms < 1800
 
 
 def test_a_slow_upload_is_cut_off_at_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -330,10 +429,11 @@ def test_a_slow_upload_is_cut_off_at_the_deadline(monkeypatch: pytest.MonkeyPatc
         return SlowUpload(client_end)
 
     monkeypatch.setattr("httpcore2.SyncBackend.connect_tcp", connect)
+    deadline = Deadline(RunTimer(limit_ms=200, hard_cap_ms=200).remaining_ms)
     started = time.perf_counter()
     with (
         server_end,
-        httpx2.Client(transport=DeadlineTransport(0.2), timeout=60) as client,
+        httpx2.Client(transport=DeadlineTransport(deadline), timeout=60) as client,
         pytest.raises(httpx2.WriteTimeout),
     ):
         client.post(BASE, content=b"x" * 3_000_000)

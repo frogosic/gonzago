@@ -107,6 +107,7 @@ def check_worker(
             role="worker",
             model=price.model,
             endpoint_host=None if base_url is None else local_endpoint_host(base_url),
+            max_output_tokens=OUTPUT,
         )
     )
     log.record_planted([])

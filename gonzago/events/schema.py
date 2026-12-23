@@ -135,6 +135,10 @@ class RunContext(_Record):
     endpoint_host: Annotated[str, Field(min_length=1)] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # The output limit of each model call. Runs saved by older versions have none.
+    max_output_tokens: PositiveInt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # Known only when the harness runs from a git clone.
     harness_commit: GitCommit | None = Field(default=None, exclude_if=lambda value: value is None)
     harness_modified: bool | None = Field(

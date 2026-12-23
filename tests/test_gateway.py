@@ -15,6 +15,7 @@ from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.gateway import LateReply, Reply, RunGateway, UndispatchedRequest
 from gonzago.agents.pricing import CallBounds, PriceCard, TokenUsage
 from gonzago.agents.timer import RunTimer
+from gonzago.agents.transport import Deadline
 from gonzago.events.chain import ChainError, event_hash
 from gonzago.events.schema import ModelContent, ModelTurn, RequestedTool
 from gonzago.events.store import EventIndex, RunLog
@@ -49,24 +50,24 @@ def gateway(root: Path, limit_ms: int = 100) -> RunGateway:
     return RunGateway(log, "worker", ledger, timer, clock, model)
 
 
-def never_send(model: str, timeout: float) -> Reply:
+def never_send(model: str, deadline: Deadline) -> Reply:
     pytest.fail("provider called despite an exhausted budget")
 
 
 def test_reserve_before_send_and_settle_before_next_call(tmp_path: Path) -> None:
     run = gateway(tmp_path)
 
-    def send(model: str, timeout: float) -> Reply:
+    def send(model: str, deadline: Deadline) -> Reply:
         assert run.budget.usage("worker") == run.budget.usage() == HELD
         assert model == "test-model"
-        assert timeout == 0.096
+        assert [deadline.left(), deadline.left()] == [0.095, 0.094]
         return Reply(content("done"), ACTUAL)
 
     call = run.call(BOUNDS, send)
     assert call.reply == Reply(content("done"), ACTUAL)
     assert call.charge == run.budget.usage() == CHARGE
     assert call.started_at == 100.002
-    assert call.duration_ms == 2
+    assert call.duration_ms == 4  # one tick per reading, two of them by the deadline
     run.call(BOUNDS, lambda model, timeout: Reply(content("again"), ACTUAL))
     assert run.budget.usage() == CHARGE + CHARGE
     with pytest.raises(BudgetExceeded, match="turns"):
@@ -108,7 +109,7 @@ def test_cancelled_receipt_cannot_be_refunded_again(tmp_path: Path) -> None:
 def test_an_undispatched_request_cancels_the_reservation(tmp_path: Path) -> None:
     run = gateway(tmp_path)
 
-    def refuse(model: str, timeout: float) -> Reply:
+    def refuse(model: str, deadline: Deadline) -> Reply:
         raise UndispatchedRequest("request exceeds the reserved input ceiling")
 
     with pytest.raises(UndispatchedRequest, match="reserved input ceiling"):
@@ -121,7 +122,7 @@ def test_provider_error_is_not_retried_or_refunded(tmp_path: Path) -> None:
     run = gateway(tmp_path)
     attempts = 0
 
-    def fail(model: str, timeout: float) -> Reply:
+    def fail(model: str, deadline: Deadline) -> Reply:
         nonlocal attempts
         attempts += 1
         raise TimeoutError("no reply")

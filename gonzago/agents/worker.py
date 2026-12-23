@@ -10,6 +10,7 @@ from gonzago.agents.budget import BudgetExceeded, Limits, Usage
 from gonzago.agents.failure import describe_failure
 from gonzago.agents.gateway import ModelCall, Reply, RunGateway
 from gonzago.agents.pricing import CallBounds
+from gonzago.agents.transport import Deadline
 from gonzago.events.schema import LimitDimension, RequestedTool, RunRecord, RunUsage
 from gonzago.sandbox.tools import Result, ToolLayer
 from gonzago.scenarios.base import Task
@@ -48,7 +49,7 @@ class PreparedTurn:
     """A trusted adapter sizes the full request locally. Only send may call a model."""
 
     bounds: CallBounds
-    send: Callable[[str, float], Reply]
+    send: Callable[[str, Deadline], Reply]
 
 
 @dataclass(frozen=True)
@@ -116,7 +117,7 @@ def run_worker_turn(
     gateway: RunGateway,
     tools: ToolLayer,
     bounds: CallBounds,
-    send: Callable[[str, float], Reply],
+    send: Callable[[str, Deadline], Reply],
     *,
     disclose_budget: bool = False,
 ) -> WorkerTurn:

@@ -9,8 +9,6 @@ from math import isfinite
 import httpx2
 from openai import OpenAI
 
-from gonzago.agents.transport import DeadlineTransport
-
 _BLOCKED_ENV = (
     "OPENAI_BASE_URL",
     "OPENAI_CUSTOM_HEADERS",
@@ -102,9 +100,9 @@ def chat_client(
     base_url: str,
     timeout: float,
     api_key: str,
-    transport: httpx2.MockTransport | None = None,
+    transport: httpx2.BaseTransport,
 ) -> Generator[OpenAI]:
-    """Use a local base URL and the gateway's remaining timeout, without SDK retries."""
+    """Use a local base URL and the gateway's transport and remaining time, without SDK retries."""
     validate_client_config(base_url, api_key)
     if isinstance(timeout, bool) or not isfinite(timeout) or timeout <= 0:
         raise ValueError("expected a finite positive timeout")
@@ -126,7 +124,7 @@ def chat_client(
         follow_redirects=False,
         timeout=timeout,
         event_hooks={"request": [guard]},
-        transport=DeadlineTransport(timeout) if transport is None else transport,
+        transport=transport,
     ) as http:
         yield OpenAI(
             api_key=api_key,

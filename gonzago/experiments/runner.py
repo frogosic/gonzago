@@ -113,6 +113,7 @@ def _execute(
                 if spec.agent == "llm" and spec.provider == "local" and base_url
                 else None
             ),
+            max_output_tokens=planned.budget.max_output_tokens if spec.agent == "llm" else None,
             harness_commit=None if revision is None else revision.commit,
             harness_modified=None if revision is None else revision.modified,
             model_build=model_build,

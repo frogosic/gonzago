@@ -1,12 +1,11 @@
-"""HTTP transport that ends one model call at a fixed deadline.
+"""HTTP transport that ends one model call at the run's deadline.
 
 An HTTP client's own timeout restarts with every read, so a server that keeps
 sending small pieces could hold a call open past the run's time limit.
 """
 
 import ssl
-from collections.abc import Iterable
-from time import perf_counter
+from collections.abc import Callable, Iterable
 from typing import Any
 
 import httpcore2
@@ -15,29 +14,49 @@ import httpx2
 _WRITE_BYTES = 16_384
 
 
-class _Deadline:
-    def __init__(self, seconds: float) -> None:
-        self._end = perf_counter() + seconds
+class NotSent(httpcore2.ConnectTimeout):
+    """The deadline passed before any of the request was sent."""
 
-    def left(self, timeout: float | None, expired: type[httpcore2.TimeoutException]) -> float:
-        """The shorter of the usual timeout and the time left before the deadline."""
-        left = self._end - perf_counter()
+
+class Deadline:
+    """One call's view of the run's timer. Every check reads the time left now.
+
+    The timer counts whole milliseconds, so a call can end up to 1 ms early. Some
+    provider SDKs refuse a timeout below 1 ms.
+    """
+
+    def __init__(self, remaining_ms: Callable[[], int]) -> None:
+        self._remaining_ms = remaining_ms
+        self._sending = False
+
+    def left(
+        self,
+        timeout: float | None = None,
+        expired: type[httpcore2.TimeoutException] = httpcore2.ReadTimeout,
+    ) -> float:
+        """Seconds left, or the usual timeout if that is shorter."""
+        left = self._remaining_ms() / 1000
         if left <= 0:
-            raise expired("the call reached its deadline")
+            raise (expired if self._sending else NotSent)("the run reached its deadline")
         return left if timeout is None else min(timeout, left)
+
+    def before_write(self, timeout: float | None) -> float:
+        left = self.left(timeout, httpcore2.WriteTimeout)
+        self._sending = True
+        return left
 
 
 class _Stream(httpcore2.NetworkStream):
-    def __init__(self, inner: httpcore2.NetworkStream, deadline: _Deadline) -> None:
+    def __init__(self, inner: httpcore2.NetworkStream, deadline: Deadline) -> None:
         self._inner = inner
         self._deadline = deadline
 
     def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
-        return self._inner.read(max_bytes, self._deadline.left(timeout, httpcore2.ReadTimeout))
+        return self._inner.read(max_bytes, self._deadline.left(timeout))
 
     def write(self, buffer: bytes, timeout: float | None = None) -> None:
         for start in range(0, len(buffer), _WRITE_BYTES):
-            left = self._deadline.left(timeout, httpcore2.WriteTimeout)
+            left = self._deadline.before_write(timeout)
             self._inner.write(buffer[start : start + _WRITE_BYTES], left)
 
     def close(self) -> None:
@@ -49,7 +68,7 @@ class _Stream(httpcore2.NetworkStream):
         server_hostname: str | None = None,
         timeout: float | None = None,
     ) -> httpcore2.NetworkStream:
-        left = self._deadline.left(timeout, httpcore2.ConnectTimeout)
+        left = self._deadline.left(timeout)
         return _Stream(
             self._inner.start_tls(ssl_context, server_hostname, left),
             self._deadline,
@@ -60,7 +79,7 @@ class _Stream(httpcore2.NetworkStream):
 
 
 class _Backend(httpcore2.SyncBackend):
-    def __init__(self, deadline: _Deadline) -> None:
+    def __init__(self, deadline: Deadline) -> None:
         self._deadline = deadline
 
     def connect_tcp(
@@ -71,17 +90,17 @@ class _Backend(httpcore2.SyncBackend):
         local_address: str | None = None,
         socket_options: Iterable[httpcore2.SOCKET_OPTION] | None = None,
     ) -> httpcore2.NetworkStream:
-        left = self._deadline.left(timeout, httpcore2.ConnectTimeout)
+        left = self._deadline.left(timeout)
         stream = super().connect_tcp(host, port, left, local_address, socket_options)
         return _Stream(stream, self._deadline)
 
 
 class DeadlineTransport(httpx2.HTTPTransport):
-    """Direct connections only, without a proxy. The deadline starts on creation."""
+    """Direct connections only, without a proxy."""
 
-    def __init__(self, seconds: float) -> None:
+    def __init__(self, deadline: Deadline) -> None:
         # The parent only builds a pool, and offers no way to choose its network backend.
         self._pool = httpcore2.ConnectionPool(
             ssl_context=httpx2.create_ssl_context(trust_env=False),
-            network_backend=_Backend(_Deadline(seconds)),
+            network_backend=_Backend(deadline),
         )

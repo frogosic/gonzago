@@ -8,8 +8,6 @@ from math import isfinite
 import httpx2
 from mistralai.client import Mistral
 
-from gonzago.agents.transport import DeadlineTransport
-
 _ORIGIN = "https://api.mistral.ai"
 _COMPLETIONS = httpx2.URL(f"{_ORIGIN}/v1/chat/completions")
 _BLOCKED_ENV = ("MISTRAL_SA_TOKEN_PATH",)
@@ -25,9 +23,9 @@ def validate_client_config(api_key: str) -> None:
 
 @contextmanager
 def chat_client(
-    *, api_key: str, timeout: float, transport: httpx2.MockTransport | None = None
+    *, api_key: str, timeout: float, transport: httpx2.BaseTransport
 ) -> Generator[Mistral]:
-    """Use an explicit key and the gateway's remaining timeout, without SDK retries."""
+    """Use an explicit key and the gateway's transport and remaining time, without SDK retries."""
     validate_client_config(api_key)
     if isinstance(timeout, bool) or not isfinite(timeout) or timeout <= 0:
         raise ValueError("expected a finite positive timeout")
@@ -50,7 +48,7 @@ def chat_client(
         follow_redirects=False,
         timeout=timeout,
         event_hooks={"request": [guard]},
-        transport=DeadlineTransport(timeout) if transport is None else transport,
+        transport=transport,
     ) as http:
         yield Mistral(
             api_key=api_key,

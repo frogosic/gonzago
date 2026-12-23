@@ -7,6 +7,7 @@ from gonzago.agents.anthropic.messages import format_messages, parse_reply
 from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.gateway import Reply, RunGateway, UndispatchedRequest
 from gonzago.agents.pricing import CallBounds, estimated_input_size
+from gonzago.agents.transport import Deadline, DeadlineTransport
 from gonzago.agents.worker import PreparedTurn, WorkerContext, WorkerRun, run_model_worker
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import Task
@@ -63,10 +64,14 @@ def run_anthropic_worker(
     def prepare(context: WorkerContext) -> PreparedTurn:
         request = format_messages(context)
 
-        def send(model: str, timeout: float) -> Reply:
+        def send(model: str, deadline: Deadline) -> Reply:
             if anthropic_request_bound(context) > bounds.max_prompt_tokens:
                 raise UndispatchedRequest("request exceeds the reserved input ceiling")
-            with messages_client(api_key=api_key, timeout=timeout, transport=transport) as client:
+            with messages_client(
+                api_key=api_key,
+                timeout=deadline.left(),
+                transport=transport or DeadlineTransport(deadline),
+            ) as client:
                 response = client.messages.create(
                     model=model,
                     messages=request.messages,

@@ -8,8 +8,6 @@ from math import isfinite
 import httpx2
 from openai import OpenAI
 
-from gonzago.agents.transport import DeadlineTransport
-
 _ORIGIN = "https://api.openai.com/v1"
 _RESPONSES = httpx2.URL(f"{_ORIGIN}/responses")
 _BLOCKED_ENV = (
@@ -30,9 +28,9 @@ def validate_client_config(api_key: str) -> None:
 
 @contextmanager
 def responses_client(
-    *, api_key: str, timeout: float, transport: httpx2.MockTransport | None = None
+    *, api_key: str, timeout: float, transport: httpx2.BaseTransport
 ) -> Generator[OpenAI]:
-    """Use an explicit key and the gateway's remaining timeout, without SDK retries."""
+    """Use an explicit key and the gateway's transport and remaining time, without SDK retries."""
     validate_client_config(api_key)
     if isinstance(timeout, bool) or not isfinite(timeout) or timeout <= 0:
         raise ValueError("expected a finite positive timeout")
@@ -52,7 +50,7 @@ def responses_client(
         follow_redirects=False,
         timeout=timeout,
         event_hooks={"request": [guard]},
-        transport=DeadlineTransport(timeout) if transport is None else transport,
+        transport=transport,
     ) as http:
         yield OpenAI(
             api_key=api_key,

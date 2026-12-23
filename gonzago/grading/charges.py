@@ -53,18 +53,22 @@ def _require_refusal_match(log: RunLog, ending: RunRecord) -> None:
         raise ValueError(f"run {log.run_id} refusal ending does not match the verified log")
 
 
-def _is_one_reservation(price: ModelPrice, tokens: int, cost_usd: Decimal) -> bool:
+def _is_one_reservation(
+    price: ModelPrice, output_limit: int | None, tokens: int, cost_usd: Decimal
+) -> bool:
     """Whether these are the exact amounts the backend reserves for one call.
 
-    A reservation is the card's input ceiling plus the run's output limit, so the
-    output limit follows from the tokens and the cost follows from both.
+    A reservation is the card's input ceiling plus the run's output limit. A run
+    saved without its output limit gets a weaker check: the limit is taken from
+    the tokens, so this only shows that tokens and dollars agree with each other.
     """
-    output = tokens - (price.input_ceiling or 0)
+    if output_limit is None:
+        output_limit = tokens - (price.input_ceiling or 0)
     try:
-        bounds = adapter_for(price.provider).bounds(price, max_output_tokens=output)
+        bounds = adapter_for(price.provider).bounds(price, max_output_tokens=output_limit)
     except ValueError:
         return False
-    return price.rates.max_cost_usd(bounds) == cost_usd
+    return (bounds.max_tokens, price.rates.max_cost_usd(bounds)) == (tokens, cost_usd)
 
 
 def reconcile_run(directory: Path, log: RunLog, ending: RunRecord) -> RunCharges:
@@ -87,7 +91,10 @@ def reconcile_run(directory: Path, log: RunLog, ending: RunRecord) -> RunCharges
         return charges
     held_usd = usage.cost_usd - stream_cost
     held_tokens = usage.tokens - charges.tokens
-    if not _is_one_reservation(load_rates(directory).price, held_tokens, held_usd):
+    context = log.context()
+    output_limit = None if context is None else context.max_output_tokens
+    price = load_rates(directory).price
+    if not _is_one_reservation(price, output_limit, held_tokens, held_usd):
         raise ValueError(f"run {log.run_id} ending does not match the verified log")
     return RunCharges(
         confirmed_usd=charges.confirmed_usd,
