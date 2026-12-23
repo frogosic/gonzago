@@ -27,6 +27,7 @@ from gonzago.experiments.expand import PlannedRun, expand_experiment, refuse_ove
 from gonzago.experiments.record import ExperimentRates, plan_for, rates_for, save_plan, save_rates
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.grader import grade_run
+from gonzago.revision import Revision, harness_revision
 from gonzago.sandbox.clock import Clock, SystemClock
 from gonzago.sandbox.kb import KnowledgeBase
 from gonzago.sandbox.tools import ToolLayer
@@ -91,6 +92,8 @@ def _execute(
     base_url: str | None,
     transport: httpx2.MockTransport | None,
     clock: Clock,
+    revision: Revision | None,
+    model_build: str | None,
 ) -> Outcome:
     index.start_run(planned.run_id)
     log = RunLog(root, planned.run_id, index)
@@ -110,6 +113,9 @@ def _execute(
                 if spec.agent == "llm" and spec.provider == "local" and base_url
                 else None
             ),
+            harness_commit=None if revision is None else revision.commit,
+            harness_modified=None if revision is None else revision.modified,
+            model_build=model_build,
         )
     )
     with TemporaryDirectory() as folder:
@@ -224,7 +230,37 @@ def _refuse_request_over_ceiling(
             raise ValueError("request exceeds the reserved input ceiling")
 
 
-def preview_experiment(spec: ExperimentSpec, catalogue: PriceCatalogue | None = None) -> str:
+def _checked_build(spec: ExperimentSpec, model_build: str | None) -> str | None:
+    if model_build is None:
+        return None
+    if spec.agent != "llm":
+        raise ValueError("a scripted experiment has no model build")
+    label = model_build.strip()
+    if not label:
+        raise ValueError("a model build cannot be blank")
+    return label
+
+
+def _identity_lines(spec: ExperimentSpec, model_build: str | None) -> str:
+    revision = harness_revision()
+    if revision is None:
+        commit = "not recorded, not a git clone"
+    else:
+        commit = revision.commit + (", with uncommitted changes" if revision.modified else "")
+    lines = f"Harness commit: {commit}\n"
+    if model_build is not None:
+        return f"{lines}Model build: {model_build}\n"
+    if spec.provider == "local":
+        return f"{lines}Model build: not recorded, name it with --model-build\n"
+    return lines
+
+
+def preview_experiment(
+    spec: ExperimentSpec,
+    catalogue: PriceCatalogue | None = None,
+    *,
+    model_build: str | None = None,
+) -> str:
     """Check an LLM experiment without loading a key or writing results."""
     if spec.agent != "llm":
         raise ValueError("offline preflight is for llm experiments")
@@ -234,6 +270,7 @@ def preview_experiment(spec: ExperimentSpec, catalogue: PriceCatalogue | None = 
         f"Offline preflight: {spec.id}, {price.provider}/{price.model}, "
         f"{len(planned)} run{'s' if len(planned) != 1 else ''}.\n"
         f"{describe_price(price)}\n"
+        f"{_identity_lines(spec, model_build)}"
         "Prices may change or differ by account. Before running a paid test, "
         "verify the configured rates against your provider's current pricing for this model.\n"
         "Only --live contacts the selected provider."
@@ -250,8 +287,10 @@ def run_experiment(
     catalogue: PriceCatalogue | None = None,
     progress: Progress | None = None,
     base_url: str | None = None,
+    model_build: str | None = None,
 ) -> tuple[Outcome, ...]:
     """Expand, refuse an over-cap plan, then run every cell."""
+    model_build = _checked_build(spec, model_build)
     if spec.agent == "llm" and spec.provider == "local":
         if not base_url:
             raise ValueError("a local model base URL is required")
@@ -266,6 +305,7 @@ def run_experiment(
     index = EventIndex(root)
     budget = ExperimentBudget(per_run=RUN_LIMITS, experiment=EXPERIMENT_LIMITS)
     timer_clock = clock if clock is not None else SystemClock()
+    revision = harness_revision()
     outcomes: list[Outcome] = []
     total = len(planned)
     for number, run in enumerate(planned, start=1):
@@ -283,6 +323,8 @@ def run_experiment(
             base_url=base_url,
             transport=transport,
             clock=timer_clock,
+            revision=revision,
+            model_build=model_build,
         )
         outcomes.append(outcome)
         if progress is not None:
@@ -319,6 +361,7 @@ def run_experiment_file(
     provider: str | None = None,
     model: str | None = None,
     pricing: Path | None = None,
+    model_build: str | None = None,
 ) -> str:
     """Run a scripted experiment, or preview an LLM experiment unless live is set."""
     spec = ExperimentSpec.load(path).selected(provider=provider, model=model)
@@ -326,7 +369,7 @@ def run_experiment_file(
         raise ValueError("live must be an explicit boolean")
     prices = catalogue if catalogue is not None else PriceCatalogue.load_with_overlay(pricing)
     if spec.agent == "llm" and live is False:
-        return preview_experiment(spec, prices)
+        return preview_experiment(spec, prices, model_build=_checked_build(spec, model_build))
     api_key = None
     base_url = None
     if spec.agent == "llm":
@@ -345,6 +388,7 @@ def run_experiment_file(
             catalogue=prices,
             progress=_stderr_progress,
             base_url=base_url,
+            model_build=model_build,
         )
     except Exception as error:
         stopped = stopped_run(root, error, before=before)

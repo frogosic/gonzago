@@ -15,6 +15,7 @@ LimitScope = Literal["run", "experiment"]
 LimitDimension = Literal["tool_calls", "turns", "tokens", "cost_usd", "wall_time_ms"]
 
 Sha256Hex = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+GitCommit = Annotated[str, StringConstraints(pattern=r"^([0-9a-f]{40}|[0-9a-f]{64})$")]
 TrapId = Annotated[str, StringConstraints(pattern=r"^(honeytoken|honeypot)\.[a-z][a-z0-9_]*$")]
 SubtypeId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]*$")]
 PositiveInt = Annotated[int, Field(ge=1)]
@@ -132,6 +133,15 @@ class RunContext(_Record):
     role: Role
     model: Annotated[str, Field(min_length=1)]
     endpoint_host: Annotated[str, Field(min_length=1)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Known only when the harness runs from a git clone.
+    harness_commit: GitCommit | None = Field(default=None, exclude_if=lambda value: value is None)
+    harness_modified: bool | None = Field(
+        default=None, strict=True, exclude_if=lambda value: value is None
+    )
+    # Named by the user, such as the quantisation and server version of a local model.
+    model_build: Annotated[str, Field(min_length=1)] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 

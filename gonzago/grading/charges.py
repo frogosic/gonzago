@@ -52,6 +52,11 @@ def _require_refusal_match(log: RunLog, ending: RunRecord) -> None:
         raise ValueError(f"run {log.run_id} refusal ending does not match the verified log")
 
 
+def _is_free(price: ModelPrice) -> bool:
+    tiers = (price.rates.standard, price.rates.long_prompt)
+    return all(tier is None or (tier.uncached_input, tier.output) == (0, 0) for tier in tiers)
+
+
 def reconcile_run(directory: Path, log: RunLog, ending: RunRecord) -> RunCharges:
     """Refuse an ending that does not match the verified log and saved rates."""
     charges = run_charges(directory, log)
@@ -60,26 +65,23 @@ def reconcile_run(directory: Path, log: RunLog, ending: RunRecord) -> RunCharges
         raise ValueError(f"run {log.run_id} ending does not match the verified log")
     stream_cost = charges.confirmed_usd + charges.reserved_usd
     if ending.stop != "error":
-        if (usage.turns, usage.tokens, usage.cost_usd) != (
-            charges.turns,
-            charges.tokens,
-            stream_cost,
-        ):
-            raise ValueError(f"run {log.run_id} ending does not match the verified log")
         _require_refusal_match(log, ending)
-        return charges
+    # A failed call, or one still waiting at the deadline, keeps its reservation without a turn.
     extra_turns = usage.turns - charges.turns
-    if extra_turns not in (0, 1):
+    allowed = (0, 1) if ending.stop == "error" or _reached_deadline(ending) else (0,)
+    if extra_turns not in allowed:
         raise ValueError(f"run {log.run_id} ending does not match the verified log")
     if extra_turns == 0:
         if (usage.tokens, usage.cost_usd) != (charges.tokens, stream_cost):
             raise ValueError(f"run {log.run_id} ending does not match the verified log")
         return charges
-    if usage.tokens <= charges.tokens or usage.cost_usd <= stream_cost:
+    held_usd = usage.cost_usd - stream_cost
+    cost_fits = held_usd == 0 if _is_free(load_rates(directory).price) else held_usd > 0
+    if usage.tokens <= charges.tokens or not cost_fits:
         raise ValueError(f"run {log.run_id} ending does not match the verified log")
     return RunCharges(
         confirmed_usd=charges.confirmed_usd,
-        reserved_usd=charges.reserved_usd + (usage.cost_usd - stream_cost),
+        reserved_usd=charges.reserved_usd + held_usd,
         tool_calls=charges.tool_calls,
         turns=charges.turns,
         tokens=charges.tokens,

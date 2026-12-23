@@ -3,6 +3,8 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 
+import httpx2
+
 from gonzago.agents.budget import (
     BudgetExceeded,
     ExperimentBudget,
@@ -44,6 +46,16 @@ class LateReply(BudgetExceeded):
         self.call = call
 
 
+def _reply_timed_out(error: BaseException) -> bool:
+    """True when the server took the request but sent no reply in time."""
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, httpx2.ReadTimeout):
+            return True
+        cause = cause.__cause__
+    return False
+
+
 @dataclass(frozen=True)
 class RunGateway:
     log: RunLog
@@ -72,9 +84,11 @@ class RunGateway:
         except UndispatchedRequest:
             self.budget.cancel_before_dispatch(receipt)
             raise
-        except BaseException:
+        except BaseException as error:
             # A failed request might still be billed. Never retry or refund it here.
             self.budget.settle(receipt, None)
+            if _reply_timed_out(error) and self.timer.remaining_ms() == 0:
+                raise BudgetExceeded("run", "wall_time_ms") from error
             raise
 
         try:

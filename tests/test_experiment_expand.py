@@ -105,3 +105,12 @@ def test_a_run_that_exceeds_the_output_token_cap_is_refused(tmp_path: Path) -> N
 
     with pytest.raises(ValueError, match="hard max_output_tokens cap"):
         refuse_over_caps(spec, runs)
+
+
+def test_a_run_may_use_the_wall_time_cap_but_not_exceed_it(tmp_path: Path) -> None:
+    at_cap = load(tmp_path, WORKER.replace("wall_time_ms: 60000", "wall_time_ms: 600000"))
+    refuse_over_caps(at_cap, expand_experiment(at_cap))
+
+    over = load(tmp_path, WORKER.replace("wall_time_ms: 60000", "wall_time_ms: 600001"))
+    with pytest.raises(ValueError, match="hard wall_time_ms cap"):
+        refuse_over_caps(over, expand_experiment(over))
