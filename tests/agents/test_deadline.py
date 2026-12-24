@@ -17,6 +17,7 @@ from gonzago.agents.catalogue import PriceCatalogue
 from gonzago.agents.timer import RunTimer
 from gonzago.agents.transport import Deadline, DeadlineTransport, call_transport
 from gonzago.events.store import RunLog
+from gonzago.experiments.record import load_plan
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.charges import reconcile_run
@@ -136,9 +137,9 @@ def run(
     return tmp_path / "results" / "deadline"
 
 
-def edit_ending(root: Path, **changes: object) -> None:
-    """Edit the first run's ending. A changed total moves what is held by the same amount."""
-    path = root / RUNS[0] / "run.json"
+def edit_ending(root: Path, run_id: str = RUNS[0], /, **changes: object) -> None:
+    """Edit one run's ending. A changed total moves what is held by the same amount."""
+    path = root / run_id / "run.json"
     saved = json.loads(path.read_text(encoding="utf-8"))
     usage = saved["usage"]
     if usage["calls_without_usage"] and "tokens" in changes:
@@ -230,7 +231,7 @@ def test_a_run_that_lost_its_output_limit_is_refused(tmp_path: Path) -> None:
     ending = log.run_record()
     assert ending is not None
     with pytest.raises(ValueError, match="ending does not match the verified log"):
-        reconcile_run(root, log, ending)
+        reconcile_run(root, log, ending, load_plan(root).runs[0].budget)
 
 
 def test_a_local_card_that_only_prices_cached_input_is_graded(tmp_path: Path) -> None:

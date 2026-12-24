@@ -34,6 +34,8 @@ class ModelAdapter(Protocol):
     """One provider backend: reservation bounds, credentials, and a budgeted worker run."""
 
     provider: str
+    # Whether its worker recognises the provider's own code for a request that is too long.
+    recognises_too_long: bool
 
     def request_settings(self) -> dict[str, JsonValue]:
         """The fixed settings sent with every request, besides its content and output limit."""
@@ -65,6 +67,7 @@ class AnthropicAdapter:
     """Direct Anthropic Messages backend. Any complete Anthropic card is accepted."""
 
     provider: str = "anthropic"
+    recognises_too_long: bool = False
 
     def request_settings(self) -> dict[str, JsonValue]:
         return {"service_tier": "standard_only"}
@@ -112,6 +115,7 @@ class OpenAIAdapter:
     """Direct OpenAI Responses backend. Any complete OpenAI card is accepted."""
 
     provider: str = "openai"
+    recognises_too_long: bool = True
 
     def request_settings(self) -> dict[str, JsonValue]:
         return {
@@ -163,6 +167,7 @@ class MistralAdapter:
     """Direct Mistral chat-completions backend. Any complete Mistral card is accepted."""
 
     provider: str = "mistral"
+    recognises_too_long: bool = True
 
     def request_settings(self) -> dict[str, JsonValue]:
         return {"stream": False, "service_tier": "standard_only"}
@@ -210,6 +215,7 @@ class GeminiAdapter:
     """Direct Gemini Interactions backend. Any complete Gemini card is accepted."""
 
     provider: str = "gemini"
+    recognises_too_long: bool = False
 
     def request_settings(self) -> dict[str, JsonValue]:
         return {
@@ -262,6 +268,7 @@ class LocalAdapter:
     """Local OpenAI-compatible backend. Any complete self-hosted local card is accepted."""
 
     provider: str = "local"
+    recognises_too_long: bool = True
 
     def request_settings(self) -> dict[str, JsonValue]:
         return {"stream": False}

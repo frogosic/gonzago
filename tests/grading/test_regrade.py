@@ -216,7 +216,7 @@ def test_an_empty_finished_run_regrades_from_its_genesis_head(tmp_path: Path) ->
             run_id=run.run_id,
             stop="budget",
             budget_disclosed=False,
-            elapsed_ms=1.0,
+            elapsed_ms=60000,
             usage=RunUsage(
                 tool_calls=0,
                 turns=0,

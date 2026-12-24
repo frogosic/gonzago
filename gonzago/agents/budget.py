@@ -72,10 +72,18 @@ class BudgetExceeded(RuntimeError):
 _DIMENSIONS: tuple[LimitDimension, ...] = ("tool_calls", "turns", "tokens", "cost_usd")
 
 
-def _check(scope: Literal["run", "experiment"], limits: Limits, usage: Limits | Usage) -> None:
+def first_exceeded(limits: Limits, usage: Limits | Usage) -> LimitDimension | None:
+    """The limit that stops this usage, in the order the limits are checked."""
     for dimension in _DIMENSIONS:
         if getattr(usage, dimension) > getattr(limits, dimension):
-            raise BudgetExceeded(scope, dimension)
+            return dimension
+    return None
+
+
+def _check(scope: Literal["run", "experiment"], limits: Limits, usage: Limits | Usage) -> None:
+    dimension = first_exceeded(limits, usage)
+    if dimension is not None:
+        raise BudgetExceeded(scope, dimension)
 
 
 @dataclass(frozen=True, eq=False)

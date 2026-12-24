@@ -11,6 +11,7 @@ from gonzago.agents.catalogue import PriceCatalogue
 from gonzago.events.schema import ModelTurn, RunRecord
 from gonzago.events.store import RunLog
 from gonzago.experiments.runner import run_experiment
+from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.charges import reconcile_ending
 from gonzago.grading.regrade import regrade_experiment, regrade_run
 from gonzago.grading.view import experiment_cost
@@ -164,7 +165,13 @@ def cut_off(provider: str) -> Reply:
     return 200, body
 
 
-def play(tmp_path: Path, provider: str, *replies: Reply, late_from: int | None = None) -> Path:
+def play(
+    tmp_path: Path,
+    provider: str,
+    *replies: Reply,
+    late_from: int | None = None,
+    spec: ExperimentSpec | None = None,
+) -> Path:
     """Run both arms, giving each run the same replies in order. No other request may be sent."""
     clock = SkippingClock()
     waiting = [*enumerate(replies)] * len(RUNS)
@@ -178,7 +185,7 @@ def play(tmp_path: Path, provider: str, *replies: Reply, late_from: int | None =
         return httpx2.Response(status, json=body)
 
     run_experiment(
-        load(tmp_path, provider),
+        load(tmp_path, provider) if spec is None else spec,
         tmp_path / "results",
         api_key=KEY,
         base_url=BASE if provider == "local" else None,

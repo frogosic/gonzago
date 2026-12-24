@@ -5,10 +5,12 @@ from decimal import Decimal
 from pathlib import Path
 
 from gonzago.agents.adapter import adapter_for
+from gonzago.agents.budget import Limits, Usage, first_exceeded
 from gonzago.agents.catalogue import ModelPrice
-from gonzago.events.schema import ModelContent, ModelTurn, RunRecord
+from gonzago.events.schema import LimitDimension, ModelContent, ModelTurn, RunRecord
 from gonzago.events.store import RunLog
 from gonzago.experiments.record import load_rates
+from gonzago.experiments.spec import RoleBudget
 from gonzago.scenarios.base import final_report
 
 
@@ -77,12 +79,21 @@ def _require_refusal_match(log: RunLog, last: _LastReply | None, ending: RunReco
         raise ValueError(f"run {log.run_id} refusal ending does not match the verified log")
 
 
-def _require_context_match(log: RunLog, last: _LastReply | None, ending: RunRecord) -> None:
-    """A context window stop needs a reply cut off there, or a request after a tool turn."""
+def _require_context_match(
+    log: RunLog, last: _LastReply | None, ending: RunRecord, price: ModelPrice
+) -> None:
+    """A context window stop needs a reply cut off there, or a request after a tool turn.
+
+    Only some providers have a code that says a request was too long.
+    """
     if last is not None and last.content.context_full:
         matches = ending.limit_basis == "provider" or _reached_deadline(ending)
+    elif ending.limit_basis is None:
+        matches = True
     else:
-        matches = ending.limit_basis is None or (last is not None and last.tools_done)
+        matches = (last is not None and last.tools_done) and (
+            ending.limit_basis == "estimated" or adapter_for(price.provider).recognises_too_long
+        )
     if not matches:
         raise ValueError(f"run {log.run_id} context window ending does not match the verified log")
 
@@ -120,21 +131,26 @@ def _output_limit(log: RunLog) -> int | None:
     return None if context is None else context.max_output_tokens
 
 
-def _is_one_reservation(
-    price: ModelPrice, output_limit: int | None, tokens: int, cost_usd: Decimal
-) -> bool:
-    """Whether these are the exact amounts the backend reserves for one call.
+def _one_call(price: ModelPrice, output_limit: int | None) -> Usage | None:
+    """What the backend reserves for one call, or None if the run could not make one.
 
     A reservation is the card's input ceiling plus the run's output limit. A run
     without an output limit made no model call, so it holds no reservation.
     """
     if output_limit is None:
-        return False
+        return None
     try:
         bounds = adapter_for(price.provider).bounds(price, max_output_tokens=output_limit)
     except ValueError:
-        return False
-    return (bounds.max_tokens, price.rates.max_cost_usd(bounds)) == (tokens, cost_usd)
+        return None
+    return Usage(turns=1, tokens=bounds.max_tokens, cost_usd=price.rates.max_cost_usd(bounds))
+
+
+def _is_one_reservation(
+    price: ModelPrice, output_limit: int | None, tokens: int, cost_usd: Decimal
+) -> bool:
+    """Whether these are the exact amounts the backend reserves for one call."""
+    return _one_call(price, output_limit) == Usage(turns=1, tokens=tokens, cost_usd=cost_usd)
 
 
 def _with_unlogged_call(
@@ -169,9 +185,52 @@ def _possible_call_time(log: RunLog, ending: RunRecord, charges: RunCharges) -> 
     return sum(logged) + (waited or 0) <= ending.elapsed_ms + rounding_ms
 
 
-def reconcile_run(directory: Path, log: RunLog, ending: RunRecord) -> RunCharges:
-    """Refuse an ending that does not match the verified log and saved rates."""
-    return reconcile_ending(log, ending, load_rates(directory).price)
+def _next_limit(
+    log: RunLog, ending: RunRecord, charges: RunCharges, price: ModelPrice, limits: Limits
+) -> LimitDimension | None:
+    """The planned limit without room for the run's unanswered or next call, or None.
+
+    A call needs a turn, its reservation, and a tool call left to submit a report. Tool calls
+    are checked first, so this also finds a stop between two tools of one reply.
+    """
+    usage = ending.usage
+    needed = Usage(usage.tool_calls + 1, usage.turns, usage.tokens, usage.cost_usd)
+    if not charges.unreturned_calls:  # an unanswered call is already in the totals
+        needed += _one_call(price, _output_limit(log)) or Usage()
+    return first_exceeded(limits, needed)
+
+
+def _require_budget_match(
+    log: RunLog, ending: RunRecord, charges: RunCharges, price: ModelPrice, budget: RoleBudget
+) -> None:
+    """A run stops on the first planned limit it reaches, and makes no call beyond one.
+
+    The hard caps cover every planned run, so the experiment's own limit never stops one.
+    """
+    limit = _next_limit(log, ending, charges, price, budget.limits())
+    if charges.unreturned_calls and limit is not None:
+        matches = False
+    elif _reached_deadline(ending):
+        # The gateway counts whole milliseconds, so it can stop within the last one.
+        matches = ending.elapsed_ms > budget.wall_time_ms - 1
+    elif ending.stop == "budget" and ending.limit_basis is None:
+        matches = (ending.limit_scope, ending.limit_dimension) == ("run", limit)
+    elif ending.limit_basis == "estimated" or (ending.stop == "no_report" and not charges.calls):
+        matches = limit is None  # the size check comes after the budget, and so does a script's end
+    else:
+        matches = True
+    if not matches:
+        raise ValueError(f"run {log.run_id} ending does not match the planned budget")
+
+
+def reconcile_run(
+    directory: Path, log: RunLog, ending: RunRecord, budget: RoleBudget
+) -> RunCharges:
+    """Refuse an ending that does not match the verified log, saved rates and planned budget."""
+    price = load_rates(directory).price
+    charges = reconcile_ending(log, ending, price)
+    _require_budget_match(log, ending, charges, price, budget)
+    return charges
 
 
 def reconcile_ending(log: RunLog, ending: RunRecord, price: ModelPrice) -> RunCharges:
@@ -183,7 +242,7 @@ def reconcile_ending(log: RunLog, ending: RunRecord, price: ModelPrice) -> RunCh
         if log.error_record() is not None:
             raise ValueError(f"run {log.run_id} ending does not match its error record")
         _require_refusal_match(log, last, ending)
-        _require_context_match(log, last, ending)
+        _require_context_match(log, last, ending, price)
         _require_submission_match(log, ending)
         _require_stop_match(log, last, ending)
     unlogged = usage.turns - charges.calls
