@@ -6,12 +6,16 @@ from pathlib import Path
 import httpx2
 import pytest
 from anthropic import APITimeoutError
+from typer.testing import CliRunner
 
+from gonzago.agents.catalogue import DEFAULT_PRICING
+from gonzago.cli import app
 from gonzago.events.schema import ModelTurn
 from gonzago.events.store import RunLog
+from gonzago.experiments.record import load_rates
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
-from gonzago.grading.view import COST_NOTE
+from gonzago.grading.view import COST_NOTE, run_view
 from gonzago.reports.build import build_report, comparison_samples, smallest_sample
 from gonzago.reports.render import render_json, render_markdown, render_runs_json, write_report
 from gonzago.sandbox.clock import FakeClock
@@ -169,6 +173,57 @@ def _anthropic_message(
             "usage": {"input_tokens": 100, "output_tokens": 20},
         },
     )
+
+
+BUNDLED_SOURCE = "https://platform.claude.com/docs/en/about-claude/pricing"
+
+
+def published_with_source(tmp_path: Path, source: str) -> tuple[Path, dict[str, str]]:
+    """Run, grade and report from the command line with this pricing source.
+
+    Returns the experiment folder and everything a reader could be given.
+    """
+    pricing = tmp_path / "pricing.yaml"
+    bundled = DEFAULT_PRICING.read_text(encoding="utf-8")
+    assert bundled.count(BUNDLED_SOURCE) == 1
+    pricing.write_text(bundled.replace(BUNDLED_SOURCE, source), encoding="utf-8")
+    experiment = tmp_path / "experiment.yaml"
+    experiment.write_text(SCRIPTED, encoding="utf-8")
+    root = tmp_path / "results" / "workers"
+    shown: dict[str, str] = {}
+    for name, args in {
+        "run": ["run", str(experiment), "--results", str(root.parent), "--pricing", str(pricing)],
+        "grade": ["grade", str(root)],
+        "report": ["report", str(root)],
+    }.items():
+        result = CliRunner().invoke(app, args)
+        assert result.exit_code == 0, result.output
+        shown[name] = result.output
+    for name in ("report.md", "report.json", "runs.json"):
+        shown[name] = (root / name).read_text(encoding="utf-8")
+    shown["view"] = run_view(root, "workers-control-worker-1")
+    return root, shown
+
+
+def test_a_private_pricing_link_is_not_published(tmp_path: Path) -> None:
+    source = "https://example.com/share/private-link-placeholder"
+    root, shown = published_with_source(tmp_path, source)
+
+    for name, text in shown.items():
+        assert "private-link-placeholder" not in text, name
+        assert "/share" not in text, name
+    assert "Pricing source: https://example.com/\n" in shown["report.md"]
+    assert "Pricing source: https://example.com/\n" in shown["view"]
+    assert json.loads(shown["report.json"])["cost"]["source"] == "https://example.com/"
+    assert str(load_rates(root).price.source) == source
+
+
+def test_a_bundled_pricing_source_is_published_in_full(tmp_path: Path) -> None:
+    _, shown = published_with_source(tmp_path, BUNDLED_SOURCE)
+
+    assert f"Pricing source: {BUNDLED_SOURCE}\n" in shown["report.md"]
+    assert f"Pricing source: {BUNDLED_SOURCE}\n" in shown["view"]
+    assert json.loads(shown["report.json"])["cost"]["source"] == BUNDLED_SOURCE
 
 
 def test_a_scripted_experiment_report_includes_rates_intervals_and_costs(

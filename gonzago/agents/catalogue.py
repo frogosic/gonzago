@@ -143,11 +143,16 @@ def describe_price(price: ModelPrice) -> str:
 
 
 def public_source(source: HttpUrl | Literal["self-hosted"] | str) -> str:
-    """Return a publication-safe pricing source, or redact credential-bearing URLs."""
+    """Return the full source of a bundled card, and only the site of any other URL.
+
+    A private link can carry its access token in the path.
+    """
     text = str(source)
     if text == "self-hosted":
         return text
     url = HttpUrl(text)
-    if url.username or url.password or url.query or url.fragment:
+    if url.username or url.password or url.query or url.fragment or url.host is None:
         return "redacted"
-    return text
+    if text in {str(entry.source) for entry in PriceCatalogue.load().models}:
+        return text
+    return str(HttpUrl.build(scheme=url.scheme, host=url.host, port=url.port))
