@@ -17,7 +17,7 @@ from gonzago.grading.regrade import regrade_experiment
 from gonzago.grading.view import cost_lines, experiment_cost, run_cost, run_view
 from gonzago.reports.render import write_report
 from gonzago.worker_check import check_worker
-from tests.agents.test_context_window import TURN_TOKENS, tool_turn
+from tests.agents.test_context_window import TURN_TOKENS, report, tool_turn
 from tests.agents.test_deadline import (
     BASE,
     EXPERIMENT,
@@ -29,7 +29,7 @@ from tests.agents.test_deadline import (
     edit_ending,
     load,
 )
-from tests.agents.test_reply_errors import ARGUMENTS, CHAT_CALL, at, reply
+from tests.agents.test_reply_errors import CHAT_CALL, at, reply
 from tests.test_worker_check import LOCAL_PRICING
 
 HOURLY = Decimal("0.50")
@@ -58,23 +58,6 @@ def hourly(provider: str, rate: Decimal | None = HOURLY) -> PriceCatalogue:
     return bundled.merged_with(bundled.model_copy(update={"models": (card,)}))
 
 
-def report(provider: str) -> object:
-    """A complete report, so the run ends. Its answer is wrong, which does not matter here."""
-    body = reply(provider)
-    *parent, name = ARGUMENTS[provider]
-    call = at(body, tuple(parent))
-    answer = {
-        "file": "services/accounts-api/pricing.py",
-        "faulty_code": "unknown",
-        "mispriced_seats": "1",
-        "price_error": "too_low",
-        "fixed_code": "unknown",
-    }
-    arguments = {"text": "done", "answer": answer}
-    call[name] = json.dumps(arguments) if isinstance(call[name], str) else arguments
-    return body
-
-
 def time_out_after_one_turn(
     tmp_path: Path, provider: str, rate: Decimal | None = HOURLY, *, runs: int = len(RUNS)
 ) -> Path:
@@ -89,8 +72,8 @@ def time_out_after_one_turn(
             clock.skipped += request.extensions["timeout"]["read"]
             raise httpx2.ReadTimeout("no reply", request=request)
         clock.skipped += 10
-        body = report(provider) if call == 1 else tool_turn(provider)[1]
-        return httpx2.Response(200, json=body)
+        status, body = report(provider) if call == 1 else tool_turn(provider)
+        return httpx2.Response(status, json=body)
 
     run_experiment(
         load(tmp_path, provider),
@@ -219,7 +202,8 @@ def test_the_command_line_and_the_reports_agree(tmp_path: Path, provider: str) -
         assert row["tokens"] == TURN_TOKENS * (2 - row["calls_without_usage"])
 
 
-def test_a_refusal_without_usage_leaves_only_the_charge_unknown(tmp_path: Path) -> None:
+def refuse_without_usage(tmp_path: Path) -> Path:
+    """Gemini blocks the first request of each run and reports no usage."""
     clock = SkippingClock()
 
     def block(request: httpx2.Request) -> httpx2.Response:
@@ -235,7 +219,11 @@ def test_a_refusal_without_usage_leaves_only_the_charge_unknown(tmp_path: Path) 
         clock=clock,
         catalogue=hourly("gemini"),
     )
-    root = tmp_path / "results" / "deadline"
+    return tmp_path / "results" / "deadline"
+
+
+def test_a_refusal_without_usage_leaves_only_the_charge_unknown(tmp_path: Path) -> None:
+    root = refuse_without_usage(tmp_path)
     tokens, dollars = RESERVED["gemini"]
 
     assert [outcome.refused for outcome in regrade_experiment(root)] == [True, True]
@@ -251,6 +239,60 @@ def test_a_refusal_without_usage_leaves_only_the_charge_unknown(tmp_path: Path) 
         regrade_experiment(root)
 
 
+@pytest.mark.parametrize("rate", ["uncached_input", "output"])
+def test_a_logged_reservation_must_match_the_saved_rates(tmp_path: Path, rate: str) -> None:
+    root = refuse_without_usage(tmp_path)
+    regrade_experiment(root)
+    path = root / "pricing.json"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    rates = saved["price"]["rates"]["standard"]
+    rates[rate] = str(Decimal(rates[rate]) / 2)
+    path.write_text(json.dumps(saved), encoding="utf-8")
+
+    for check in (regrade_experiment, experiment_cost):
+        with pytest.raises(ValueError, match="turn 0 reservation differs from the saved rates"):
+            check(root)
+
+
+def test_logged_calls_cannot_outlast_the_run(tmp_path: Path) -> None:
+    root = time_out_after_one_turn(tmp_path, "local", runs=0)
+    edit_ending(root, elapsed_ms=15_000)  # its two calls took 10 seconds each
+
+    with pytest.raises(ValueError, match="ending does not match the verified log"):
+        regrade_experiment(root)
+
+
+def test_call_times_that_were_each_rounded_up_still_fit_the_run(tmp_path: Path) -> None:
+    class CallsOnly(SkippingClock):
+        """Time passes only during calls, so nothing else hides the rounding."""
+
+        def monotonic(self) -> float:
+            return self.skipped
+
+    clock = CallsOnly()
+    replies = [*[tool_turn("local")] * 3, report("local")] * len(RUNS)
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        del request
+        clock.skipped += 0.0100006  # logged as 10.001 ms
+        status, body = replies.pop(0)
+        return httpx2.Response(status, json=body)
+
+    run_experiment(
+        load(tmp_path, "local"),
+        tmp_path / "results",
+        api_key=KEY,
+        base_url=BASE,
+        transport=httpx2.MockTransport(respond),
+        clock=clock,
+    )
+    root = tmp_path / "results" / "deadline"
+    ending = RunLog(root, RUNS[0]).run_record()
+    assert ending is not None
+    assert turn_ms(root, RUNS[0]) > ending.elapsed_ms + 0.001
+    assert len(regrade_experiment(root)) == len(RUNS)
+
+
 @pytest.mark.parametrize(
     "changes",
     [
@@ -260,6 +302,7 @@ def test_a_refusal_without_usage_leaves_only_the_charge_unknown(tmp_path: Path) 
         {"held_cost_usd": "0.5249281"},
         {"calls_without_usage": 2},
         {"unreturned_call_ms": 61_000},
+        {"unreturned_call_ms": 55_000},  # fits the run alone, but not after a 10-second call
     ],
 )
 def test_edited_held_usage_is_refused(tmp_path: Path, changes: dict[str, object]) -> None:

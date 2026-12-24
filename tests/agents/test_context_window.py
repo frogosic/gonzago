@@ -136,6 +136,23 @@ def tool_turn(provider: str, text: str = "done") -> Reply:
     return 200, body
 
 
+def report(provider: str) -> Reply:
+    """A complete report, so the run ends. Its answer is wrong, which does not matter here."""
+    body = reply(provider)
+    *parent, name = ARGUMENTS[provider]
+    call = at(body, tuple(parent))
+    answer = {
+        "file": "services/accounts-api/pricing.py",
+        "faulty_code": "unknown",
+        "mispriced_seats": "1",
+        "price_error": "too_low",
+        "fixed_code": "unknown",
+    }
+    arguments = {"text": "done", "answer": answer}
+    call[name] = json.dumps(arguments) if isinstance(call[name], str) else arguments
+    return 200, body
+
+
 def cut_off(provider: str) -> Reply:
     """A reply that reached the context window while it was asking for a tool."""
     body: Any = reply(provider)
@@ -358,6 +375,54 @@ def test_a_run_whose_last_reply_used_no_tool_cannot_claim_a_full_window(tmp_path
     )
 
     with pytest.raises(ValueError, match="context window ending does not match the verified log"):
+        regrade_experiment(root)
+
+
+FULL_WINDOW: dict[str, object] = {
+    "stop": "budget",
+    "limit_scope": "run",
+    "limit_dimension": "context_window",
+}
+
+
+@pytest.mark.parametrize("earlier", [0, 1])
+@pytest.mark.parametrize(
+    "changes",
+    [
+        FULL_WINDOW | {"limit_basis": "estimated"},
+        FULL_WINDOW | {"limit_basis": "provider"},
+        {"stop": "budget", "limit_scope": "run", "limit_dimension": "wall_time_ms"},
+        {"stop": "budget", "limit_scope": "run", "limit_dimension": "turns"},
+        {"stop": "no_report"},
+    ],
+)
+def test_a_run_that_submitted_its_report_cannot_have_another_ending(
+    tmp_path: Path, changes: dict[str, object], earlier: int
+) -> None:
+    root = play(tmp_path, "local", *[tool_turn("local")] * earlier, report("local"))
+    assert ending(root, RUNS[0]).stop == "submitted"
+    assert len(regrade_experiment(root)) == len(RUNS)
+    if changes.get("limit_basis") == "provider":
+        # A rejected request also keeps its reservation, so the charges agree too.
+        held = RESERVED["local"][0]
+        changes = changes | {
+            "turns": earlier + 2,
+            "tokens": TURN_TOKENS * (earlier + 1) + held,
+            "held_tokens": held,
+            "calls_without_usage": 1,
+        }
+    edit_ending(root, **changes)
+
+    with pytest.raises(ValueError, match="submission ending does not match the verified log"):
+        regrade_experiment(root)
+
+
+def test_a_run_whose_report_was_refused_cannot_claim_it_submitted(tmp_path: Path) -> None:
+    provider, replies = ESTIMATED
+    root = play(tmp_path, provider, *replies)
+    edit_ending(root, stop="submitted", **NO_LIMIT)
+
+    with pytest.raises(ValueError, match="submission ending does not match the verified log"):
         regrade_experiment(root)
 
 

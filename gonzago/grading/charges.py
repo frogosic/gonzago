@@ -9,6 +9,7 @@ from gonzago.agents.catalogue import ModelPrice
 from gonzago.events.schema import ModelContent, ModelTurn, RunRecord
 from gonzago.events.store import RunLog
 from gonzago.experiments.record import load_rates
+from gonzago.scenarios.base import final_report
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,12 @@ def _reached_deadline(ending: RunRecord) -> bool:
         "run",
         "wall_time_ms",
     )
+
+
+def _require_submission_match(log: RunLog, ending: RunRecord) -> None:
+    """A run ends as submitted exactly when a report is accepted, which stops it at once."""
+    if (final_report(log) is not None) != (ending.stop == "submitted"):
+        raise ValueError(f"run {log.run_id} submission ending does not match the verified log")
 
 
 def _require_refusal_match(log: RunLog, last: ModelContent | None, ending: RunRecord) -> None:
@@ -69,6 +76,11 @@ def _unlogged_calls(last: ModelContent | None, ending: RunRecord) -> tuple[int, 
     return (0,)
 
 
+def _output_limit(log: RunLog) -> int | None:
+    context = log.context()
+    return None if context is None else context.max_output_tokens
+
+
 def _is_one_reservation(
     price: ModelPrice, output_limit: int | None, tokens: int, cost_usd: Decimal
 ) -> bool:
@@ -93,9 +105,7 @@ def _with_unlogged_call(
     usage = ending.usage
     held_usd = usage.cost_usd - logged.confirmed_usd - logged.reserved_usd
     held_tokens = usage.tokens - logged.confirmed_tokens - logged.reserved_tokens
-    context = log.context()
-    output_limit = None if context is None else context.max_output_tokens
-    if not _is_one_reservation(price, output_limit, held_tokens, held_usd):
+    if not _is_one_reservation(price, _output_limit(log), held_tokens, held_usd):
         raise ValueError(f"run {log.run_id} ending does not match the verified log")
     return replace(
         logged,
@@ -107,13 +117,17 @@ def _with_unlogged_call(
     )
 
 
-def _possible_call_time(ending: RunRecord, charges: RunCharges) -> bool:
-    """Only a call without a usable reply has this time, and it fits within the run's."""
+def _possible_call_time(log: RunLog, ending: RunRecord, charges: RunCharges) -> bool:
+    """Calls run one after another, so together they fit within the run's time.
+
+    Only a call without a usable reply has its time in the ending.
+    """
     waited = ending.usage.unreturned_call_ms
-    if waited is None:
-        return True
-    rounding_ms = 0.001
-    return charges.unreturned_calls == 1 and waited <= ending.elapsed_ms + rounding_ms
+    if waited is not None and charges.unreturned_calls != 1:
+        return False
+    logged = [entry.duration_ms for entry in log.read_entries() if isinstance(entry, ModelTurn)]
+    rounding_ms = 0.001 * (len(logged) + 1)  # each call's time is rounded on its own
+    return sum(logged) + (waited or 0) <= ending.elapsed_ms + rounding_ms
 
 
 def reconcile_run(directory: Path, log: RunLog, ending: RunRecord) -> RunCharges:
@@ -129,6 +143,7 @@ def reconcile_ending(log: RunLog, ending: RunRecord, price: ModelPrice) -> RunCh
     if ending.stop != "error":
         _require_refusal_match(log, last, ending)
         _require_context_match(log, last, ending)
+        _require_submission_match(log, ending)
     unlogged = usage.turns - charges.calls
     if unlogged not in _unlogged_calls(last, ending):
         raise ValueError(f"run {log.run_id} ending does not match the verified log")
@@ -150,7 +165,7 @@ def reconcile_ending(log: RunLog, ending: RunRecord, price: ModelPrice) -> RunCh
         charges.reserved_usd,
         charges.calls_without_usage,
     )
-    if recorded != expected or not _possible_call_time(ending, charges):
+    if recorded != expected or not _possible_call_time(log, ending, charges):
         raise ValueError(f"run {log.run_id} ending does not match the verified log")
     return charges
 
@@ -166,6 +181,13 @@ def _charges_from_log(log: RunLog, price: ModelPrice) -> RunCharges:
                 )
             calls += 1
             if entry.charge_is_reservation:
+                if not _is_one_reservation(
+                    price, _output_limit(log), entry.charged_tokens, entry.cost_usd
+                ):
+                    raise ValueError(
+                        f"run {log.run_id} turn {entry.turn} reservation differs from the "
+                        "saved rates"
+                    )
                 without_usage += 1
                 reserved_tokens += entry.charged_tokens
                 reserved += entry.cost_usd
