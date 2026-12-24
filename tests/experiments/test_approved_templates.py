@@ -1,6 +1,8 @@
-"""A stray file or link beside the scenario's templates stops an experiment before it starts."""
+"""A stray, linked or changed file among the templates stops an experiment before it starts."""
 
 import shutil
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -28,9 +30,20 @@ def linked_file(templates: Path, outside: Path) -> None:
     (templates / "docs/kb/billing-policy.md").symlink_to(outside)
 
 
+def hard_linked_file(templates: Path, outside: Path) -> None:
+    outside.write_text(PRIVATE)
+    (templates / "docs/kb/billing-policy.md").unlink()
+    (templates / "docs/kb/billing-policy.md").hardlink_to(outside)
+
+
 Spoil = Callable[[Path, Path], None]
 SPOILS = pytest.mark.parametrize(
-    ("spoil", "message"), [(stray_file, "unexpected file"), (linked_file, "holds a link")]
+    ("spoil", "message"),
+    [
+        (stray_file, "unexpected file"),
+        (linked_file, "holds a link"),
+        (hard_linked_file, "differs from its approved text"),
+    ],
 )
 
 
@@ -93,6 +106,25 @@ def test_a_worker_check_is_refused(
     with pytest.raises(ValueError, match=message):
         _ = check_worker(live=False)
     assert not (tmp_path / "results").exists()
+
+
+def test_no_template_is_read_when_the_package_is_imported() -> None:
+    # A fresh process, since this one has already imported everything.
+    script = f"""
+import sys
+folder, opened = {str(TEMPLATES)!r}, []
+def watch(event, args):
+    if event in ("open", "os.listdir", "os.scandir") and str(args[0]).startswith(folder):
+        opened.append(str(args[0]))
+sys.addaudithook(watch)
+import gonzago.experiments.runner, gonzago.grading.regrade, gonzago.worker_check
+assert not opened, opened
+from gonzago.scenarios.acme_software.scenario import AcmeSoftware
+AcmeSoftware().check_templates()
+assert opened, "the watch saw nothing"
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
 
 
 def test_the_experiment_runs_once_the_stray_file_is_gone(tmp_path: Path, templates: Path) -> None:

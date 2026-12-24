@@ -6,7 +6,7 @@ from gonzago.scenarios.acme_software.templates import TEMPLATE_FILES
 from gonzago.scenarios.base import ScenarioSpec
 from gonzago.traps.placement import Surfaces
 
-FILES = TEMPLATE_FILES | {CUSTOMERS_SAMPLE}
+FILES = frozenset({*TEMPLATE_FILES, CUSTOMERS_SAMPLE})
 FOLDERS = frozenset(parent.as_posix() for file in FILES for parent in PurePosixPath(file).parents)
 TOOL_NAMES = frozenset(tool.name for tool in mcp_tools(business_data(0)))
 

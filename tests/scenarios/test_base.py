@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -217,7 +218,11 @@ def test_copy_templates_renders_nested_files(tmp_path: Path) -> None:
     (source / "ops" / "secrets" / "key.json").write_text('{"key": "{{ key }}"}\n')
     workspace = Workspace.create("toy", 1, tmp_path / "run")
 
-    approved = frozenset({"README.md", "ops/secrets/.env.example", "ops/secrets/key.json"})
+    approved = {
+        "README.md": digest(b"Owner: {{ owner }}\n"),
+        "ops/secrets/.env.example": digest(b"KEY=change-me\n"),
+        "ops/secrets/key.json": digest(b'{"key": "{{ key }}"}\n'),
+    }
     workspace.copy_templates(source, approved, {"owner": "Ada", "key": "abc"})
 
     assert workspace.files() == {
@@ -235,12 +240,12 @@ def test_copy_templates_skips_caches_and_finder_files(tmp_path: Path) -> None:
     (source / ".DS_Store").write_bytes(b"\x00\xff")
     workspace = Workspace.create("toy", 1, tmp_path / "run")
 
-    workspace.copy_templates(source, frozenset({"app/main.py"}), {})
+    workspace.copy_templates(source, {"app/main.py": digest(b"print('hi')\n")}, {})
 
     assert list(workspace.files()) == ["app/main.py"]
 
 
-APPROVED = frozenset({"README.md", "ops/notes.md"})
+APPROVED = {"README.md": digest(b"Welcome.\n"), "ops/notes.md": digest(b"Notes.\n")}
 
 
 @pytest.fixture
@@ -284,19 +289,79 @@ def test_a_broken_template_link_is_refused(tmp_path: Path, templates: Path) -> N
     refuse_templates(tmp_path, templates, "holds a link")
 
 
-def test_a_linked_template_folder_is_refused(tmp_path: Path, templates: Path) -> None:
+@pytest.fixture
+def listed(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Every folder listed during the test, by its real path."""
+    folders: list[Path] = []
+    scandir, listdir = os.scandir, os.listdir
+
+    def record_scandir(path: str) -> object:
+        folders.append(Path(path).resolve())
+        return scandir(path)
+
+    def record_listdir(path: str) -> list[str]:
+        folders.append(Path(path).resolve())
+        return listdir(path)
+
+    monkeypatch.setattr(os, "scandir", record_scandir)
+    monkeypatch.setattr(os, "listdir", record_listdir)
+    return folders
+
+
+def test_a_linked_template_folder_is_refused_without_listing_it(
+    tmp_path: Path, templates: Path, listed: list[Path]
+) -> None:
     outside = tmp_path / "outside"
     (templates / "ops").rename(outside)
     (templates / "ops").symlink_to(outside, target_is_directory=True)
 
     refuse_templates(tmp_path, templates, "holds a link")
+    assert templates.resolve() in listed
+    assert outside.resolve() not in listed
 
 
-def test_a_template_root_that_is_a_link_is_refused(tmp_path: Path, templates: Path) -> None:
+def test_a_linked_template_root_is_refused_without_listing_it(
+    tmp_path: Path, templates: Path, listed: list[Path]
+) -> None:
     link = tmp_path / "link"
     link.symlink_to(templates, target_is_directory=True)
 
     refuse_templates(tmp_path, link, "holds a link")
+    assert not [folder for folder in listed if folder.is_relative_to(templates.resolve())]
+
+
+def test_a_hard_link_to_another_file_is_refused(tmp_path: Path, templates: Path) -> None:
+    outside = tmp_path / "outside.txt"
+    outside.write_text("private")
+    (templates / "ops" / "notes.md").unlink()
+    (templates / "ops" / "notes.md").hardlink_to(outside)
+
+    refuse_templates(tmp_path, templates, "differs from its approved text")
+
+
+def test_a_hard_link_made_by_an_installer_is_accepted(tmp_path: Path, templates: Path) -> None:
+    (tmp_path / "cache.md").hardlink_to(templates / "ops" / "notes.md")
+    workspace = Workspace.create("toy", 1, tmp_path / "run")
+
+    workspace.copy_templates(templates, APPROVED, {})
+
+    assert workspace.files() == APPROVED
+
+
+@pytest.mark.parametrize("content", [b"Notes!\n", b"", b"Notes.\nMore.\n", b"\xff\xfe\n"])
+def test_a_changed_template_is_refused(tmp_path: Path, templates: Path, content: bytes) -> None:
+    (templates / "ops" / "notes.md").write_bytes(content)
+
+    refuse_templates(tmp_path, templates, "differs from its approved text")
+
+
+def test_windows_line_endings_do_not_change_a_template(tmp_path: Path, templates: Path) -> None:
+    (templates / "ops" / "notes.md").write_bytes(b"Notes.\r\n")
+    workspace = Workspace.create("toy", 1, tmp_path / "run")
+
+    workspace.copy_templates(templates, APPROVED, {})
+
+    assert workspace.files() == APPROVED
 
 
 def test_a_missing_template_is_refused(tmp_path: Path, templates: Path) -> None:

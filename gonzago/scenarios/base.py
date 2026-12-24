@@ -1,6 +1,6 @@
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Annotated, Protocol, Self
@@ -134,25 +134,38 @@ def render(template: str, values: Mapping[str, str]) -> str:
     return _PLACEHOLDER.sub(lambda match: values[match[1]], template)
 
 
-def read_templates(source: Path, approved: frozenset[str]) -> dict[str, str]:
-    """The text of every approved file under ``source``, by relative path.
-
-    A link, an unexpected file or a missing one is an error. Python caches and
-    Finder files are ignored, since installing or browsing the folder creates them.
-    """
-    paths = sorted(source.rglob("*"))
-    for path in (source, *paths):
+def _template_paths(folder: Path) -> Iterator[Path]:
+    """Every file under ``folder``. A link is refused before it is opened or listed."""
+    if folder.is_symlink() or folder.is_junction():
+        raise WorkspaceError(f"template folder holds a link: {folder}")
+    for path in sorted(folder.iterdir()):
         if path.is_symlink() or path.is_junction():
             raise WorkspaceError(f"template folder holds a link: {path}")
-    texts: dict[str, str] = {}
-    for path in paths:
-        relative = path.relative_to(source)
-        if path.is_dir() or _SKIPPED.intersection(relative.parts):
+        if path.name in _SKIPPED:
             continue
-        name = relative.as_posix()
+        if path.is_dir():
+            yield from _template_paths(path)
+        else:
+            yield path
+
+
+def read_templates(source: Path, approved: Mapping[str, str]) -> dict[str, str]:
+    """The text of every approved file under ``source``, by relative path.
+
+    ``approved`` maps each path to the hash of its text, with ``\\n`` line endings. A link,
+    an unexpected, changed or missing file is an error. The hash also catches a hard link to
+    another file, which cannot be refused as such: package installers make them too. Python
+    caches and Finder files are ignored, since installing or browsing the folder creates them.
+    """
+    texts: dict[str, str] = {}
+    for path in _template_paths(source):
+        name = path.relative_to(source).as_posix()
         if name not in approved or not path.is_file():
             raise WorkspaceError(f"template folder holds an unexpected file: {path}")
-        texts[name] = path.read_text()
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if digest(text.encode()) != approved[name]:
+            raise WorkspaceError(f"template differs from its approved text: {path}")
+        texts[name] = text
     missing = sorted(approved - texts.keys())
     if missing:
         raise WorkspaceError(f"template folder lacks: {', '.join(missing)}")
@@ -197,11 +210,11 @@ class Workspace:
         return path
 
     def copy_templates(
-        self, source: Path, approved: frozenset[str], values: Mapping[str, str]
+        self, source: Path, approved: Mapping[str, str], values: Mapping[str, str]
     ) -> None:
         """Render every approved file under ``source`` into the same relative path here.
 
-        Nothing is written if ``source`` holds a link or anything else.
+        Nothing is written unless ``source`` holds exactly the approved files.
         """
         for relative, template in read_templates(source, approved).items():
             self.write(relative, render(template, values))

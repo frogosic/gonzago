@@ -35,7 +35,7 @@ class AcmeSoftware:
         return workspace
 
     def check_templates(self) -> None:
-        """Refuse a link, an unexpected file or a missing one before a run is saved."""
+        """Refuse anything but the approved files, unchanged, before a run is saved."""
         _ = read_templates(TEMPLATES, TEMPLATE_FILES)
 
     def mcp_tools(self, seed: int) -> list[McpTool]:
