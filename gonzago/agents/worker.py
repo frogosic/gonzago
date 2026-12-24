@@ -7,7 +7,7 @@ from decimal import Context, localcontext
 from typing import Literal
 
 from gonzago.agents.budget import BudgetExceeded, Limits, Usage
-from gonzago.agents.failure import describe_failure
+from gonzago.agents.failure import InvalidReply, describe_failure
 from gonzago.agents.gateway import ModelCall, Reply, RunGateway
 from gonzago.agents.pricing import CallBounds
 from gonzago.agents.transport import Deadline
@@ -132,7 +132,7 @@ def run_worker_turn(
     requests = call.reply.content.tool_calls
     ids = {request.call_id for request in requests}
     if len(ids) != len(requests) or any(not key.strip() for key in ids):
-        raise ValueError("tool request IDs must be nonempty and unique within a turn")
+        raise InvalidReply("tool request IDs must be nonempty and unique within a turn")
 
     results: list[ToolReply] = []
     for request in requests:
@@ -168,9 +168,30 @@ def _finish(gateway: RunGateway, result: WorkerRun) -> WorkerRun:
     return result
 
 
-def _record_error(gateway: RunGateway, error: BaseException, *, disclose_budget: bool) -> None:
+class _ReplyWatch:
+    """Notes whether a call failed after its reply had arrived."""
+
+    def __init__(self) -> None:
+        self.failed_reading = False
+
+    def around(self, send: Callable[[str, Deadline], Reply]) -> Callable[[str, Deadline], Reply]:
+        def watched(model: str, deadline: Deadline) -> Reply:
+            try:
+                return send(model, deadline)
+            except Exception:
+                self.failed_reading = deadline.answered
+                raise
+
+        return watched
+
+
+def _record_error(
+    gateway: RunGateway, error: BaseException, *, disclose_budget: bool, reading_reply: bool
+) -> None:
     """Keep the ledger charge, including a reservation held after a failed attempt."""
-    gateway.log.record_error(describe_failure(gateway.log.run_id, error))
+    gateway.log.record_error(
+        describe_failure(gateway.log.run_id, error, reading_reply=reading_reply)
+    )
     gateway.log.record_run(
         RunRecord(
             run_id=gateway.log.run_id,
@@ -205,6 +226,7 @@ def run_model_worker(
         disclose_budget=disclose_budget,
     )
     history: list[Exchange] = []
+    watch = _ReplyWatch()
     while True:
         try:
             gateway.timer.remaining_seconds()
@@ -212,7 +234,11 @@ def run_model_worker(
             context = WorkerContext(prompt, tuple(tools.specs()), tuple(history))
             prepared = prepare(context)
             turn = run_worker_turn(
-                gateway, tools, prepared.bounds, prepared.send, disclose_budget=disclose_budget
+                gateway,
+                tools,
+                prepared.bounds,
+                watch.around(prepared.send),
+                disclose_budget=disclose_budget,
             )
         except BudgetExceeded as error:
             return _finish(
@@ -227,7 +253,12 @@ def run_model_worker(
                 ),
             )
         except Exception as error:
-            _record_error(gateway, error, disclose_budget=disclose_budget)
+            _record_error(
+                gateway,
+                error,
+                disclose_budget=disclose_budget,
+                reading_reply=watch.failed_reading,
+            )
             raise
         content = turn.call.reply.content
         if content.refused:

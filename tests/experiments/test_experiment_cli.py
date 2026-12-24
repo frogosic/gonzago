@@ -671,7 +671,7 @@ def test_live_server_error_points_at_the_saved_record(tmp_path: Path) -> None:
     saved = RunLog(record.parent.parent, record.parent.name).error_record()
     assert saved is not None
     assert saved.status == 500
-    assert saved.request_id == "req_00000000000000000500"
+    assert saved.category == "provider_failure"
     assert "The server had an error" not in str(caught.value)
 
 

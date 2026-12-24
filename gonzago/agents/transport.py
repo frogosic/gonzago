@@ -28,6 +28,7 @@ class Deadline:
     def __init__(self, remaining_ms: Callable[[], int]) -> None:
         self._remaining_ms = remaining_ms
         self._sending = False
+        self.answered = False  # whether a response has started to arrive
 
     def left(
         self,
@@ -104,3 +105,24 @@ class DeadlineTransport(httpx2.HTTPTransport):
             ssl_context=httpx2.create_ssl_context(trust_env=False),
             network_backend=_Backend(deadline),
         )
+
+
+class _Answering(httpx2.BaseTransport):
+    def __init__(self, inner: httpx2.BaseTransport, deadline: Deadline) -> None:
+        self._inner = inner
+        self._deadline = deadline
+
+    def handle_request(self, request: httpx2.Request) -> httpx2.Response:
+        response = self._inner.handle_request(request)
+        self._deadline.answered = True
+        return response
+
+    def close(self) -> None:
+        self._inner.close()
+
+
+def call_transport(
+    deadline: Deadline, mock: httpx2.MockTransport | None = None
+) -> httpx2.BaseTransport:
+    """The transport for one call, or a test's mock. Both note when a response arrives."""
+    return _Answering(mock or DeadlineTransport(deadline), deadline)

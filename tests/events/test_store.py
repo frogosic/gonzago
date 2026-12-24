@@ -467,7 +467,6 @@ ERROR = RunError(
     error="InternalServerError",
     category="provider_failure",
     status=500,
-    request_id="req_00000000000000000500",
 )
 
 

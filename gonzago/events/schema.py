@@ -24,16 +24,9 @@ ErrorCategory = Literal[
     "rate_limit",
     "rejected_request",  # any other status outside 2xx and 5xx
     "provider_failure",  # a 5xx status
-    "invalid_reply",  # a reply arrived, but could not be accepted
+    "invalid_reply",  # a reply arrived, but could not be read or accepted
     "harness",  # anything else, such as a failed log write
 ]
-
-# The formats providers are known to use: `req_` with letters and digits, or a UUID.
-# Free text here could carry a key or private content into a record.
-REQUEST_ID_PATTERN: Final = (
-    r"^(req_[0-9A-Za-z]{20,40}"
-    r"|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
-)
 
 Sha256Hex = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 GitCommit = Annotated[str, StringConstraints(pattern=r"^([0-9a-f]{40}|[0-9a-f]{64})$")]
@@ -216,13 +209,15 @@ class RunRecord(_Record):
 
 
 class RunError(_Record):
-    """Why a run stopped with an error. Holds no text written by the provider."""
+    """Why a run stopped with an error.
+
+    Holds no text sent by the provider. Even a request ID could repeat the key.
+    """
 
     run_id: str
     error: Annotated[str, Field(min_length=1)]  # the name of the exception's class
     category: ErrorCategory
     status: Annotated[int, Field(strict=True, ge=100, le=599)] | None = None
-    request_id: Annotated[str, StringConstraints(pattern=REQUEST_ID_PATTERN)] | None = None
 
 
 class Outcome(_Record):

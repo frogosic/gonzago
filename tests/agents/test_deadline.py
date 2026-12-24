@@ -15,7 +15,7 @@ import pytest
 
 from gonzago.agents.catalogue import PriceCatalogue
 from gonzago.agents.timer import RunTimer
-from gonzago.agents.transport import Deadline, DeadlineTransport
+from gonzago.agents.transport import Deadline, DeadlineTransport, call_transport
 from gonzago.events.store import RunLog
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
@@ -437,6 +437,23 @@ def test_a_slow_upload_is_cut_off_at_the_deadline(monkeypatch: pytest.MonkeyPatc
     ):
         client.post(BASE, content=b"x" * 3_000_000)
     assert time.perf_counter() - started < 1.5
+
+
+def test_a_call_closes_its_transport() -> None:
+    closed: list[bool] = []
+
+    class Closing(httpx2.MockTransport):
+        def close(self) -> None:
+            closed.append(True)
+
+    deadline = Deadline(RunTimer(limit_ms=1000, hard_cap_ms=1000).remaining_ms)
+    mock = Closing(lambda request: httpx2.Response(200))
+    with httpx2.Client(transport=call_transport(deadline, mock)) as client:
+        assert not deadline.answered
+        client.get(BASE)
+        assert deadline.answered
+        assert closed == []
+    assert closed == [True]
 
 
 def test_a_worker_check_reports_a_reply_that_never_came(

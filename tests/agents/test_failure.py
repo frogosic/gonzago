@@ -1,12 +1,11 @@
-import json
 from pathlib import Path
 
 import httpx2
 import pytest
-from pydantic import ValidationError
 
 from gonzago.agents.budget import UnpricedUsage
 from gonzago.agents.failure import (
+    InvalidReply,
     RunStopped,
     describe_failure,
     error_records,
@@ -16,22 +15,12 @@ from gonzago.agents.failure import (
 from gonzago.events.schema import RunError
 from gonzago.events.store import LogError
 
-REQUEST_ID = "req_00000000000000000500"
-UUID = "00000000-0000-4000-8000-000000000500"
-
 
 class StatusError(Exception):
-    def __init__(self, status: int = 500, request_id: object = REQUEST_ID) -> None:
+    def __init__(self, status: int = 500) -> None:
         self.status_code = status
-        self.request_id = request_id
-        self.code = self.type = self.message = "LEAKME"
+        self.code = self.type = self.message = self.request_id = "LEAKME"
         self.body = {"message": "LEAKME", "type": "LEAKME", "code": "LEAKME"}
-        super().__init__("LEAKME")
-
-
-class HeaderError(Exception):
-    def __init__(self, headers: dict[str, str]) -> None:
-        self.headers = headers
         super().__init__("LEAKME")
 
 
@@ -41,14 +30,13 @@ def wrapped(cause: Exception) -> Exception:
     return error
 
 
-def test_a_record_keeps_only_the_status_category_and_request_id() -> None:
-    assert describe_failure("run-1", StatusError()) == RunError(
-        run_id="run-1",
-        error="StatusError",
-        category="provider_failure",
-        status=500,
-        request_id=REQUEST_ID,
+def test_a_record_keeps_only_the_error_type_status_and_category() -> None:
+    record = describe_failure("run-1", StatusError())
+
+    assert record == RunError(
+        run_id="run-1", error="StatusError", category="provider_failure", status=500
     )
+    assert "LEAKME" not in record.model_dump_json()
 
 
 @pytest.mark.parametrize(
@@ -75,8 +63,8 @@ def test_a_status_decides_the_category(status: int, category: str) -> None:
         (TimeoutError("LEAKME"), "timeout"),
         (wrapped(httpx2.ReadTimeout("LEAKME")), "timeout"),
         (wrapped(httpx2.ConnectError("LEAKME")), "connection"),
-        (ValueError("LEAKME"), "invalid_reply"),
-        (json.JSONDecodeError("LEAKME", "LEAKME", 0), "invalid_reply"),
+        (InvalidReply("LEAKME"), "invalid_reply"),
+        (ValueError("LEAKME"), "harness"),
         (LogError("LEAKME"), "harness"),
         (UnpricedUsage("LEAKME"), "harness"),
         (OSError("LEAKME"), "harness"),
@@ -89,32 +77,22 @@ def test_an_error_without_a_status_is_sorted_by_its_cause(error: Exception, cate
     assert "LEAKME" not in record.model_dump_json()
 
 
-@pytest.mark.parametrize("name", ["x-request-id", "request-id", "mistral-request-id"])
-@pytest.mark.parametrize("value", [REQUEST_ID, UUID])
-def test_a_request_id_in_a_known_format_is_kept(name: str, value: str) -> None:
-    assert describe_failure("run-1", HeaderError({name: value})).request_id == value
-
-
 @pytest.mark.parametrize(
-    "value",
+    ("error", "category"),
     [
-        "LEAKME",
-        "sk-" + "0" * 32,
-        "0" * 32,  # the shape of a Mistral key
-        f"{REQUEST_ID} LEAKME",
-        f"{REQUEST_ID}\n",
-        f"LEAKME-{UUID}",
-        "req_" + "0" * 41,
-        "req_LEAKME",
-        500,
+        (ValueError("LEAKME"), "invalid_reply"),
+        (AttributeError("LEAKME"), "invalid_reply"),
+        (RecursionError("LEAKME"), "invalid_reply"),
+        (wrapped(httpx2.DecodingError("LEAKME")), "invalid_reply"),
+        (wrapped(httpx2.ReadTimeout("LEAKME")), "timeout"),
+        (wrapped(httpx2.ReadError("LEAKME")), "connection"),
+        (StatusError(429), "rate_limit"),
     ],
 )
-def test_any_other_request_id_is_dropped(value: object) -> None:
-    assert describe_failure("run-1", StatusError(request_id=value)).request_id is None
-    if isinstance(value, str):
-        assert describe_failure("run-1", HeaderError({"x-request-id": value})).request_id is None
-        with pytest.raises(ValidationError):
-            RunError(run_id="run-1", error="E", category="harness", request_id=value)
+def test_an_error_while_reading_a_reply_is_an_invalid_reply_unless_the_call_failed(
+    error: Exception, category: str
+) -> None:
+    assert describe_failure("run-1", error, reading_reply=True).category == category
 
 
 def test_stopped_run_points_at_the_saved_error_record(tmp_path: Path) -> None:

@@ -15,6 +15,7 @@ from gonzago.agents.budget import (
 from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.failure import caused_by
 from gonzago.agents.pricing import CallBounds, TokenUsage
+from gonzago.agents.sdk_logging import no_logging
 from gonzago.agents.timer import RunTimer
 from gonzago.agents.transport import Deadline, NotSent
 from gonzago.events.schema import ModelContent, ModelTurn, Role
@@ -71,7 +72,8 @@ class RunGateway:
             raise
 
         try:
-            reply = send(self.model.model, Deadline(self.timer.remaining_ms))
+            with no_logging():
+                reply = send(self.model.model, Deadline(self.timer.remaining_ms))
             duration_ms = round((self.clock.monotonic() - start) * 1000, 3)
         except UndispatchedRequest:
             self.budget.cancel_before_dispatch(receipt)

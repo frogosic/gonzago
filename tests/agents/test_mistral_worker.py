@@ -167,7 +167,6 @@ def test_server_error_saves_a_sanitized_record(tmp_path: Path) -> None:
     saved = tools.log.error_record()
     assert saved is not None
     assert saved.status == 500
-    assert saved.request_id == "00000000-0000-4000-8000-000000000500"
     assert saved.category == "provider_failure"
     dumped = tools.log.error_path.read_text(encoding="utf-8")
     assert "LEAKME" not in dumped

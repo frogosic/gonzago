@@ -1,33 +1,61 @@
 """Text a provider sends back with a failure stays out of the saved record and the terminal."""
 
+import logging
+import subprocess
+import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx2
 import pytest
 
-from gonzago.events.store import RunLog
+from gonzago.events.schema import RunError
+from gonzago.events.store import LogError, RunLog
 from gonzago.experiments.runner import run_experiment, run_experiment_file
 from tests.agents.test_deadline import BASE, KEY, MODELS, RUNS, load
+from tests.agents.test_reply_errors import CALLS, at, reply
 
+ROOT = Path(__file__).parents[2]
 SWITCHES = ("ANTHROPIC_LOG", "OPENAI_LOG", "MISTRAL_DEBUG", "GOOGLE_GENAI_DEBUG")
 PRIVATE = "LEAKME"
-TEXT = f"{PRIVATE} {KEY}"
-FIELDS = {name: TEXT for name in ("type", "code", "message", "param", "status", "detail")}
-HEADERS: dict[str, str] = {
-    name: f"{PRIVATE}-{KEY}" for name in ("x-request-id", "request-id", "mistral-request-id")
-}
+# Keys with the shape of a request ID. A local server's key can be any text.
+UUID_KEY = "00000000-0000-4000-8000-000000000001"
+REQ_KEY = "req_00000000000000000000"
+JSON = {"content-type": "application/json"}
 
 
-def run(tmp_path: Path, provider: str, transport: httpx2.MockTransport) -> None:
+def run(
+    tmp_path: Path,
+    provider: str,
+    handle: Callable[[httpx2.Request], httpx2.Response],
+    key: str = KEY,
+) -> None:
     run_experiment(
         load(tmp_path, provider),
         tmp_path / "results",
-        api_key=KEY,
+        api_key=key,
         base_url=BASE if provider == "local" else None,
-        transport=transport,
+        transport=httpx2.MockTransport(handle),
     )
 
 
+def saved_error(tmp_path: Path) -> tuple[RunError, str]:
+    log = RunLog(tmp_path / "results" / "deadline", RUNS[0])
+    saved = log.error_record()
+    assert saved is not None
+    return saved, log.error_path.read_text(encoding="utf-8")
+
+
+def private_failure(key: str, status: int = 500) -> Callable[[httpx2.Request], httpx2.Response]:
+    """A failed request with the key and private text in every field, and the key as its ID."""
+    text = f"{PRIVATE} {key}"
+    fields = {name: text for name in ("type", "code", "message", "param", "status", "detail")}
+    ids = {name: key for name in ("x-request-id", "request-id", "mistral-request-id")}
+    body = {**fields, "error": fields, "request_id": key}
+    return lambda request: httpx2.Response(status, headers=ids, json=body)
+
+
+@pytest.mark.parametrize("key", [KEY, UUID_KEY, REQ_KEY])
 @pytest.mark.parametrize(
     ("status", "category"),
     [(400, "rejected_request"), (401, "authentication"), (500, "provider_failure")],
@@ -39,40 +67,85 @@ def test_a_failed_request_saves_and_prints_none_of_the_providers_text(
     provider: str,
     status: int,
     category: str,
+    key: str,
 ) -> None:
-    body = {**FIELDS, "error": FIELDS, "request_id": TEXT}
-
-    def fail(request: httpx2.Request) -> httpx2.Response:
-        del request
-        return httpx2.Response(status, headers=HEADERS, json=body)
-
     with pytest.raises(Exception, match=PRIVATE):  # the SDK's own error does hold the text
-        run(tmp_path, provider, httpx2.MockTransport(fail))
+        run(tmp_path, provider, private_failure(key, status), key)
 
-    log = RunLog(tmp_path / "results" / "deadline", RUNS[0])
-    saved = log.error_record()
-    assert saved is not None
-    assert (saved.status, saved.category, saved.request_id) == (status, category, None)
+    saved, text = saved_error(tmp_path)
+    assert (saved.status, saved.category) == (status, category)
     printed = capfd.readouterr()
-    for text in (log.error_path.read_text(encoding="utf-8"), printed.out, printed.err):
-        assert PRIVATE not in text
-        assert KEY not in text
+    for output in (text, printed.out, printed.err):
+        assert PRIVATE not in output
+        assert key not in output
+
+
+@pytest.mark.parametrize(
+    ("content", "headers"),
+    [
+        (b"LEAKME", JSON),
+        (b"null", JSON),
+        (b'["LEAKME"]', JSON),
+        (b'"LEAKME"', JSON),
+        (b"1", JSON),
+        (b"{}", JSON),
+        (b"", JSON),
+        (b'{"a": "\xff"}', JSON),
+        (b"LEAKME", {**JSON, "content-encoding": "gzip"}),
+        (b"<html>LEAKME</html>", {"content-type": "text/html"}),
+    ],
+)
+@pytest.mark.parametrize("provider", MODELS)
+def test_a_reply_that_cannot_be_read_is_an_invalid_reply(
+    tmp_path: Path, provider: str, content: bytes, headers: dict[str, str]
+) -> None:
+    def send(request: httpx2.Request) -> httpx2.Response:
+        # Sent in pieces, as over a network, so it is decoded only after it has arrived.
+        return httpx2.Response(200, headers=headers, content=iter([content]))
+
+    with pytest.raises(Exception, match=r"."):
+        run(tmp_path, provider, send)
+
+    saved, text = saved_error(tmp_path)
+    assert saved.category == "invalid_reply"
+    assert PRIVATE not in text
 
 
 @pytest.mark.parametrize("provider", MODELS)
-def test_a_reply_that_is_not_json_is_an_invalid_reply(tmp_path: Path, provider: str) -> None:
-    def garble(request: httpx2.Request) -> httpx2.Response:
-        del request
-        headers = {"content-type": "application/json"}
-        return httpx2.Response(200, headers=headers, content=TEXT.encode())
+def test_a_blank_tool_request_id_is_an_invalid_reply(tmp_path: Path, provider: str) -> None:
+    body = reply(provider)
+    call = at(body, CALLS[provider])
+    call["call_id" if provider == "openai" else "id"] = " "
+
+    with pytest.raises(ValueError, match=r"."):
+        run(tmp_path, provider, lambda request: httpx2.Response(200, json=body))
+
+    assert saved_error(tmp_path)[0].category == "invalid_reply"
+
+
+@pytest.mark.parametrize("provider", MODELS)
+def test_an_error_before_any_reply_is_a_harness_failure(tmp_path: Path, provider: str) -> None:
+    def broken(request: httpx2.Request) -> httpx2.Response:
+        raise ValueError("not a reply")
 
     with pytest.raises(Exception, match=r"."):
-        run(tmp_path, provider, httpx2.MockTransport(garble))
+        run(tmp_path, provider, broken)
 
-    log = RunLog(tmp_path / "results" / "deadline", RUNS[0])
-    saved = log.error_record()
-    assert saved is not None and saved.category == "invalid_reply"
-    assert PRIVATE not in log.error_path.read_text(encoding="utf-8")
+    assert saved_error(tmp_path)[0].category == "harness"
+
+
+@pytest.mark.parametrize("provider", MODELS)
+def test_a_failed_log_write_after_a_good_reply_is_a_harness_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    def full(*args: object) -> None:
+        raise LogError("disk full")
+
+    monkeypatch.setattr(RunLog, "append", full)
+    with pytest.raises(LogError):
+        run(tmp_path, provider, lambda request: httpx2.Response(200, json=reply(provider)))
+
+    assert saved_error(tmp_path)[0].category == "harness"
 
 
 @pytest.mark.parametrize("switch", SWITCHES)
@@ -88,7 +161,7 @@ def test_no_request_is_sent_while_an_sdk_debug_switch_is_set(
 
     monkeypatch.setenv(switch, "1")
     with pytest.raises(ValueError, match=rf"^{switch} is not allowed by the gateway$"):
-        run(tmp_path, provider, httpx2.MockTransport(record))
+        run(tmp_path, provider, record)
 
     assert sent == []
 
@@ -111,3 +184,73 @@ def test_an_experiment_file_is_refused_before_anything_is_saved(
         )
 
     assert not (tmp_path / "results").exists()
+
+
+# The SDKs read their switches on import, so each setup needs its own process.
+SETUPS = {
+    "a switch cleared after import": f"""
+import os
+for name in {SWITCHES}:
+    os.environ[name] = "debug" if name.endswith("_LOG") else "1"
+import anthropic, openai
+for name in {SWITCHES}:
+    del os.environ[name]
+""",
+    "a root logger at DEBUG": "logging.basicConfig(level=logging.DEBUG)",
+    "every SDK logger at DEBUG": """
+logging.basicConfig()
+for name in ("anthropic._base_client", "openai._base_client", "mistralai.client",
+             "google.genai", "httpx2", "httpcore2.http11"):
+    logging.getLogger(name).setLevel(logging.DEBUG)
+""",
+}
+
+
+@pytest.mark.parametrize("setup", SETUPS.values(), ids=SETUPS)
+def test_enabled_logging_prints_nothing_during_a_call(tmp_path: Path, setup: str) -> None:
+    script = f"""
+import logging
+{setup}
+from pathlib import Path
+from tests.agents.test_provider_leaks import KEY, MODELS, private_failure, run
+for provider in MODELS:
+    folder = Path({str(tmp_path)!r}) / provider
+    folder.mkdir()
+    try:
+        run(folder, provider, private_failure(KEY))
+    except Exception:
+        print(provider, "failed")
+logging.getLogger("httpx2").info("logging is back")
+"""
+    done = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert done.stdout.splitlines() == [f"{provider} failed" for provider in MODELS]
+    # Mistral's SDK starts an event loop when it is cleaned up, which Python itself logs.
+    lines = [line for line in done.stderr.splitlines() if "Using selector" not in line]
+    assert len(lines) == 1
+    assert lines[0].endswith("logging is back")
+
+
+@pytest.mark.parametrize("before", [logging.NOTSET, logging.INFO])
+def test_a_call_restores_the_logging_setup(tmp_path: Path, before: int) -> None:
+    during: list[int] = []
+
+    def look(request: httpx2.Request) -> httpx2.Response:
+        during.append(logging.root.manager.disable)
+        return httpx2.Response(500, json={})
+
+    original = logging.root.manager.disable
+    logging.disable(before)
+    try:
+        with pytest.raises(Exception, match=r"."):
+            run(tmp_path, "anthropic", look)
+        assert during == [logging.CRITICAL]
+        assert logging.root.manager.disable == before
+    finally:
+        logging.disable(original)
