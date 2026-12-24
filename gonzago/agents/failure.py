@@ -1,6 +1,7 @@
 """Safe run-failure details and the CLI pointer to the saved record."""
 
 from pathlib import Path
+from typing import TypeGuard
 
 import httpx2
 
@@ -74,8 +75,13 @@ def caused_by(error: BaseException, *kinds: type[BaseException]) -> bool:
     return False
 
 
+def is_failure(status: int | None) -> TypeGuard[int]:
+    """Whether a response arrived with a status that does not report success."""
+    return status is not None and not 200 <= status <= 299
+
+
 def _category(error: BaseException, status: int | None) -> ErrorCategory:
-    if status is not None and not 200 <= status <= 299:
+    if is_failure(status):
         return _failed_status(status)
     if caused_by(error, httpx2.TimeoutException, TimeoutError):
         return "timeout"

@@ -13,7 +13,7 @@ from gonzago.agents.budget import (
     Usage,
 )
 from gonzago.agents.catalogue import ModelPrice
-from gonzago.agents.failure import caused_by
+from gonzago.agents.failure import caused_by, is_failure
 from gonzago.agents.pricing import CallBounds, TokenUsage
 from gonzago.agents.sdk_logging import no_logging
 from gonzago.agents.timer import RunTimer
@@ -71,9 +71,10 @@ class RunGateway:
             self.budget.cancel_before_dispatch(receipt)
             raise
 
+        deadline = Deadline(self.timer.remaining_ms)
         try:
             with no_logging():
-                reply = send(self.model.model, Deadline(self.timer.remaining_ms))
+                reply = send(self.model.model, deadline)
             duration_ms = round((self.clock.monotonic() - start) * 1000, 3)
         except UndispatchedRequest:
             self.budget.cancel_before_dispatch(receipt)
@@ -84,6 +85,9 @@ class RunGateway:
                 raise BudgetExceeded("run", "wall_time_ms") from error
             # A failed request might still be billed. Never retry or refund it here.
             self.budget.settle(receipt, None)
+            # The provider had already failed the request, however slowly the rest arrived.
+            if is_failure(deadline.reply_status):
+                raise
             # The server took the request but its reply did not finish in time.
             if caused_by(error, httpx2.ReadTimeout) and self.timer.remaining_ms() == 0:
                 raise BudgetExceeded("run", "wall_time_ms") from error

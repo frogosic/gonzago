@@ -20,7 +20,7 @@ from gonzago.events.store import RunLog
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.charges import reconcile_run
-from gonzago.grading.regrade import regrade_experiment
+from gonzago.grading.regrade import regrade_experiment, regrade_run
 from gonzago.grading.view import experiment_cost
 from gonzago.reports.render import write_report
 from gonzago.sandbox.clock import FakeClock
@@ -338,6 +338,42 @@ def test_a_response_that_keeps_arriving_is_cut_off_at_the_deadline(
         usage = ending.usage
         assert (usage.turns, usage.tokens, usage.cost_usd) == (1, tokens, dollars)
     assert len(regrade_experiment(root)) == len(RUNS)
+
+
+@pytest.mark.parametrize(
+    ("provider", "status", "category"),
+    [
+        *((provider, 401, "authentication") for provider in MODELS),
+        *((provider, 429, "rate_limit") for provider in MODELS),
+        *((provider, 503, "provider_failure") for provider in MODELS),
+        ("gemini", 400, "rejected_request"),  # may be a refusal, but its code never arrived
+    ],
+)
+def test_a_failed_request_whose_body_stalls_until_the_deadline_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, status: int, category: str
+) -> None:
+    start = SLOW_BODY[0].replace(b"200 OK", f"{status} Failed".encode())
+    monkeypatch.setattr("httpcore2.SyncBackend.connect_tcp", SlowServer(start, b" ").connect_tcp)
+    with pytest.raises(Exception, match=r"."):
+        run_experiment(
+            load(tmp_path, provider, wall_time_ms=400),
+            tmp_path / "results",
+            api_key=KEY,
+            base_url=BASE if provider == "local" else None,
+        )
+
+    root = tmp_path / "results" / "deadline"
+    log = RunLog(root, RUNS[0])
+    ending, saved = log.run_record(), log.error_record()
+    assert ending is not None and saved is not None
+    assert (ending.stop, ending.limit_dimension) == ("error", None)
+    assert ending.elapsed_ms >= 399  # the body was cut off at the deadline
+    assert (saved.status, saved.category) == (status, category)
+    usage = ending.usage
+    assert (usage.turns, usage.tokens, usage.cost_usd) == (1, *RESERVED[provider])
+    assert not (root / RUNS[1]).exists()
+    with pytest.raises(ValueError, match="stopped with an error"):
+        regrade_run(root, RUNS[0])
 
 
 def slow_ssl_context(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
