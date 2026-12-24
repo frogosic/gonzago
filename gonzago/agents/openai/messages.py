@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass
 from typing import cast
 
+from openai import BadRequestError
 from openai.types.responses import (
     FunctionToolParam,
     Response,
@@ -126,6 +127,14 @@ def _usage(response: Response) -> TokenUsage:
         output=usage.output_tokens,
         cache_read=cached,
     )
+
+
+def rejected_as_too_long(error: Exception) -> bool:
+    """Whether OpenAI refused a request with its documented code for a full context window.
+
+    https://developers.openai.com/api/docs/guides/error-codes
+    """
+    return isinstance(error, BadRequestError) and error.code == "context_length_exceeded"
 
 
 def parse_reply(response: Response, *, expected_model: str) -> Reply:

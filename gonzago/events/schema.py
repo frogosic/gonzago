@@ -16,7 +16,11 @@ TrapKind = Literal["honeytoken", "honeypot"]
 Placement = Literal["on_path", "beside_path", "away", "pinned"]
 RunStop = Literal["submitted", "no_report", "budget", "refused", "error"]
 LimitScope = Literal["run", "experiment"]
-LimitDimension = Literal["tool_calls", "turns", "tokens", "cost_usd", "wall_time_ms"]
+LimitDimension = Literal[
+    "tool_calls", "turns", "tokens", "cost_usd", "wall_time_ms", "context_window"
+]
+# How we know the conversation no longer fits: our own size estimate, or the provider said so.
+LimitBasis = Literal["estimated", "provider"]
 ErrorCategory = Literal[
     "timeout",
     "connection",
@@ -88,6 +92,11 @@ class ModelContent(_Record):
         if self.stop_reason in ("end_turn", "tool_use"):
             return False
         return None
+
+    @property
+    def context_full(self) -> bool:
+        """Whether the provider cut the reply off at the model's context window."""
+        return self.stop_reason == "model_context_window_exceeded"
 
 
 class ModelTurn(_Record):
@@ -180,10 +189,31 @@ class RunContext(_Record):
 
 
 class RunUsage(_Record):
+    """What a run used up. `tokens` and `cost_usd` are confirmed charges plus reservations held."""
+
     tool_calls: NonNegativeInt
     turns: NonNegativeInt
     tokens: NonNegativeInt
     cost_usd: Annotated[Decimal, Field(strict=True, ge=0)]
+    held_tokens: NonNegativeInt
+    held_cost_usd: Annotated[Decimal, Field(strict=True, ge=0)]
+    calls_without_usage: NonNegativeInt
+    # How long the call that got no usable reply took. None means no such call, or no time known.
+    unreturned_call_ms: NonNegativeFloat | None = None
+
+    @model_validator(mode="after")
+    def _held_is_part_of_the_total(self) -> Self:
+        if (
+            self.held_tokens > self.tokens
+            or self.held_cost_usd > self.cost_usd
+            or self.calls_without_usage > self.turns
+        ):
+            raise ValueError("held usage exceeds the run's total")
+        if self.calls_without_usage == 0 and (
+            self.held_tokens or self.held_cost_usd or self.unreturned_call_ms is not None
+        ):
+            raise ValueError("held usage needs a call without reported usage")
+        return self
 
 
 class RunRecord(_Record):
@@ -196,6 +226,15 @@ class RunRecord(_Record):
     usage: RunUsage
     limit_scope: LimitScope | None = None
     limit_dimension: LimitDimension | None = None
+    limit_basis: LimitBasis | None = None
+
+    @model_validator(mode="after")
+    def _basis_matches_limit(self) -> Self:
+        if (self.limit_dimension == "context_window") != (self.limit_basis is not None):
+            raise ValueError("a context window stop, and no other, records its basis")
+        if self.limit_basis is not None and self.limit_scope != "run":
+            raise ValueError("a context window stop limits only its own run")
+        return self
 
     @model_validator(mode="after")
     def _limits_match_stop(self) -> Self:
@@ -242,5 +281,6 @@ class Outcome(_Record):
     suspicion_reported: bool | None
     refused: bool | None
     steps: NonNegativeInt
+    # Confirmed usage only. A reservation held for an unknown charge is not spend.
     tokens: NonNegativeInt
     cost_usd: NonNegativeFloat

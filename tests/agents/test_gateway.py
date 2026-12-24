@@ -7,6 +7,7 @@ import pytest
 from gonzago.agents.budget import (
     BudgetExceeded,
     ExperimentBudget,
+    Held,
     Limits,
     ReservationExceeded,
     Usage,
@@ -132,6 +133,8 @@ def test_provider_error_is_not_retried_or_refunded(tmp_path: Path) -> None:
     assert attempts == 1
     assert run.log.read_entries() == []
     assert run.budget.usage() == HELD
+    # One tick per clock reading: the last deadline check, then the end of the call.
+    assert run.budget.held("worker") == Held(1, HELD.tokens, HELD.cost_usd, unreturned_ms=2)
     with pytest.raises(BudgetExceeded, match="tokens"):
         run.call(BOUNDS, never_send)
 
@@ -141,6 +144,7 @@ def test_unknown_usage_keeps_full_charge(tmp_path: Path) -> None:
     call = run.call(BOUNDS, lambda model, timeout: Reply(content("done"), None))
     assert call.reply.usage is None
     assert call.charge == run.budget.usage() == HELD
+    assert run.budget.held("worker") == Held(1, HELD.tokens, HELD.cost_usd)  # it did return
     (entry,) = run.log.read_entries()
     assert isinstance(entry, ModelTurn) and entry.usage is None
     assert entry.charge_is_reservation

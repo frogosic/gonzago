@@ -5,7 +5,7 @@ import httpx2
 from gonzago.agents.anthropic.client import messages_client, validate_client_config
 from gonzago.agents.anthropic.messages import format_messages, parse_reply
 from gonzago.agents.catalogue import ModelPrice
-from gonzago.agents.gateway import Reply, RunGateway, UndispatchedRequest
+from gonzago.agents.gateway import Reply, RequestTooLarge, RunGateway
 from gonzago.agents.pricing import CallBounds, estimated_input_size
 from gonzago.agents.transport import Deadline, call_transport
 from gonzago.agents.worker import PreparedTurn, WorkerContext, WorkerRun, run_model_worker
@@ -66,7 +66,7 @@ def run_anthropic_worker(
 
         def send(model: str, deadline: Deadline) -> Reply:
             if anthropic_request_bound(context) > bounds.max_prompt_tokens:
-                raise UndispatchedRequest("request exceeds the reserved input ceiling")
+                raise RequestTooLarge
             with messages_client(
                 api_key=api_key,
                 timeout=deadline.left(),
@@ -83,4 +83,5 @@ def run_anthropic_worker(
 
         return PreparedTurn(bounds, send)
 
+    # Anthropic rejects a prompt that is too long with only a general type, so that stays an error.
     return run_model_worker(task, gateway, tools, prepare, disclose_budget=disclose_budget)

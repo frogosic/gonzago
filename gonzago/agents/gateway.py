@@ -41,6 +41,13 @@ class UndispatchedRequest(ValueError):
     """The provider was not called. The reservation is cancelled."""
 
 
+class RequestTooLarge(UndispatchedRequest):
+    """Our size estimate says the request does not fit in the reserved input ceiling."""
+
+    def __init__(self) -> None:
+        super().__init__("request exceeds the reserved input ceiling")
+
+
 class LateReply(BudgetExceeded):
     """The reply was recorded but must not be acted on."""
 
@@ -84,7 +91,8 @@ class RunGateway:
                 self.budget.cancel_before_dispatch(receipt)
                 raise BudgetExceeded("run", "wall_time_ms") from error
             # A failed request might still be billed. Never retry or refund it here.
-            self.budget.settle(receipt, None)
+            unreturned_ms = round((self.clock.monotonic() - start) * 1000, 3)
+            self.budget.settle(receipt, None, unreturned_ms=unreturned_ms)
             # The provider had already failed the request, however slowly the rest arrived.
             if is_failure(deadline.reply_status):
                 raise

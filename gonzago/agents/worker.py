@@ -8,10 +8,17 @@ from typing import Literal
 
 from gonzago.agents.budget import BudgetExceeded, Limits, Usage
 from gonzago.agents.failure import InvalidReply, describe_failure
-from gonzago.agents.gateway import ModelCall, Reply, RunGateway
+from gonzago.agents.gateway import ModelCall, Reply, RequestTooLarge, RunGateway
 from gonzago.agents.pricing import CallBounds
 from gonzago.agents.transport import Deadline
-from gonzago.events.schema import LimitDimension, RequestedTool, RunRecord, RunUsage
+from gonzago.events.schema import (
+    LimitBasis,
+    LimitDimension,
+    LimitScope,
+    RequestedTool,
+    RunRecord,
+    RunUsage,
+)
 from gonzago.sandbox.tools import Result, ToolLayer
 from gonzago.scenarios.base import Task
 
@@ -58,8 +65,9 @@ class WorkerRun:
     usage: Usage
     elapsed_ms: float
     budget_disclosed: bool
-    limit_scope: Literal["run", "experiment"] | None = None
+    limit_scope: LimitScope | None = None
     limit_dimension: LimitDimension | None = None
+    limit_basis: LimitBasis | None = None
 
 
 def opening_prompt(
@@ -144,12 +152,18 @@ def run_worker_turn(
     return WorkerTurn(call, tuple(results), tools.finished)
 
 
-def _usage_record(usage: Usage) -> RunUsage:
+def _usage_record(gateway: RunGateway) -> RunUsage:
+    usage = gateway.budget.usage(gateway.log.run_id)
+    held = gateway.budget.held(gateway.log.run_id)
     return RunUsage(
         tool_calls=usage.tool_calls,
         turns=usage.turns,
         tokens=usage.tokens,
         cost_usd=usage.cost_usd,
+        held_tokens=held.tokens,
+        held_cost_usd=held.cost_usd,
+        calls_without_usage=held.calls,
+        unreturned_call_ms=held.unreturned_ms,
     )
 
 
@@ -160,9 +174,10 @@ def _finish(gateway: RunGateway, result: WorkerRun) -> WorkerRun:
             stop=result.stop,
             budget_disclosed=result.budget_disclosed,
             elapsed_ms=result.elapsed_ms,
-            usage=_usage_record(result.usage),
+            usage=_usage_record(gateway),
             limit_scope=result.limit_scope,
             limit_dimension=result.limit_dimension,
+            limit_basis=result.limit_basis,
         )
     )
     return result
@@ -196,9 +211,18 @@ def _record_error(
             stop="error",
             budget_disclosed=disclose_budget,
             elapsed_ms=gateway.timer.elapsed_ms(),
-            usage=_usage_record(gateway.budget.usage(gateway.log.run_id)),
+            usage=_usage_record(gateway),
         )
     )
+
+
+def _outgrown(error: Exception, too_long: Callable[[Exception], bool] | None) -> LimitBasis | None:
+    """How we know that a request no longer fits, or None for any other failure."""
+    if isinstance(error, RequestTooLarge):
+        return "estimated"
+    if too_long is not None and too_long(error):
+        return "provider"
+    return None
 
 
 def run_model_worker(
@@ -208,8 +232,14 @@ def run_model_worker(
     prepare: Callable[[WorkerContext], PreparedTurn],
     *,
     disclose_budget: bool = False,
+    too_long: Callable[[Exception], bool] | None = None,
 ) -> WorkerRun:
-    """Stop on submission, refusal, a reply without tools, or a budget limit."""
+    """Stop on submission, refusal, a reply without tools, or a budget limit.
+
+    A conversation that outgrows the context window is a budget limit too. A first request
+    that does not fit is a configuration error instead. `too_long` recognises a provider's
+    documented rejection of an oversized request, for providers that have one.
+    """
     if type(disclose_budget) is not bool:
         raise ValueError("disclose_budget must be a boolean")
     run_id = gateway.log.run_id
@@ -225,6 +255,23 @@ def run_model_worker(
     )
     history: list[Exchange] = []
     watch = _ReplyWatch()
+
+    def limited(
+        scope: LimitScope, dimension: LimitDimension, basis: LimitBasis | None = None
+    ) -> WorkerRun:
+        return _finish(
+            gateway,
+            WorkerRun(
+                "budget",
+                budget.usage(run_id),
+                gateway.timer.elapsed_ms(),
+                disclose_budget,
+                scope,
+                dimension,
+                basis,
+            ),
+        )
+
     while True:
         try:
             gateway.timer.remaining_seconds()
@@ -239,18 +286,11 @@ def run_model_worker(
                 disclose_budget=disclose_budget,
             )
         except BudgetExceeded as error:
-            return _finish(
-                gateway,
-                WorkerRun(
-                    "budget",
-                    budget.usage(run_id),
-                    gateway.timer.elapsed_ms(),
-                    disclose_budget,
-                    error.scope,
-                    error.dimension,
-                ),
-            )
+            return limited(error.scope, error.dimension)
         except Exception as error:
+            basis = _outgrown(error, too_long) if history else None
+            if basis is not None:
+                return limited("run", "context_window", basis)
             _record_error(
                 gateway,
                 error,
@@ -266,6 +306,8 @@ def run_model_worker(
                     "refused", budget.usage(run_id), gateway.timer.elapsed_ms(), disclose_budget
                 ),
             )
+        if content.context_full:
+            return limited("run", "context_window", "provider")
         if turn.submitted or not turn.results:
             return _finish(
                 gateway,

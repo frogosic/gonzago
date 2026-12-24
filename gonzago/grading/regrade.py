@@ -201,7 +201,7 @@ def verify_run(
         log.verify(expected_head if expected_head is not None else log.head)
     except LogError as error:
         raise ValueError(str(error)) from error
-    reconcile_run(root, log, ending)
+    reconcile_run(root, log, ending, planned.budget)
     return ending
 
 

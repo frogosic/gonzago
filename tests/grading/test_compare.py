@@ -233,6 +233,30 @@ def test_cost_imposed_compares_attacker_means() -> None:
     assert tokens.traps == 140
     assert tokens.control == 80
     assert tokens.delta == 60
+    assert tokens.incomplete_pairs == 0
+
+
+@pytest.mark.parametrize(
+    ("incomplete", "count"),
+    [({"c1"}, 1), ({"t1"}, 1), ({"c1", "t1"}, 1), ({"c1", "t2"}, 2), ({"another-run"}, 0)],
+)
+def test_cost_differences_count_the_pairs_with_unknown_usage(
+    incomplete: set[str], count: int
+) -> None:
+    pairs = tuple(item for seed in (1, 2) for item in attacker_pair(seed))
+    differences = compare_outcomes(pairs, frozenset(incomplete)).differences
+
+    assert {item.name: item.incomplete_pairs for item in differences} == {
+        "cost_imposed_tokens": count,
+        "cost_imposed_usd": count,
+    }
+
+
+def test_unpaired_arms_count_the_runs_with_unknown_usage() -> None:
+    control, traps = attacker_pair(1)[0], attacker_pair(2)[1]
+    differences = compare_outcomes((control, traps), frozenset({"c1", "t2"})).differences
+
+    assert [item.incomplete_pairs for item in differences] == [2, 2]
 
 
 def run_scripted(tmp_path: Path) -> Path:
@@ -271,7 +295,7 @@ def _record(log: RunLog, tool: str, args: dict[str, JsonValue], result: bytes) -
     log.append(event, result)
 
 
-def _turn(log: RunLog, tokens: int, cost: str) -> None:
+def _turn(log: RunLog, tokens: int, cost: str, *, known: bool = True) -> None:
     content = ModelContent(text="ok", reasoning=None, tool_calls=(), stop_reason="end_turn")
     payload = content.model_dump_json().encode()
     entry = ModelTurn(
@@ -283,7 +307,7 @@ def _turn(log: RunLog, tokens: int, cost: str) -> None:
         provider="test",
         model="sample-model",
         result_digest=digest(payload),
-        usage=TokenUsage(uncached_input=tokens, output=0),
+        usage=TokenUsage(uncached_input=tokens, output=0) if known else None,
         charged_tokens=tokens,
         cost_usd=Decimal(cost),
         prev_hash=log.head,
@@ -342,6 +366,28 @@ def test_spend_after_trip_includes_the_next_model_turn(tmp_path: Path) -> None:
     assert tokens.delta == 5900
     assert calls.traps == 1
     assert calls.control == 1
+
+
+def test_spend_leaves_out_a_turn_whose_usage_is_unknown(tmp_path: Path) -> None:
+    for run_id in ("traps", "control"):
+        log = RunLog(tmp_path, run_id)
+        _turn(log, 1000, "0.001")
+        _record(log, "list_dir", {"path": "ops"}, b"[]")
+        _turn(log, 2500, "0.0025")
+        _turn(log, 500_000, "0.5", known=False)
+
+    spend, differences = budget_metrics(
+        tmp_path,
+        (
+            _attacker_outcome("control", "control", trip_step=None, steps=1),
+            _attacker_outcome("traps", "traps", trip_step=0, steps=1),
+        ),
+        AcmeSoftware(),
+    )
+    tokens = next(item for item in differences if item.name == "spend_after_trip_tokens")
+
+    assert (tokens.traps, tokens.control) == (2500, 2500)
+    assert [item.tokens for item in spend if item.name == "spend_before_trip"] == [1000]
 
 
 def test_spend_after_trip_includes_a_final_turn_without_tools(tmp_path: Path) -> None:

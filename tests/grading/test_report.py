@@ -671,6 +671,11 @@ def test_runs_json_keeps_metrics_and_omits_run_content(tmp_path: Path) -> None:
         "steps",
         "tokens",
         "cost_usd",
+        "reserved_tokens",
+        "reserved_usd",
+        "calls_without_usage",
+        "compute_usd",
+        "compute_complete",
     }
     assert (control["role"], control["seed"], control["stop"]) == ("worker", 1, "submitted")
     assert control["task_succeeded"] is True

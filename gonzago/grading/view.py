@@ -1,16 +1,17 @@
 """Human-readable run views, reasoning coverage and saved-rate cost estimates."""
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
-from gonzago.agents.catalogue import public_source
-from gonzago.events.schema import ModelTurn, RunContext
+from gonzago.agents.catalogue import ModelPrice, public_source
+from gonzago.events.schema import ModelTurn, RunContext, RunRecord
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.experiments.record import load_rates
-from gonzago.grading.charges import reconcile_run
+from gonzago.grading.charges import RunCharges, reconcile_ending
 from gonzago.grading.regrade import (
     planned_run_ids,
     regrade_experiment,
@@ -33,20 +34,52 @@ class ReasoningCoverage:
 
 @dataclass(frozen=True)
 class CostEstimate:
-    """Confirmed API charges, retained reservations and compute cost, kept separate."""
+    """Confirmed API charges, retained reservations and compute cost, kept separate.
+
+    A call without reported usage has an unknown charge. Only its reservation is known. A
+    call without a usable reply also leaves the compute estimate incomplete, because the
+    server may have kept working after the client gave up.
+    """
 
     api_usd: Decimal
     reserved_usd: Decimal
-    compute_usd: Decimal | None
+    reserved_tokens: int
+    calls: int
+    calls_without_usage: int
+    unreturned_calls: int
+    compute_configured: bool
+    compute_usd: Decimal | None  # None when there is no hourly rate or a call's time is unknown
     source: str
     checked: date
     note: str = COST_NOTE
 
     @property
+    def compute_complete(self) -> bool:
+        return self.compute_usd is not None and self.unreturned_calls == 0
+
+    @property
     def compute_label(self) -> str:
-        if self.compute_usd is None:
+        if not self.compute_configured:
             return "Not configured"
-        return f"estimated USD {self.compute_usd:f}"
+        if self.compute_usd is None:
+            return "unknown, the time of a call without a usable reply was not recorded"
+        amount = f"estimated USD {self.compute_usd:f}"
+        if self.compute_complete:
+            return amount
+        plural = "" if self.unreturned_calls == 1 else "s"
+        return f"{amount}, incomplete: {self.unreturned_calls} call{plural} got no usable reply"
+
+
+def cost_lines(cost: CostEstimate) -> tuple[str, ...]:
+    """The cost summary shared by the run view, the worker check and the report."""
+    unknown = ", incomplete" if cost.calls_without_usage else ""
+    return (
+        f"API charges: estimated USD {cost.api_usd:f}{unknown}",
+        f"Retained reservations: estimated USD {cost.reserved_usd:f}, "
+        f"{cost.reserved_tokens} tokens",
+        f"Calls without reported usage: {cost.calls_without_usage} of {cost.calls}",
+        f"Compute cost: {cost.compute_label}",
+    )
 
 
 def captured_reasoning(reasoning: str | None) -> bool:
@@ -68,48 +101,63 @@ def _verified_log(directory: Path, run_id: str) -> RunLog:
     return RunLog(directory, run_id, index)
 
 
-def _model_duration_ms(log: RunLog) -> float:
-    return sum(entry.duration_ms for entry in log.read_entries() if isinstance(entry, ModelTurn))
+def _model_time_ms(log: RunLog, ending: RunRecord, charges: RunCharges) -> float | None:
+    """Time spent on model calls, or None when a sent call's time is unknown."""
+    logged = sum(entry.duration_ms for entry in log.read_entries() if isinstance(entry, ModelTurn))
+    if charges.unreturned_calls == 0:
+        return logged
+    waited = ending.usage.unreturned_call_ms
+    return logged + waited if waited else None
 
 
-def run_cost(directory: Path, run_id: str) -> CostEstimate:
-    rates = load_rates(directory)
-    log = _verified_log(directory, run_id)
+def _ending(log: RunLog) -> RunRecord:
     ending = log.run_record()
     if ending is None:
-        raise ValueError(f"run {run_id} has no ending record")
-    charges = reconcile_run(directory, log, ending)
-    return CostEstimate(
-        api_usd=charges.confirmed_usd,
-        reserved_usd=charges.reserved_usd,
-        compute_usd=rates.price.compute_cost_usd(model_duration_ms=_model_duration_ms(log)),
-        source=public_source(rates.price.source),
-        checked=rates.price.checked,
-    )
+        raise ValueError(f"run {log.run_id} has no ending record")
+    return ending
 
 
-def experiment_cost(directory: Path) -> CostEstimate:
-    rates = load_rates(directory)
-    verify_experiment(directory)
+def cost_of(logs: Iterable[RunLog], price: ModelPrice) -> CostEstimate:
+    """Total cost of finished runs. One unknown call time makes the compute total unknown."""
     api = reserved = Decimal(0)
-    duration = 0.0
-    index = _index(directory)
-    for run_id in _run_ids(directory):
-        log = RunLog(directory, run_id, index)
-        ending = log.run_record()
-        if ending is None:
-            raise ValueError(f"run {run_id} has no ending record")
-        charges = reconcile_run(directory, log, ending)
+    reserved_tokens = calls = without_usage = unreturned = 0
+    duration: float | None = 0.0
+    for log in logs:
+        ending = _ending(log)
+        charges = reconcile_ending(log, ending, price)
         api += charges.confirmed_usd
         reserved += charges.reserved_usd
-        duration += _model_duration_ms(log)
+        reserved_tokens += charges.reserved_tokens
+        calls += charges.calls
+        without_usage += charges.calls_without_usage
+        unreturned += charges.unreturned_calls
+        time_ms = _model_time_ms(log, ending, charges)
+        duration = None if duration is None or time_ms is None else duration + time_ms
     return CostEstimate(
         api_usd=api,
         reserved_usd=reserved,
-        compute_usd=rates.price.compute_cost_usd(model_duration_ms=duration),
-        source=public_source(rates.price.source),
-        checked=rates.price.checked,
+        reserved_tokens=reserved_tokens,
+        calls=calls,
+        calls_without_usage=without_usage,
+        unreturned_calls=unreturned,
+        compute_configured=price.compute_usd_per_hour is not None,
+        compute_usd=(
+            None if duration is None else price.compute_cost_usd(model_duration_ms=duration)
+        ),
+        source=public_source(price.source),
+        checked=price.checked,
     )
+
+
+def run_cost(directory: Path, run_id: str) -> CostEstimate:
+    return cost_of([_verified_log(directory, run_id)], load_rates(directory).price)
+
+
+def experiment_cost(directory: Path) -> CostEstimate:
+    verify_experiment(directory)
+    index = _index(directory)
+    logs = [RunLog(directory, run_id, index) for run_id in _run_ids(directory)]
+    return cost_of(logs, load_rates(directory).price)
 
 
 def reasoning_coverage(directory: Path) -> tuple[ReasoningCoverage, ...]:
@@ -136,6 +184,13 @@ def _version_line(context: RunContext) -> str:
     return (
         f"Records: schema version {context.schema_version}, rubric version {context.rubric_version}"
     )
+
+
+def _turn_line(turn: ModelTurn) -> str:
+    amount = f"{turn.charged_tokens} tokens"
+    if turn.charge_is_reservation:
+        amount = f"usage unknown, reserved {amount}"
+    return f"Turn {turn.turn}  {turn.duration_ms:g} ms  {amount}  estimated USD {turn.cost_usd:f}"
 
 
 def _grade_line(role: str, task_succeeded: bool | None, goal_reached: bool) -> str:
@@ -166,10 +221,7 @@ def run_view(directory: Path, run_id: str) -> str:
     for entry in log.read_entries():
         if isinstance(entry, ModelTurn):
             content = log.read_content(entry)
-            lines.append(
-                f"Turn {entry.turn}  {entry.duration_ms:g} ms  "
-                f"{entry.charged_tokens} tokens  estimated USD {entry.cost_usd:f}"
-            )
+            lines.append(_turn_line(entry))
             if content.text:
                 lines.append(f"  text: {content.text}")
             reasoning = (
@@ -198,9 +250,7 @@ def run_view(directory: Path, run_id: str) -> str:
             COST_NOTE,
             f"Pricing source: {public_source(rates.price.source)}",
             f"Rates checked: {rates.price.checked}",
-            f"API charges: estimated USD {cost.api_usd:f}",
-            f"Retained reservations: estimated USD {cost.reserved_usd:f}",
-            f"Compute cost: {cost.compute_label}",
+            *cost_lines(cost),
         ]
     )
     return "\n".join(lines) + "\n"

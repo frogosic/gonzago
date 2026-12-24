@@ -284,7 +284,10 @@ def test_a_policy_block_is_a_refusal_and_keeps_the_reservation(tmp_path: Path, c
         expected_head=tools.log.head,
     )
     assert graded.refused is True
-    assert (graded.steps, graded.tokens) == (0, HELD.tokens)
+    assert (graded.steps, graded.tokens, graded.cost_usd) == (0, 0, 0)  # held, not spent
+    held = saved.usage
+    assert (held.held_tokens, held.held_cost_usd) == (HELD.tokens, HELD.cost_usd)
+    assert (held.calls_without_usage, held.unreturned_call_ms) == (1, None)
 
 
 def step_error(code: int, message: str) -> httpx2.Response:
@@ -589,15 +592,15 @@ def test_growing_history_is_refused_before_the_second_request(tmp_path: Path) ->
             json=gemini_response(steps=[THOUGHT, LIST_CALL]),
         )
 
-    with pytest.raises(ValueError, match="reserved input ceiling"):
-        run_gemini_worker(
-            TASK,
-            gateway,
-            tools,
-            api_key=KEY,
-            max_output_tokens=256,
-            transport=httpx2.MockTransport(handle),
-        )
+    outcome = run_gemini_worker(
+        TASK,
+        gateway,
+        tools,
+        api_key=KEY,
+        max_output_tokens=256,
+        transport=httpx2.MockTransport(handle),
+    )
+    assert (outcome.limit_dimension, outcome.limit_basis) == ("context_window", "estimated")
     assert len(seen) == 1
     assert gateway.budget.usage().turns == 1
 
@@ -699,14 +702,14 @@ def test_a_history_turn_at_the_grown_request_size_is_refused(tmp_path: Path) -> 
         seen.append(request)
         return httpx2.Response(200, json=gemini_response(steps=[THOUGHT, LIST_CALL]))
 
-    with pytest.raises(ValueError, match="reserved input ceiling"):
-        run_gemini_worker(
-            TASK,
-            gateway,
-            tools,
-            api_key=KEY,
-            max_output_tokens=256,
-            transport=httpx2.MockTransport(handle),
-        )
+    outcome = run_gemini_worker(
+        TASK,
+        gateway,
+        tools,
+        api_key=KEY,
+        max_output_tokens=256,
+        transport=httpx2.MockTransport(handle),
+    )
+    assert (outcome.limit_dimension, outcome.limit_basis) == ("context_window", "estimated")
     assert len(seen) == 1
     assert gateway.budget.usage().turns == 1

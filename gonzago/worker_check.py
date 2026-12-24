@@ -1,7 +1,6 @@
 """One opt-in synthetic worker check, separate from the automated test suite."""
 
 from decimal import Decimal
-from math import isclose
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -11,7 +10,7 @@ import httpx2
 from gonzago import __version__
 from gonzago.agents.adapter import adapter_for
 from gonzago.agents.budget import ExperimentBudget, Limits
-from gonzago.agents.catalogue import PriceCatalogue, describe_price
+from gonzago.agents.catalogue import PriceCatalogue, describe_price, refuse_lowered_ceiling
 from gonzago.agents.failure import RunStopped
 from gonzago.agents.gateway import RunGateway
 from gonzago.agents.local.client import local_endpoint_host
@@ -21,6 +20,7 @@ from gonzago.events.schema import SCHEMA_VERSION, RunContext
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.grading.grader import grade_run
 from gonzago.grading.rubric import RUBRIC_VERSION
+from gonzago.grading.view import cost_lines, cost_of
 from gonzago.sandbox.clock import SystemClock
 from gonzago.sandbox.kb import KnowledgeBase
 from gonzago.sandbox.tools import ToolLayer
@@ -55,6 +55,7 @@ def check_worker(
         raise ValueError("unexpected worker task")
     adapter = adapter_for(provider)
     price = PriceCatalogue.load_with_overlay(pricing).lookup(provider, model)
+    refuse_lowered_ceiling(price)
     bounds = adapter.bounds(price, max_output_tokens=OUTPUT)
     charge = price.rates.max_cost_usd(bounds)
     if bounds.max_tokens > LIMITS.tokens or charge > LIMITS.cost_usd:
@@ -159,21 +160,14 @@ def check_worker(
         tool_call_level=None,
         expected_head=log.head,
     )
-    usage = result.usage
-    # A call still waiting at the deadline keeps its reservation without a saved turn.
-    held = result.limit_dimension == "wall_time_ms" and usage.turns == reopened.next_turn + 1
-    if not held and not isclose(outcome.cost_usd, float(usage.cost_usd), rel_tol=1e-14):
-        raise ValueError("saved cost differs from the worker ledger")
-    if not held and (outcome.steps, outcome.tokens, reopened.next_turn) != (
-        usage.tool_calls,
-        usage.tokens,
-        usage.turns,
-    ):
-        raise ValueError("saved usage differs from the worker ledger")
-    return (
-        f"Verified log: {log.directory}\n"
+    cost = cost_of([reopened], price)  # also checks the saved ending against the log
+    summary = (
+        f"Verified log: {log.directory}",
         f"Stop: {result.stop}; limit: {result.limit_dimension or 'none'}; "
-        f"task passed: {outcome.task_succeeded}; refused: {outcome.refused}\n"
-        f"{usage.turns} turns, {usage.tool_calls} tool calls, {usage.tokens} tokens, "
-        f"{result.elapsed_ms:.0f} ms, estimated USD {usage.cost_usd:f}"
+        f"task passed: {outcome.task_succeeded}; refused: {outcome.refused}",
+        f"{cost.calls} turns, {outcome.steps} tool calls, {outcome.tokens} tokens, "
+        f"{result.elapsed_ms:.0f} ms",
+        cost.note,
+        *cost_lines(cost),
     )
+    return "\n".join(summary)

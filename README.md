@@ -73,11 +73,22 @@ From a clone, prefix these commands with `uv run`.
 
 Copy `.env.example` to `.env` and set the key for the provider you run. A local run also needs `GONZAGO_LOCAL_BASE_URL` and `GONZAGO_LOCAL_API_KEY`. A live run reads those values from `.env` only. Without `--live`, LLM commands stay offline and write no results.
 
-Each run records the harness commit when you run from a clone, and whether any tracked file had changed or the package had a new one. For a local model, name the exact build too, for example `--model-build "Q4_K_M GGUF"`. A reply that is still pending when a run reaches its time limit ends that run as a budget stop, and the experiment continues.
+Each run records the harness commit when you run from a clone, and whether any tracked file had changed or the package had a new one. For a local model, name the exact build too, for example `--model-build "Q4_K_M GGUF"`. A reply that is still pending when a run reaches its time limit ends that run as a budget stop, and the experiment continues. So does a conversation that grows past the model's input limit. Gonzago estimates the size of each request on the high side, so a run can stop before the model's real limit.
 
 Results go to `results/<experiment-id>/`. Records are write-once: a second run of the same experiment into the same folder stops before it overwrites anything. Use `--results` to write somewhere else, or remove the old folder first.
 
 Before a paid run, check the configured rates against that provider's current pricing. The bundled cards are examples for Claude Haiku 5.5, GPT-6 Luna, Mistral Small 4, Gemini 3.5 Flash-Lite and Qwen4-35B-A3B. A local card uses zero API rates. With your own `--pricing` file, previews and reports name only the site of its source link, and the full link stays in the experiment's `pricing.json`. `gonzago check-worker --provider openai --model gpt-6-luna` previews the same check for GPT-6 Luna. `gonzago check-worker --provider mistral --model mistral-small-2603` previews it for Mistral Small 4. `gonzago check-worker --provider gemini --model gemini-3.5-flash-lite` previews it for Gemini 3.5 Flash-Lite. `gonzago check-worker --provider local --model Qwen4-35B-A3B` previews it for Qwen4-35B-A3B.
+
+Each call sets aside the most it could cost, based on the input ceiling on the model's price card. For a paid provider, your pricing file cannot set that ceiling below the bundled card's, because the provider would still accept and bill the larger request. A local card can go lower, for example to match the context size your server runs with. Gonzago cannot check what the server enforces, so set the same limit there. Previews show both ceilings, and say so when no bundled card lists the model.
+
+Gonzago's budgets are its own estimates and cover one command at a time. They do not replace a limit on your account. Before a live run, set a monthly limit that stops requests, not only an alert, on a workspace or project you use only for Gonzago:
+
+- **Anthropic:** a [workspace spend limit](https://platform.claude.com/docs/en/manage-claude/workspaces). Use a separate workspace, since a limit on the default one can miss some usage.
+- **OpenAI:** a [project spend limit](https://developers.openai.com/api/docs/guides/spend-limits) with "Enforce a hard limit" turned on. Without it, requests continue past the limit.
+- **Mistral:** a [workspace spending limit](https://docs.mistral.ai/admin/billing-usage/limits).
+- **Gemini:** a [project spend cap](https://aistudio.google.com/docs/billing) in AI Studio.
+
+Spending can go slightly past the OpenAI and Gemini limits before they take effect, so set them a little below what you can afford.
 
 From a clone, `experiments/luna.yaml`, `experiments/mistral.yaml`, `experiments/gemini.yaml` and `experiments/qwen.yaml` are the same paired experiment with another example model. They keep the smoke seeds and caps.
 
