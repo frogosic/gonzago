@@ -9,7 +9,7 @@ from anthropic import APITimeoutError
 
 from gonzago.agents.pricing import TokenUsage
 from gonzago.agents.scripted import WorkerTools
-from gonzago.events.schema import ModelContent, ModelTurn, RunRecord, RunUsage
+from gonzago.events.schema import ModelContent, ModelTurn, Outcome, RunRecord, RunUsage
 from gonzago.events.store import EventIndex, RunLog, digest
 from gonzago.experiments.expand import expand_experiment
 from gonzago.experiments.record import load_plan, rates_for, save_plan, save_rates
@@ -170,14 +170,15 @@ def test_regrade_uses_the_saved_context_not_the_outcome_identity(tmp_path: Path)
     assert rebuilt[0].seed == 1
 
 
-def test_an_empty_finished_run_regrades_from_its_genesis_head(tmp_path: Path) -> None:
+def run_without_entries(tmp_path: Path) -> tuple[Path, Outcome]:
+    """A model run whose time was up before its first request, so its log is empty."""
     spec = ExperimentSpec.model_validate(
         {
             "id": "workers",
             "scenario": "acme_software",
             "provider": "anthropic",
             "model": "claude-haiku-5-5",
-            "agent": "scripted",
+            "agent": "llm",
             "seeds": [1],
             "cell_budget": {
                 "tool_calls": 8,
@@ -241,6 +242,11 @@ def test_an_empty_finished_run_regrades_from_its_genesis_head(tmp_path: Path) ->
         expected_head=index.head(run.run_id),
     )
     (log.directory / "outcome.json").write_text(outcome.model_dump_json(), encoding="utf-8")
+    return root, outcome
+
+
+def test_an_empty_finished_run_regrades_from_its_genesis_head(tmp_path: Path) -> None:
+    root, outcome = run_without_entries(tmp_path)
 
     rebuilt = regrade_experiment(root)
 

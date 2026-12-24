@@ -4,7 +4,7 @@ from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
 
-from gonzago.events.schema import Outcome, RunContext, RunRecord
+from gonzago.events.schema import ModelTurn, Outcome, RunContext, RunRecord
 from gonzago.events.store import EventIndex, LogError, RunLog
 from gonzago.experiments.record import (
     ExperimentPlan,
@@ -160,6 +160,23 @@ def _require_rates(plan: ExperimentPlan, planned: PlannedRunRecord, rates: Exper
         raise ValueError(f"run {planned.run_id} does not fit the saved rates: {error}") from error
 
 
+def _require_agent_kind(log: RunLog, ending: RunRecord, plan: ExperimentPlan) -> None:
+    """The verified log and ending must be ones the planned kind of agent can leave.
+
+    A model acts only by replying, so its log starts with a reply. A script never gets a
+    reply, and only its tool-call limit can stop it.
+    """
+    entries = log.read_entries()
+    if plan.agent == "llm":
+        matches = not entries or isinstance(entries[0], ModelTurn)
+    else:
+        matches = ending.limit_dimension in (None, "tool_calls") and not any(
+            isinstance(entry, ModelTurn) for entry in entries
+        )
+    if not matches:
+        raise ValueError(f"run {log.run_id} was not made by the planned agent, {plan.agent}")
+
+
 def _saved_index(root: Path) -> EventIndex | None:
     return EventIndex(root) if (root / "index.sqlite").exists() else None
 
@@ -201,6 +218,7 @@ def verify_run(
         log.verify(expected_head if expected_head is not None else log.head)
     except LogError as error:
         raise ValueError(str(error)) from error
+    _require_agent_kind(log, ending, plan)
     reconcile_run(root, log, ending, planned.budget)
     return ending
 
@@ -263,7 +281,13 @@ def _checked_plan(directory: Path) -> tuple[ExperimentPlan, EventIndex | None]:
         raise ValueError(f"{directory}: planned runs are missing: {', '.join(missing)}")
     if extra:
         raise ValueError(f"{directory}: unplanned runs are present: {', '.join(extra)}")
-    return plan, _saved_index(directory)
+    index = _saved_index(directory)
+    unplanned = [] if index is None else sorted(set(index.heads()) - expected)
+    if unplanned:
+        raise ValueError(
+            f"{directory}: the index lists runs that are not in the plan: {', '.join(unplanned)}"
+        )
+    return plan, index
 
 
 def verify_experiment(directory: Path) -> None:
