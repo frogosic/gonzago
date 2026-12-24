@@ -10,6 +10,7 @@ import httpx2
 from mistralai.client import Mistral
 
 from gonzago.agents.reply_errors import CHAT_ARGUMENTS, refuse_reported_error
+from gonzago.agents.sdk_logging import refuse_debug_logging
 
 _ORIGIN = "https://api.mistral.ai"
 _COMPLETIONS = httpx2.URL(f"{_ORIGIN}/v1/chat/completions")
@@ -22,6 +23,7 @@ def validate_client_config(api_key: str) -> None:
     for name in _BLOCKED_ENV:
         if os.environ.get(name):
             raise ValueError(f"{name} is not allowed by the gateway")
+    refuse_debug_logging()
 
 
 @contextmanager

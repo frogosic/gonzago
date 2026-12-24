@@ -185,7 +185,7 @@ def test_server_error_saves_a_sanitized_record(tmp_path: Path) -> None:
         del request
         return httpx2.Response(
             500,
-            headers={"x-request-id": "gemini-req-1"},
+            headers={"x-request-id": "00000000-0000-4000-8000-000000000500"},
             json={"message": "upstream failed", "type": "server_error", "secret": "LEAKME"},
         )
 
@@ -201,11 +201,11 @@ def test_server_error_saves_a_sanitized_record(tmp_path: Path) -> None:
     saved = tools.log.error_record()
     assert saved is not None
     assert saved.status == 500
-    assert saved.request_id == "gemini-req-1"
-    assert saved.message == "upstream failed"
+    assert saved.request_id == "00000000-0000-4000-8000-000000000500"
+    assert saved.category == "provider_failure"
     dumped = tools.log.error_path.read_text(encoding="utf-8")
     assert "LEAKME" not in dumped
-    assert "Body:" not in dumped
+    assert "upstream failed" not in dumped
     ending = tools.log.run_record()
     assert ending is not None and ending.stop == "error"
 

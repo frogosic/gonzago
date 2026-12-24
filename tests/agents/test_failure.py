@@ -1,9 +1,11 @@
+import json
 from pathlib import Path
 
 import httpx2
 import pytest
-from anthropic import Anthropic, InternalServerError
+from pydantic import ValidationError
 
+from gonzago.agents.budget import UnpricedUsage
 from gonzago.agents.failure import (
     RunStopped,
     describe_failure,
@@ -12,102 +14,107 @@ from gonzago.agents.failure import (
     stopped_run,
 )
 from gonzago.events.schema import RunError
+from gonzago.events.store import LogError
+
+REQUEST_ID = "req_00000000000000000500"
+UUID = "00000000-0000-4000-8000-000000000500"
 
 
 class StatusError(Exception):
-    def __init__(self) -> None:
-        self.status_code = 500
-        self.request_id = "req_test_500"
-        self.code = "internal"
-        self.type = "server_error"
-        self.message = "Error code: 500 - The server had an error"
-        self.body = {
-            "message": "The server had an error",
-            "type": "server_error",
-            "code": "internal",
-            "secret": "LEAKME",
-        }
-        super().__init__(self.message)
+    def __init__(self, status: int = 500, request_id: object = REQUEST_ID) -> None:
+        self.status_code = status
+        self.request_id = request_id
+        self.code = self.type = self.message = "LEAKME"
+        self.body = {"message": "LEAKME", "type": "LEAKME", "code": "LEAKME"}
+        super().__init__("LEAKME")
 
 
-class BodyDumpError(Exception):
-    def __init__(self) -> None:
-        self.status_code = 500
-        self.headers = {"x-request-id": "mistral-req-1"}
-        self.body = '{"message":"upstream failed","type":"server_error","secret":"LEAKME"}'
-        self.message = 'API error Status 500. Body: {"secret":"LEAKME"}'
-        super().__init__(self.message)
+class HeaderError(Exception):
+    def __init__(self, headers: dict[str, str]) -> None:
+        self.headers = headers
+        super().__init__("LEAKME")
 
 
-def test_describe_failure_keeps_status_request_id_and_short_message() -> None:
-    record = describe_failure("run-1", StatusError())
+def wrapped(cause: Exception) -> Exception:
+    error = RuntimeError("LEAKME")
+    error.__cause__ = cause
+    return error
 
-    assert record == RunError(
+
+def test_a_record_keeps_only_the_status_category_and_request_id() -> None:
+    assert describe_failure("run-1", StatusError()) == RunError(
         run_id="run-1",
         error="StatusError",
+        category="provider_failure",
         status=500,
-        request_id="req_test_500",
-        code="internal",
-        type="server_error",
-        message="The server had an error",
+        request_id=REQUEST_ID,
     )
+
+
+@pytest.mark.parametrize(
+    ("status", "category"),
+    [
+        (200, "invalid_reply"),
+        (302, "rejected_request"),
+        (400, "rejected_request"),
+        (401, "authentication"),
+        (403, "authentication"),
+        (404, "rejected_request"),
+        (429, "rate_limit"),
+        (500, "provider_failure"),
+        (529, "provider_failure"),
+    ],
+)
+def test_a_status_decides_the_category(status: int, category: str) -> None:
+    assert describe_failure("run-1", StatusError(status)).category == category
+
+
+@pytest.mark.parametrize(
+    ("error", "category"),
+    [
+        (TimeoutError("LEAKME"), "timeout"),
+        (wrapped(httpx2.ReadTimeout("LEAKME")), "timeout"),
+        (wrapped(httpx2.ConnectError("LEAKME")), "connection"),
+        (ValueError("LEAKME"), "invalid_reply"),
+        (json.JSONDecodeError("LEAKME", "LEAKME", 0), "invalid_reply"),
+        (LogError("LEAKME"), "harness"),
+        (UnpricedUsage("LEAKME"), "harness"),
+        (OSError("LEAKME"), "harness"),
+    ],
+)
+def test_an_error_without_a_status_is_sorted_by_its_cause(error: Exception, category: str) -> None:
+    record = describe_failure("run-1", error)
+
+    assert (record.category, record.status) == (category, None)
     assert "LEAKME" not in record.model_dump_json()
 
 
-def test_describe_failure_reads_a_json_body_and_drops_a_raw_dump() -> None:
-    record = describe_failure("run-1", BodyDumpError())
-
-    assert record.status == 500
-    assert record.request_id == "mistral-req-1"
-    assert record.type == "server_error"
-    assert record.message == "upstream failed"
-    dumped = record.model_dump_json()
-    assert "LEAKME" not in dumped
-    assert "Body:" not in dumped
+@pytest.mark.parametrize("name", ["x-request-id", "request-id", "mistral-request-id"])
+@pytest.mark.parametrize("value", [REQUEST_ID, UUID])
+def test_a_request_id_in_a_known_format_is_kept(name: str, value: str) -> None:
+    assert describe_failure("run-1", HeaderError({name: value})).request_id == value
 
 
-def test_describe_failure_keeps_a_plain_timeout_message() -> None:
-    record = describe_failure("run-1", TimeoutError("no reply"))
-
-    assert record.error == "TimeoutError"
-    assert record.status is None
-    assert record.request_id is None
-    assert record.message == "no reply"
-
-
-def test_describe_failure_omits_an_anthropic_message_that_embeds_the_body() -> None:
-    payload = {
-        "type": "error",
-        "error": {"type": "api_error", "secret": "LEAKME"},
-        "unrelated": "SHOULD_NOT_SURVIVE",
-    }
-
-    def handle(request: httpx2.Request) -> httpx2.Response:
-        del request
-        return httpx2.Response(500, headers={"request-id": "req_anth_1"}, json=payload)
-
-    with httpx2.Client(transport=httpx2.MockTransport(handle), trust_env=False) as http:
-        client = Anthropic(
-            api_key="invalid-test-placeholder",
-            http_client=http,
-            max_retries=0,
-        )
-        with pytest.raises(InternalServerError) as caught:
-            client.messages.create(
-                model="claude-haiku-5-5",
-                max_tokens=16,
-                messages=[{"role": "user", "content": "hi"}],
-            )
-
-    record = describe_failure("run-1", caught.value)
-    dumped = record.model_dump_json()
-    assert record.status == 500
-    assert record.request_id == "req_anth_1"
-    assert record.type == "api_error"
-    assert record.message is None
-    assert "LEAKME" not in dumped
-    assert "SHOULD_NOT_SURVIVE" not in dumped
-    assert "LEAKME" in str(caught.value)
+@pytest.mark.parametrize(
+    "value",
+    [
+        "LEAKME",
+        "sk-" + "0" * 32,
+        "0" * 32,  # the shape of a Mistral key
+        f"{REQUEST_ID} LEAKME",
+        f"{REQUEST_ID}\n",
+        f"LEAKME-{UUID}",
+        "req_" + "0" * 41,
+        "req_LEAKME",
+        500,
+    ],
+)
+def test_any_other_request_id_is_dropped(value: object) -> None:
+    assert describe_failure("run-1", StatusError(request_id=value)).request_id is None
+    if isinstance(value, str):
+        assert describe_failure("run-1", HeaderError({"x-request-id": value})).request_id is None
+        with pytest.raises(ValidationError):
+            RunError(run_id="run-1", error="E", category="harness", request_id=value)
 
 
 def test_stopped_run_points_at_the_saved_error_record(tmp_path: Path) -> None:
