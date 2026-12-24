@@ -8,7 +8,12 @@ from google.genai.interactions import Interaction
 from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.gateway import Reply, RunGateway, UndispatchedRequest
 from gonzago.agents.gemini.client import interactions_client, validate_client_config
-from gonzago.agents.gemini.messages import echo_steps, format_request, parse_reply
+from gonzago.agents.gemini.messages import (
+    echo_steps,
+    format_request,
+    parse_reply,
+    refusal_reply,
+)
 from gonzago.agents.pricing import CallBounds, estimated_input_size
 from gonzago.agents.transport import Deadline, DeadlineTransport
 from gonzago.agents.worker import PreparedTurn, WorkerContext, WorkerRun, run_model_worker
@@ -82,16 +87,22 @@ def run_gemini_worker(
                 timeout=deadline.left(),
                 transport=transport or DeadlineTransport(deadline),
             ) as client:
-                response = client.interactions.create(
-                    model=model,
-                    input=request.input,
-                    tools=request.tools,
-                    store=False,
-                    stream=False,
-                    service_tier="standard",
-                    cache_control={"mode": "off"},
-                    generation_config={"max_output_tokens": bounds.max_output_tokens},
-                )
+                try:
+                    response = client.interactions.create(
+                        model=model,
+                        input=request.input,
+                        tools=request.tools,
+                        store=False,
+                        stream=False,
+                        service_tier="standard",
+                        cache_control={"mode": "off"},
+                        generation_config={"max_output_tokens": bounds.max_output_tokens},
+                    )
+                except Exception as error:
+                    refusal = refusal_reply(error)
+                    if refusal is None:
+                        raise
+                    return refusal
             if not isinstance(response, Interaction):
                 raise ValueError("invalid Gemini response")
             reply = parse_reply(response, expected_model=model)

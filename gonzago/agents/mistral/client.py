@@ -1,5 +1,6 @@
 """Private SDK transport for one budgeted Mistral chat-completions attempt."""
 
+import json
 import os
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -7,6 +8,8 @@ from math import isfinite
 
 import httpx2
 from mistralai.client import Mistral
+
+from gonzago.agents.reply_errors import CHAT_ARGUMENTS, refuse_reported_error
 
 _ORIGIN = "https://api.mistral.ai"
 _COMPLETIONS = httpx2.URL(f"{_ORIGIN}/v1/chat/completions")
@@ -43,11 +46,22 @@ def chat_client(
             raise RuntimeError("only one request is allowed per reservation")
         attempted = True
 
+    def check_reply(response: httpx2.Response) -> None:
+        """The SDK drops fields it does not declare, so read the reply before it does."""
+        if not response.is_success:
+            return
+        response.read()
+        try:
+            data: object = json.loads(response.content)
+        except ValueError:
+            return  # the SDK reports a reply that is not JSON
+        refuse_reported_error(data, except_at=(CHAT_ARGUMENTS,))
+
     with httpx2.Client(
         trust_env=False,
         follow_redirects=False,
         timeout=timeout,
-        event_hooks={"request": [guard]},
+        event_hooks={"request": [guard], "response": [check_reply]},
         transport=transport,
     ) as http:
         yield Mistral(

@@ -303,6 +303,45 @@ def test_unsupported_response_rejected(changes: dict[str, object]) -> None:
         parse_reply(raw, expected_model=MODEL)
 
 
+ERROR: dict[str, object] = {"error": {"code": 14, "message": "LEAKME"}}
+NO_DETAILS: dict[str, object] = {"error": {}}
+TEXT: dict[str, object] = {"type": "text", "text": "Done."}
+OUTPUT: dict[str, object] = {"type": "model_output", "content": [TEXT]}
+THOUGHT: dict[str, object] = {"type": "thought", "signature": "sig", "summary": [TEXT]}
+
+
+@pytest.mark.parametrize("status", ["requires_action", "completed", "incomplete"])
+@pytest.mark.parametrize(
+    "changes",
+    [
+        ERROR,
+        {"errors": [{"message": "LEAKME"}]},
+        {"steps": [CALL | ERROR]},
+        {"steps": [CALL | NO_DETAILS]},
+        {"steps": [CALL | {"errors": [ERROR]}]},
+        {"steps": [CALL | {"is_error": True}]},
+        {"steps": [CALL, CALL | {"id": "second"} | ERROR]},
+        {"steps": [THOUGHT | ERROR, CALL]},
+        {"steps": [OUTPUT | ERROR, CALL]},
+        {"steps": [THOUGHT | {"summary": [TEXT | ERROR]}, CALL]},
+        {"steps": [OUTPUT | {"content": [TEXT | ERROR]}, CALL]},
+    ],
+)
+def test_an_error_anywhere_in_a_reply_is_a_failure(changes: dict[str, object], status: str) -> None:
+    raw = Interaction.model_validate(response(**(changes | {"status": status})))
+    with pytest.raises(ValueError, match="the model reply reports an error") as caught:
+        parse_reply(raw, expected_model=MODEL)
+    assert "LEAKME" not in "".join(traceback.format_exception(caught.value))
+
+
+def test_an_empty_error_field_or_an_argument_named_error_is_accepted() -> None:
+    call = CALL | {"arguments": {"text": "done"} | ERROR, "error": None, "is_error": False}
+    raw = Interaction.model_validate(response(steps=[call], error=None, errors=[]))
+    reply = parse_reply(raw, expected_model=MODEL)
+    assert reply.content.stop_reason == "tool_use"
+    assert reply.content.tool_calls[0].args == {"text": "done"} | ERROR
+
+
 def test_missing_usage_cannot_turn_into_zero_cost() -> None:
     raw = Interaction.model_validate(response()).model_copy(update={"usage": None})
     with pytest.raises(ValueError, match="missing token usage"):

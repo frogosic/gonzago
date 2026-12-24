@@ -16,6 +16,7 @@ from pydantic_core import PydanticSerializationError
 
 from gonzago.agents.gateway import Reply
 from gonzago.agents.pricing import TokenUsage
+from gonzago.agents.reply_errors import refuse_reported_error
 from gonzago.agents.worker import WorkerContext
 from gonzago.events.schema import ModelContent, RequestedTool
 from gonzago.sandbox.tools import Result, encode_result
@@ -24,6 +25,21 @@ _ECHO_TYPES = frozenset({"thought", "model_output", "function_call"})
 _USAGE_COUNTS = ("total_input_tokens", "total_output_tokens", "total_tokens")
 _OPTIONAL_COUNTS = ("total_cached_tokens", "total_thought_tokens", "total_tool_use_tokens")
 _AUDIO_COUNTS = ("total_audio_seconds", "total_audio_video_seconds", "total_standby_seconds")
+# Tool arguments, and the parts of our own request that an interaction can send back:
+# tool schemas, earlier tool arguments and the mark on a tool result that failed.
+_NOT_REPORTS = (
+    ("steps", "[function_call]", "arguments"),
+    ("tools", "[function]", "parameters"),
+    ("input", "[function_call]", "arguments"),
+    ("input", "[function_result]", "is_error"),
+)
+# The documented codes for a request or reply blocked by policy. Codes for copyright,
+# language and image output are left out, since they do not say the model declined.
+# https://ai.google.dev/gemini-api/docs/safety-settings
+# https://ai.google.dev/gemini-api/docs/api-errors
+_REFUSAL_CODES = frozenset(
+    {"safety", "jailbreak", "prohibited_content", "blocklist", "spii", "content_blocked"}
+)
 
 
 @dataclass(frozen=True)
@@ -150,6 +166,23 @@ def _usage(interaction: Interaction) -> TokenUsage:
     )
 
 
+def refusal_reply(error: Exception) -> Reply | None:
+    """The refusal behind a failed request, or None for any other failure.
+
+    Gemini reports a policy block as HTTP 400 with a code, and without usage.
+    """
+    body: object = getattr(error, "body", None)
+    if getattr(error, "status_code", None) != 400 or not isinstance(body, dict):
+        return None
+    detail = cast(dict[object, object], body).get("error")
+    if not isinstance(detail, dict):
+        return None
+    code = cast(dict[object, object], detail).get("code")
+    if not isinstance(code, str) or code not in _REFUSAL_CODES:
+        return None
+    return Reply(ModelContent(text="", reasoning=None, tool_calls=(), stop_reason="refusal"), None)
+
+
 def parse_reply(interaction: Interaction, *, expected_model: str) -> Reply:
     """Translate a complete SDK response without executing requested tools."""
     try:
@@ -186,12 +219,12 @@ def _text_blocks(blocks: object) -> list[str]:
 
 
 def _parse_reply(interaction: Interaction, *, expected_model: str) -> Reply:
+    dumped = interaction.model_dump(warnings=False)
+    refuse_reported_error(dumped, except_at=_NOT_REPORTS)
     # The SDK accepts model IDs outside its literal list, so revalidate without strict mode.
-    interaction = Interaction.model_validate(interaction.model_dump(warnings=False))
+    interaction = Interaction.model_validate(dumped)
     if interaction.model != expected_model:
         raise ValueError("response model differs from the priced model")
-    if interaction.errors:
-        raise ValueError("unexpected Gemini interaction error")
     if interaction.output_audio is not None or interaction.output_image is not None:
         raise ValueError("unsupported Gemini output")
     if interaction.output_video is not None:
@@ -200,13 +233,10 @@ def _parse_reply(interaction: Interaction, *, expected_model: str) -> Reply:
     reasoning: list[str] = []
     calls: list[RequestedTool] = []
     truncated = interaction.status == "incomplete"
-    refused = False
     for step in interaction.steps or []:
         if isinstance(step, ThoughtStep):
             reasoning.extend(_text_blocks(step.summary))
         elif isinstance(step, ModelOutputStep):
-            if step.error is not None:
-                refused = True
             text.extend(_text_blocks(step.content))
         elif isinstance(step, FunctionCallStep):
             if not step.id or not step.name:
@@ -233,9 +263,6 @@ def _parse_reply(interaction: Interaction, *, expected_model: str) -> Reply:
         calls = []
     else:
         raise ValueError("unexpected Gemini interaction status")
-    if refused:
-        stop_reason = "refusal"
-        calls = []
     content = ModelContent(
         text="".join(text),
         reasoning="\n".join(part for part in reasoning if part) or None,
