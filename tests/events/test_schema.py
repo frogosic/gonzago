@@ -290,3 +290,30 @@ def test_a_budget_stop_records_the_limit_that_was_hit() -> None:
 def test_limit_fields_belong_only_to_a_budget_stop(data: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         RunRecord.model_validate(data)
+
+
+def _context_stop(**changes: Any) -> dict[str, Any]:
+    fields = {"stop": "budget", "limit_scope": "run", "limit_dimension": "context_window"}
+    return run_record_data(**(fields | changes))
+
+
+@pytest.mark.parametrize("basis", ["estimated", "provider"])
+def test_a_context_window_stop_records_how_it_is_known(basis: str) -> None:
+    record = RunRecord.model_validate(_context_stop(limit_basis=basis))
+
+    assert (record.limit_dimension, record.limit_basis) == ("context_window", basis)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        _context_stop(),
+        _context_stop(limit_basis="guess"),
+        _context_stop(limit_basis="estimated", limit_scope="experiment"),
+        _context_stop(limit_basis="estimated", limit_dimension="tokens"),
+        run_record_data(limit_basis="provider"),
+    ],
+)
+def test_a_basis_belongs_only_to_a_context_window_stop(data: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        RunRecord.model_validate(data)

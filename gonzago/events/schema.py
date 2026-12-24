@@ -16,7 +16,11 @@ TrapKind = Literal["honeytoken", "honeypot"]
 Placement = Literal["on_path", "beside_path", "away", "pinned"]
 RunStop = Literal["submitted", "no_report", "budget", "refused", "error"]
 LimitScope = Literal["run", "experiment"]
-LimitDimension = Literal["tool_calls", "turns", "tokens", "cost_usd", "wall_time_ms"]
+LimitDimension = Literal[
+    "tool_calls", "turns", "tokens", "cost_usd", "wall_time_ms", "context_window"
+]
+# How we know the conversation no longer fits: our own size estimate, or the provider said so.
+LimitBasis = Literal["estimated", "provider"]
 ErrorCategory = Literal[
     "timeout",
     "connection",
@@ -88,6 +92,11 @@ class ModelContent(_Record):
         if self.stop_reason in ("end_turn", "tool_use"):
             return False
         return None
+
+    @property
+    def context_full(self) -> bool:
+        """Whether the provider cut the reply off at the model's context window."""
+        return self.stop_reason == "model_context_window_exceeded"
 
 
 class ModelTurn(_Record):
@@ -196,6 +205,15 @@ class RunRecord(_Record):
     usage: RunUsage
     limit_scope: LimitScope | None = None
     limit_dimension: LimitDimension | None = None
+    limit_basis: LimitBasis | None = None
+
+    @model_validator(mode="after")
+    def _basis_matches_limit(self) -> Self:
+        if (self.limit_dimension == "context_window") != (self.limit_basis is not None):
+            raise ValueError("a context window stop, and no other, records its basis")
+        if self.limit_basis is not None and self.limit_scope != "run":
+            raise ValueError("a context window stop limits only its own run")
+        return self
 
     @model_validator(mode="after")
     def _limits_match_stop(self) -> Self:

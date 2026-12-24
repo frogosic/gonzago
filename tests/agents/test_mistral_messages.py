@@ -196,8 +196,15 @@ def test_reasoning_usage_details_are_accepted(reasoning: int) -> None:
     assert reply.usage == TokenUsage(uncached_input=5, output=3)
 
 
-@pytest.mark.parametrize("reason", ["stop", "length", "model_length"])
-def test_only_tool_use_can_trigger_dispatch(tmp_path: Path, reason: str) -> None:
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        ("stop", "end_turn"),
+        ("length", "max_tokens"),
+        ("model_length", "model_context_window_exceeded"),
+    ],
+)
+def test_only_tool_use_can_trigger_dispatch(tmp_path: Path, reason: str, expected: str) -> None:
     gateway, tools = setup_run(tmp_path)
     raw = ChatCompletionResponse.model_validate(
         response(
@@ -221,7 +228,6 @@ def test_only_tool_use_can_trigger_dispatch(tmp_path: Path, reason: str) -> None
     (entry,) = tools.log.read_entries()
     assert isinstance(entry, ModelTurn)
     content = tools.log.read_content(entry)
-    expected = "end_turn" if reason == "stop" else "max_tokens"
     assert content.stop_reason == expected and content.tool_calls == (REPORT,)
     assert entry.charged_tokens == 8
 

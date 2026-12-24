@@ -6,7 +6,7 @@ import httpx2
 from google.genai.interactions import Interaction
 
 from gonzago.agents.catalogue import ModelPrice
-from gonzago.agents.gateway import Reply, RunGateway, UndispatchedRequest
+from gonzago.agents.gateway import Reply, RequestTooLarge, RunGateway
 from gonzago.agents.gemini.client import interactions_client, validate_client_config
 from gonzago.agents.gemini.messages import (
     echo_steps,
@@ -81,7 +81,7 @@ def run_gemini_worker(
 
         def send(model: str, deadline: Deadline) -> Reply:
             if gemini_request_bound(context, echoes=echoes) > bounds.max_prompt_tokens:
-                raise UndispatchedRequest("request exceeds the reserved input ceiling")
+                raise RequestTooLarge
             with interactions_client(
                 api_key=api_key,
                 timeout=deadline.left(),
@@ -112,4 +112,5 @@ def run_gemini_worker(
 
         return PreparedTurn(bounds, send)
 
+    # Gemini rejects a prompt that is too long with only a general code, so that stays an error.
     return run_model_worker(task, gateway, tools, prepare, disclose_budget=disclose_budget)

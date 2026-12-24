@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass
 from typing import cast
 
+from openai import BadRequestError
 from openai.types.chat import (
     ChatCompletion,
     ChatCompletionMessage,
@@ -202,6 +203,17 @@ def _usage(response: ChatCompletion) -> TokenUsage:
         uncached_input=prompt - cached,
         output=completion,
         cache_read=cached,
+    )
+
+
+def rejected_as_too_long(error: Exception) -> bool:
+    """Whether the server refused a request with an exact code for a full context window.
+
+    Accepts OpenAI's code, for servers that copy it, and the type that llama.cpp sends.
+    vLLM sends only a general type, so its rejection stays an error.
+    """
+    return isinstance(error, BadRequestError) and (
+        error.code == "context_length_exceeded" or error.type == "exceed_context_size_error"
     )
 
 

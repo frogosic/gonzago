@@ -41,6 +41,13 @@ class UndispatchedRequest(ValueError):
     """The provider was not called. The reservation is cancelled."""
 
 
+class RequestTooLarge(UndispatchedRequest):
+    """Our size estimate says the request does not fit in the reserved input ceiling."""
+
+    def __init__(self) -> None:
+        super().__init__("request exceeds the reserved input ceiling")
+
+
 class LateReply(BudgetExceeded):
     """The reply was recorded but must not be acted on."""
 

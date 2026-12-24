@@ -6,7 +6,7 @@ from pathlib import Path
 
 from gonzago.agents.adapter import adapter_for
 from gonzago.agents.catalogue import ModelPrice
-from gonzago.events.schema import ModelTurn, RunRecord
+from gonzago.events.schema import ModelContent, ModelTurn, RunRecord
 from gonzago.events.store import RunLog
 from gonzago.experiments.record import load_rates
 
@@ -28,12 +28,9 @@ def run_charges(directory: Path, log: RunLog) -> RunCharges:
     return _charges_from_log(log, rates.price)
 
 
-def _provider_refused(log: RunLog) -> bool | None:
-    refused: bool | None = None
-    for entry in log.read_entries():
-        if isinstance(entry, ModelTurn):
-            refused = log.read_content(entry).refused
-    return refused
+def _last_reply(log: RunLog) -> ModelContent | None:
+    turns = [entry for entry in log.read_entries() if isinstance(entry, ModelTurn)]
+    return log.read_content(turns[-1]) if turns else None
 
 
 def _reached_deadline(ending: RunRecord) -> bool:
@@ -44,13 +41,35 @@ def _reached_deadline(ending: RunRecord) -> bool:
     )
 
 
-def _require_refusal_match(log: RunLog, ending: RunRecord) -> None:
+def _require_refusal_match(log: RunLog, last: ModelContent | None, ending: RunRecord) -> None:
     """A late reply is logged but not acted on, so a late refusal ends on wall time."""
-    refused = _provider_refused(log) is True
+    refused = last is not None and last.refused is True
     if refused and _reached_deadline(ending):
         return
     if refused != (ending.stop == "refused"):
         raise ValueError(f"run {log.run_id} refusal ending does not match the verified log")
+
+
+def _require_context_match(log: RunLog, last: ModelContent | None, ending: RunRecord) -> None:
+    """A context window stop needs a reply cut off there, or a request after a tool turn."""
+    if last is not None and last.context_full:
+        matches = ending.limit_basis == "provider" or _reached_deadline(ending)
+    else:
+        matches = ending.limit_basis is None or (
+            last is not None and last.stop_reason == "tool_use"
+        )
+    if not matches:
+        raise ValueError(f"run {log.run_id} context window ending does not match the verified log")
+
+
+def _unlogged_calls(last: ModelContent | None, ending: RunRecord) -> tuple[int, ...]:
+    """How many sent calls may have kept their reservation without a logged turn."""
+    if ending.stop == "error" or _reached_deadline(ending):
+        return (0, 1)
+    # The provider rejected the last request, unless it is the last reply that was cut off.
+    if ending.limit_basis == "provider" and not (last is not None and last.context_full):
+        return (1,)
+    return (0,)
 
 
 def _is_one_reservation(
@@ -77,12 +96,12 @@ def reconcile_run(directory: Path, log: RunLog, ending: RunRecord) -> RunCharges
     if usage.tool_calls != charges.tool_calls:
         raise ValueError(f"run {log.run_id} ending does not match the verified log")
     stream_cost = charges.confirmed_usd + charges.reserved_usd
+    last = _last_reply(log)
     if ending.stop != "error":
-        _require_refusal_match(log, ending)
-    # A failed call, or one still waiting at the deadline, keeps its reservation without a turn.
+        _require_refusal_match(log, last, ending)
+        _require_context_match(log, last, ending)
     extra_turns = usage.turns - charges.turns
-    allowed = (0, 1) if ending.stop == "error" or _reached_deadline(ending) else (0,)
-    if extra_turns not in allowed:
+    if extra_turns not in _unlogged_calls(last, ending):
         raise ValueError(f"run {log.run_id} ending does not match the verified log")
     if extra_turns == 0:
         if (usage.tokens, usage.cost_usd) != (charges.tokens, stream_cost):

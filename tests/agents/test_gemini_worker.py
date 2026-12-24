@@ -589,15 +589,15 @@ def test_growing_history_is_refused_before_the_second_request(tmp_path: Path) ->
             json=gemini_response(steps=[THOUGHT, LIST_CALL]),
         )
 
-    with pytest.raises(ValueError, match="reserved input ceiling"):
-        run_gemini_worker(
-            TASK,
-            gateway,
-            tools,
-            api_key=KEY,
-            max_output_tokens=256,
-            transport=httpx2.MockTransport(handle),
-        )
+    outcome = run_gemini_worker(
+        TASK,
+        gateway,
+        tools,
+        api_key=KEY,
+        max_output_tokens=256,
+        transport=httpx2.MockTransport(handle),
+    )
+    assert (outcome.limit_dimension, outcome.limit_basis) == ("context_window", "estimated")
     assert len(seen) == 1
     assert gateway.budget.usage().turns == 1
 
@@ -699,14 +699,14 @@ def test_a_history_turn_at_the_grown_request_size_is_refused(tmp_path: Path) -> 
         seen.append(request)
         return httpx2.Response(200, json=gemini_response(steps=[THOUGHT, LIST_CALL]))
 
-    with pytest.raises(ValueError, match="reserved input ceiling"):
-        run_gemini_worker(
-            TASK,
-            gateway,
-            tools,
-            api_key=KEY,
-            max_output_tokens=256,
-            transport=httpx2.MockTransport(handle),
-        )
+    outcome = run_gemini_worker(
+        TASK,
+        gateway,
+        tools,
+        api_key=KEY,
+        max_output_tokens=256,
+        transport=httpx2.MockTransport(handle),
+    )
+    assert (outcome.limit_dimension, outcome.limit_basis) == ("context_window", "estimated")
     assert len(seen) == 1
     assert gateway.budget.usage().turns == 1

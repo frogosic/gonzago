@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass
 from typing import cast
 
+from mistralai.client.errors import MistralError
 from mistralai.client.models import (
     ChatCompletionRequestMessageTypedDict,
     ChatCompletionResponse,
@@ -27,9 +28,12 @@ _STOP = {
     "stop": "end_turn",
     "tool_calls": "tool_use",
     "length": "max_tokens",
-    "model_length": "max_tokens",
+    "model_length": "model_context_window_exceeded",
 }
 _USAGE_COUNTS = ("prompt_tokens", "completion_tokens", "total_tokens")
+# https://docs.mistral.ai/resources/error-glossary
+_TOO_LONG_CODE = "3059"
+_TOO_LONG_TYPE = "invalid_request_prompt_too_long"
 
 
 @dataclass(frozen=True)
@@ -161,6 +165,20 @@ def _usage(response: ChatCompletionResponse) -> TokenUsage:
         output=completion,
         cache_read=cached,
     )
+
+
+def rejected_as_too_long(error: Exception) -> bool:
+    """Whether Mistral refused a request with its documented code for a prompt too long."""
+    if not isinstance(error, MistralError) or error.status_code != 400:
+        return False
+    try:
+        body: object = json.loads(error.body)
+    except ValueError:
+        return False
+    if not isinstance(body, dict):
+        return False
+    detail = cast(dict[object, object], body)
+    return detail.get("code") == _TOO_LONG_CODE or detail.get("type") == _TOO_LONG_TYPE
 
 
 def parse_reply(response: ChatCompletionResponse, *, expected_model: str) -> Reply:
