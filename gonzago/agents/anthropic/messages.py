@@ -23,6 +23,8 @@ from gonzago.agents.worker import WorkerContext
 from gonzago.events.schema import ModelContent, RequestedTool
 from gonzago.sandbox.tools import Result, encode_result
 
+_ARGUMENTS = ("content", "[tool_use]", "input")
+
 
 @dataclass(frozen=True)
 class WorkerMessages:
@@ -113,7 +115,7 @@ def parse_reply(message: Message, *, expected_model: str) -> Reply:
 
 def _parse_reply(message: Message, *, expected_model: str) -> Reply:
     dumped = message.model_dump(warnings=False)
-    refuse_reported_error(dumped)
+    refuse_reported_error(dumped, except_at=(_ARGUMENTS,))
     # The SDK normally constructs response objects without full schema validation.
     message = Message.model_validate(dumped, strict=True)
     if message.model != expected_model:

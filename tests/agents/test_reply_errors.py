@@ -55,6 +55,20 @@ PLACES: list[tuple[str, Place]] = [
     *((provider, place) for provider in ("mistral", "local") for place in CHAT_PLACES),
 ]
 ERROR = {"code": "server_error", "message": "LEAKME"}
+# Names that hold tool arguments or our own request in some places, and nowhere else.
+LOOKALIKES = [
+    (provider, (*place, name))
+    for provider in MODELS
+    for place in ((), CALLS[provider])
+    for name in ("arguments", "input", "tools")
+    if (*place, name) != ARGUMENTS[provider]
+]
+SCHEMA = {
+    "type": "function",
+    "name": "submit_report",
+    "description": "Submit.",
+    "parameters": {"type": "object", "properties": {"error": {"type": "string"}}, "error": ERROR},
+}
 
 
 @pytest.fixture(autouse=True)
@@ -112,7 +126,40 @@ def test_a_reported_error_fails_the_run_and_runs_no_tool(
 ) -> None:
     body = reply(provider)
     at(body, place)["error"] = ERROR
+    check_failure(tmp_path, provider, body)
 
+
+@pytest.mark.parametrize("as_list", [False, True])
+@pytest.mark.parametrize(("provider", "place"), LOOKALIKES)
+def test_an_error_under_a_name_used_for_arguments_is_still_found(
+    tmp_path: Path, provider: str, place: Place, as_list: bool
+) -> None:
+    body = reply(provider)
+    *parent, name = place
+    at(body, tuple(parent))[name] = [{"error": ERROR}] if as_list else {"error": ERROR}
+    check_failure(tmp_path, provider, body)
+
+
+@pytest.mark.parametrize(
+    ("provider", "field", "item"),
+    [
+        ("anthropic", "content", {"type": "text", "text": "Hi.", "input": {"error": ERROR}}),
+        ("gemini", "steps", {"type": "thought", "signature": "s", "arguments": {"error": ERROR}}),
+        ("gemini", "input", {"type": "user_input", "arguments": {"error": ERROR}}),
+        ("gemini", "input", {"type": "user_input", "is_error": True}),
+        ("gemini", "tools", {"type": "google_search", "parameters": {"error": ERROR}}),
+        ("openai", "tools", {"type": "web_search", "parameters": {"error": ERROR}}),
+    ],
+)
+def test_an_error_on_another_type_of_item_is_still_found(
+    tmp_path: Path, provider: str, field: str, item: object
+) -> None:
+    body = reply(provider)
+    body[field] = [item, *body.get(field, [])]
+    check_failure(tmp_path, provider, body)
+
+
+def check_failure(tmp_path: Path, provider: str, body: object) -> None:
     with pytest.raises(ValueError, match=r"^the model reply reports an error$"):
         run(tmp_path, provider, body)
 
@@ -165,9 +212,53 @@ def test_an_empty_error_or_an_argument_named_error_still_runs_the_tool(
     call = at(body, tuple(parent))
     arguments = {"text": "done", "error": ERROR}
     call[name] = json.dumps(arguments) if isinstance(call[name], str) else arguments
+    check_tool_ran(tmp_path, provider, body)
 
+
+@pytest.mark.parametrize("provider", ["mistral", "local"])
+def test_chat_arguments_sent_as_an_object_can_have_a_field_named_error(
+    tmp_path: Path, provider: str
+) -> None:
+    body = reply(provider)
+    at(body, CHAT_CALL)["function"]["arguments"] = {"text": "done", "error": ERROR}
+    check_tool_ran(tmp_path, provider, body)
+
+
+@pytest.mark.parametrize(
+    ("provider", "echo"),
+    [
+        ("openai", {"tools": [SCHEMA]}),
+        ("gemini", {"tools": [SCHEMA]}),
+        (
+            "gemini",
+            {
+                "input": [
+                    {
+                        "type": "function_call",
+                        "id": "a",
+                        "name": "read_file",
+                        "arguments": {"error": ERROR},
+                    },
+                    {
+                        "type": "function_result",
+                        "call_id": "a",
+                        "name": "read_file",
+                        "result": [{"type": "text", "text": "missing path"}],
+                        "is_error": True,
+                    },
+                ]
+            },
+        ),
+    ],
+)
+def test_our_own_request_sent_back_is_not_a_reported_error(
+    tmp_path: Path, provider: str, echo: dict[str, object]
+) -> None:
+    check_tool_ran(tmp_path, provider, reply(provider) | echo)
+
+
+def check_tool_ran(tmp_path: Path, provider: str, body: object) -> None:
     run(tmp_path, provider, body)
-
     assert ending(tmp_path).stop != "error"
     assert ending(tmp_path).usage.tool_calls > 0
 
@@ -197,10 +288,45 @@ def test_an_error_at_any_depth_is_refused(data: object) -> None:
         {"error": None, "errors": [], "is_error": False},
         {"error": ""},
         {"text": "error", "status": "completed"},
-        {"function": {"arguments": {"error": ERROR}}},
-        {"type": "tool_use", "input": {"error": ERROR}},
-        {"tools": [{"parameters": {"properties": {"error": {"type": "string"}}}}]},
     ],
 )
 def test_a_reply_without_a_reported_error_is_accepted(data: object) -> None:
     refuse_reported_error(data)
+
+
+TYPED = ("content", "[tool_use]", "input")
+ANY_ITEM = ("calls", "[]", "arguments")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"content": [{"type": "tool_use", "input": {"error": ERROR}}]},
+        {"content": [{"type": "text"}, {"type": "tool_use", "input": [{"error": ERROR}]}]},
+        {"calls": [{"arguments": {"error": ERROR}}, {"type": "x", "arguments": {"error": ERROR}}]},
+    ],
+)
+def test_only_the_named_places_are_left_out(data: object) -> None:
+    refuse_reported_error(data, except_at=(TYPED, ANY_ITEM))
+    with pytest.raises(ValueError, match="reports an error"):
+        refuse_reported_error(data)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"input": {"error": ERROR}},
+        {"content": {"input": {"error": ERROR}}},
+        {"content": {"tool_use": {"input": {"error": ERROR}}}},
+        {"content": [{"input": {"error": ERROR}}]},
+        {"content": [{"type": "text", "input": {"error": ERROR}}]},
+        {"content": [{"type": "tool_use", "error": ERROR, "input": {}}]},
+        {"content": [{"type": "tool_use", "meta": {"input": {"error": ERROR}}}]},
+        {"content": [[{"type": "tool_use", "input": {"error": ERROR}}]]},
+        {"extra": {"content": [{"type": "tool_use", "input": {"error": ERROR}}]}},
+        {"calls": {"arguments": {"error": ERROR}}},
+    ],
+)
+def test_a_place_that_only_looks_like_a_named_one_is_searched(data: object) -> None:
+    with pytest.raises(ValueError, match="reports an error"):
+        refuse_reported_error(data, except_at=(TYPED, ANY_ITEM))

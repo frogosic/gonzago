@@ -9,7 +9,7 @@ from math import isfinite
 import httpx2
 from mistralai.client import Mistral
 
-from gonzago.agents.reply_errors import refuse_reported_error
+from gonzago.agents.reply_errors import CHAT_ARGUMENTS, refuse_reported_error
 
 _ORIGIN = "https://api.mistral.ai"
 _COMPLETIONS = httpx2.URL(f"{_ORIGIN}/v1/chat/completions")
@@ -55,7 +55,7 @@ def chat_client(
             data: object = json.loads(response.content)
         except ValueError:
             return  # the SDK reports a reply that is not JSON
-        refuse_reported_error(data)
+        refuse_reported_error(data, except_at=(CHAT_ARGUMENTS,))
 
     with httpx2.Client(
         trust_env=False,

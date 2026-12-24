@@ -25,6 +25,14 @@ _ECHO_TYPES = frozenset({"thought", "model_output", "function_call"})
 _USAGE_COUNTS = ("total_input_tokens", "total_output_tokens", "total_tokens")
 _OPTIONAL_COUNTS = ("total_cached_tokens", "total_thought_tokens", "total_tool_use_tokens")
 _AUDIO_COUNTS = ("total_audio_seconds", "total_audio_video_seconds", "total_standby_seconds")
+# Tool arguments, and the parts of our own request that an interaction can send back:
+# tool schemas, earlier tool arguments and the mark on a tool result that failed.
+_NOT_REPORTS = (
+    ("steps", "[function_call]", "arguments"),
+    ("tools", "[function]", "parameters"),
+    ("input", "[function_call]", "arguments"),
+    ("input", "[function_result]", "is_error"),
+)
 # The documented codes for a request or reply blocked by policy. Codes for copyright,
 # language and image output are left out, since they do not say the model declined.
 # https://ai.google.dev/gemini-api/docs/safety-settings
@@ -212,7 +220,7 @@ def _text_blocks(blocks: object) -> list[str]:
 
 def _parse_reply(interaction: Interaction, *, expected_model: str) -> Reply:
     dumped = interaction.model_dump(warnings=False)
-    refuse_reported_error(dumped)
+    refuse_reported_error(dumped, except_at=_NOT_REPORTS)
     # The SDK accepts model IDs outside its literal list, so revalidate without strict mode.
     interaction = Interaction.model_validate(dumped)
     if interaction.model != expected_model:

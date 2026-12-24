@@ -22,6 +22,9 @@ from gonzago.agents.worker import WorkerContext
 from gonzago.events.schema import ModelContent, RequestedTool
 from gonzago.sandbox.tools import Result, encode_result
 
+# Responses sends our tools back. Its tool arguments are text, so they are never searched.
+_ECHOED_SCHEMA = ("tools", "[function]", "parameters")
+
 
 @dataclass(frozen=True)
 class WorkerRequest:
@@ -166,7 +169,7 @@ def _stop_reason(response: Response, *, refused: bool, calls: int) -> str | None
 
 def _parse_reply(response: Response, *, expected_model: str) -> Reply:
     dumped = response.model_dump(warnings=False, by_alias=True)
-    refuse_reported_error(dumped)
+    refuse_reported_error(dumped, except_at=(_ECHOED_SCHEMA,))
     # The SDK normally constructs response objects without full schema validation.
     response = Response.model_validate(dumped, strict=True)
     if response.model != expected_model:
