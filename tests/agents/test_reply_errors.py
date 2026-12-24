@@ -181,14 +181,10 @@ def test_a_failed_request_keeps_its_own_status(tmp_path: Path, provider: str) ->
     assert saved is not None and saved.status == 500
 
 
-def test_a_mistral_reply_that_is_not_json_keeps_the_details_of_the_response(
+def test_a_mistral_reply_that_is_not_json_keeps_the_status_of_the_response(
     tmp_path: Path,
 ) -> None:
-    broken = httpx2.Response(
-        200,
-        headers={"content-type": "application/json", "x-request-id": "mistral-req-1"},
-        content=b"not json",
-    )
+    broken = httpx2.Response(200, headers={"content-type": "application/json"}, content=b"not json")
     with pytest.raises(Exception, match=r"."):
         run_experiment(
             load(tmp_path, "mistral"),
@@ -199,7 +195,7 @@ def test_a_mistral_reply_that_is_not_json_keeps_the_details_of_the_response(
 
     saved = RunLog(tmp_path / "results" / "deadline", RUNS[0]).error_record()
     assert saved is not None
-    assert (saved.status, saved.request_id) == (200, "mistral-req-1")
+    assert (saved.status, saved.category) == (200, "invalid_reply")
 
 
 @pytest.mark.parametrize("provider", MODELS)

@@ -143,7 +143,7 @@ def test_server_error_saves_a_sanitized_record(tmp_path: Path) -> None:
         del request
         return httpx2.Response(
             500,
-            headers={"x-request-id": "req_test_500"},
+            headers={"x-request-id": "req_00000000000000000500"},
             json={
                 "error": {
                     "message": "The server had an error",
@@ -167,12 +167,10 @@ def test_server_error_saves_a_sanitized_record(tmp_path: Path) -> None:
     assert saved is not None
     assert saved.error == "InternalServerError"
     assert saved.status == 500
-    assert saved.request_id == "req_test_500"
-    assert saved.type == "server_error"
-    assert saved.code == "internal"
-    assert saved.message is not None and "The server had an error" in saved.message
+    assert saved.category == "provider_failure"
     dumped = tools.log.error_path.read_text(encoding="utf-8")
     assert "LEAKME" not in dumped
+    assert "The server had an error" not in dumped
     ending = tools.log.run_record()
     assert ending is not None and ending.stop == "error"
 

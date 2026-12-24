@@ -465,10 +465,8 @@ def test_a_run_ending_must_match_the_run(tmp_path: Path) -> None:
 ERROR = RunError(
     run_id="run-1",
     error="InternalServerError",
+    category="provider_failure",
     status=500,
-    request_id="req_test_500",
-    type="server_error",
-    message="The server had an error",
 )
 
 

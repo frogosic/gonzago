@@ -654,7 +654,7 @@ def test_live_server_error_points_at_the_saved_record(tmp_path: Path) -> None:
         del request
         return httpx2.Response(
             500,
-            headers={"x-request-id": "req_test_500"},
+            headers={"x-request-id": "req_00000000000000000500"},
             json={"error": {"message": "The server had an error", "type": "server_error"}},
         )
 
@@ -671,7 +671,7 @@ def test_live_server_error_points_at_the_saved_record(tmp_path: Path) -> None:
     saved = RunLog(record.parent.parent, record.parent.name).error_record()
     assert saved is not None
     assert saved.status == 500
-    assert saved.request_id == "req_test_500"
+    assert saved.category == "provider_failure"
     assert "The server had an error" not in str(caught.value)
 
 
@@ -687,7 +687,7 @@ def test_retrying_a_failed_experiment_keeps_the_rates_error(tmp_path: Path) -> N
         del request
         return httpx2.Response(
             500,
-            headers={"x-request-id": "req_test_500"},
+            headers={"x-request-id": "req_00000000000000000500"},
             json={"error": {"message": "The server had an error", "type": "server_error"}},
         )
 

@@ -8,6 +8,8 @@ from math import isfinite
 import httpx2
 from openai import OpenAI
 
+from gonzago.agents.sdk_logging import refuse_debug_logging
+
 _ORIGIN = "https://api.openai.com/v1"
 _RESPONSES = httpx2.URL(f"{_ORIGIN}/responses")
 _BLOCKED_ENV = (
@@ -24,6 +26,7 @@ def validate_client_config(api_key: str) -> None:
     for name in _BLOCKED_ENV:
         if os.environ.get(name):
             raise ValueError(f"{name} is not allowed by the gateway")
+    refuse_debug_logging()
 
 
 @contextmanager

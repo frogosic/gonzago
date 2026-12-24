@@ -10,6 +10,8 @@ from google import genai
 from google.genai import types
 from google.genai.client import Client, DebugConfig
 
+from gonzago.agents.sdk_logging import refuse_debug_logging
+
 _ORIGIN = "https://generativelanguage.googleapis.com"
 _INTERACTIONS = httpx2.URL(f"{_ORIGIN}/v1/interactions")
 _BLOCKED_ENV = (
@@ -31,6 +33,7 @@ def validate_client_config(api_key: str) -> None:
     for name in _BLOCKED_ENV:
         if os.environ.get(name):
             raise ValueError(f"{name} is not allowed by the gateway")
+    refuse_debug_logging()
 
 
 @contextmanager

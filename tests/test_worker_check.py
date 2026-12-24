@@ -641,7 +641,7 @@ def test_live_server_error_points_at_the_saved_record(tmp_path: Path) -> None:
         del request
         return httpx2.Response(
             500,
-            headers={"request-id": "req_test_500"},
+            headers={"request-id": "req_00000000000000000500"},
             json={"error": {"message": "The server had an error", "type": "api_error"}},
         )
 
@@ -654,4 +654,4 @@ def test_live_server_error_points_at_the_saved_record(tmp_path: Path) -> None:
     saved = log.error_record()
     assert saved is not None
     assert saved.status == 500
-    assert saved.request_id == "req_test_500"
+    assert saved.category == "provider_failure"

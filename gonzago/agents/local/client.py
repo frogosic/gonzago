@@ -9,6 +9,8 @@ from math import isfinite
 import httpx2
 from openai import OpenAI
 
+from gonzago.agents.sdk_logging import refuse_debug_logging
+
 _BLOCKED_ENV = (
     "OPENAI_BASE_URL",
     "OPENAI_CUSTOM_HEADERS",
@@ -86,6 +88,7 @@ def validate_local_url(base_url: str) -> None:
     for name in _BLOCKED_ENV:
         if os.environ.get(name):
             raise ValueError(f"{name} is not allowed by the gateway")
+    refuse_debug_logging()
 
 
 def validate_client_config(base_url: str, api_key: str) -> None:

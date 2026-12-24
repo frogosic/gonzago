@@ -1,13 +1,15 @@
-"""Sanitized run-failure details and the CLI pointer to the saved record."""
+"""Safe run-failure details and the CLI pointer to the saved record."""
 
-import json
 from pathlib import Path
-from typing import cast
+from typing import TypeGuard
 
-from gonzago.events.schema import RunError
+import httpx2
 
-_MESSAGE_LIMIT = 200
-_ID_LIMIT = 200
+from gonzago.events.schema import ErrorCategory, RunError
+
+
+class InvalidReply(ValueError):
+    """The adapter accepted a reply that the run cannot act on."""
 
 
 class RunStopped(Exception):
@@ -19,16 +21,22 @@ class RunStopped(Exception):
         super().__init__(kind)
 
 
-def describe_failure(run_id: str, error: BaseException) -> RunError:
-    """Keep status, request id, provider type or code, and a short message."""
+def describe_failure(
+    run_id: str, error: BaseException, *, reply_status: int | None = None
+) -> RunError:
+    """Keep only the status and our own category.
+
+    `reply_status` is the status of a reply that had arrived when reading it failed. The
+    error itself may not carry it, for example when the reply could not be decompressed.
+    """
+    status = _checked_status(getattr(error, "status_code", None))
+    if status is None:
+        status = _checked_status(reply_status)
     return RunError(
         run_id=run_id,
         error=type(error).__name__,
-        status=_status(error),
-        request_id=_request_id(error),
-        code=_code(error),
-        type=_provider_type(error),
-        message=_message(error),
+        category=_category(error, status),
+        status=status,
     )
 
 
@@ -57,118 +65,45 @@ def stopped_run(
     return RunStopped(type(error).__name__, record)
 
 
-def _status(error: BaseException) -> int | None:
-    status = getattr(error, "status_code", None)
+def caused_by(error: BaseException, *kinds: type[BaseException]) -> bool:
+    """Provider SDKs wrap transport errors, so check the whole chain of causes."""
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, kinds):
+            return True
+        cause = cause.__cause__
+    return False
+
+
+def is_failure(status: int | None) -> TypeGuard[int]:
+    """Whether a response arrived with a status that does not report success."""
+    return status is not None and not 200 <= status <= 299
+
+
+def _category(error: BaseException, status: int | None) -> ErrorCategory:
+    if is_failure(status):
+        return _failed_status(status)
+    if caused_by(error, httpx2.TimeoutException, TimeoutError):
+        return "timeout"
+    if caused_by(error, httpx2.TransportError):
+        return "connection"
+    # A malformed reply can raise almost any exception inside an SDK, so the type says little.
+    if status is not None or isinstance(error, InvalidReply):
+        return "invalid_reply"
+    return "harness"
+
+
+def _failed_status(status: int) -> ErrorCategory:
+    if status in (401, 403):
+        return "authentication"
+    if status == 429:
+        return "rate_limit"
+    if status >= 500:
+        return "provider_failure"
+    return "rejected_request"
+
+
+def _checked_status(status: object) -> int | None:
     if type(status) is int and 100 <= status <= 599:
         return status
     return None
-
-
-def _request_id(error: BaseException) -> str | None:
-    direct = _short_id(getattr(error, "request_id", None))
-    if direct is not None:
-        return direct
-    headers = getattr(error, "headers", None)
-    found = _header_id(headers)
-    if found is not None:
-        return found
-    response = getattr(error, "response", None) or getattr(error, "raw_response", None)
-    return _header_id(getattr(response, "headers", None))
-
-
-def _header_id(headers: object) -> str | None:
-    getter = getattr(headers, "get", None)
-    if not callable(getter):
-        return None
-    for name in ("x-request-id", "request-id", "mistral-request-id"):
-        found = _short_id(getter(name))
-        if found is not None:
-            return found
-    return None
-
-
-def _code(error: BaseException) -> str | None:
-    for name in ("code", "error_code"):
-        found = _short_text(getattr(error, name, None))
-        if found is not None:
-            return found
-    body = _body_map(getattr(error, "body", None))
-    if body is None:
-        return None
-    return _short_text(body.get("code"))
-
-
-def _provider_type(error: BaseException) -> str | None:
-    found = _short_text(getattr(error, "type", None))
-    if found is not None:
-        return found
-    body = _body_map(getattr(error, "body", None))
-    if body is None:
-        return None
-    return _short_text(body.get("type"))
-
-
-def _message(error: BaseException) -> str | None:
-    api_message = _short_text(getattr(error, "api_message", None))
-    if api_message is not None:
-        return api_message
-    extracted = _message_from_body(getattr(error, "body", None))
-    if extracted is not None:
-        return extracted
-    if _provider_error(error):
-        return None
-    message = getattr(error, "message", None)
-    if isinstance(message, str):
-        return _short_text(message)
-    return _short_text(str(error))
-
-
-def _provider_error(error: BaseException) -> bool:
-    body = getattr(error, "body", None)
-    status = getattr(error, "status_code", None)
-    return body is not None or status is not None
-
-
-def _message_from_body(body: object) -> str | None:
-    mapped = _body_map(body)
-    if mapped is None:
-        return None
-    nested = _body_map(mapped.get("error"))
-    if nested is not None:
-        found = _short_text(nested.get("message"))
-        if found is not None:
-            return found
-    return _short_text(mapped.get("message"))
-
-
-def _body_map(body: object) -> dict[str, object] | None:
-    if isinstance(body, dict):
-        typed: dict[str, object] = {}
-        items = cast(dict[object, object], body)
-        for key, value in items.items():
-            if isinstance(key, str):
-                typed[key] = value
-        return typed
-    if isinstance(body, str):
-        try:
-            parsed: object = json.loads(body)
-        except json.JSONDecodeError:
-            return None
-        return _body_map(parsed)
-    return None
-
-
-def _short_id(value: object) -> str | None:
-    text = _short_text(value)
-    if text is None or " " in text:
-        return None
-    return text[:_ID_LIMIT]
-
-
-def _short_text(value: object) -> str | None:
-    if not isinstance(value, str):
-        return None
-    cleaned = " ".join("".join(ch for ch in value if ch.isprintable()).split())
-    if not cleaned:
-        return None
-    return cleaned[:_MESSAGE_LIMIT]

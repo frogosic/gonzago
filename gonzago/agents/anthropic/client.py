@@ -8,6 +8,8 @@ from math import isfinite
 import httpx2
 from anthropic import Anthropic
 
+from gonzago.agents.sdk_logging import refuse_debug_logging
+
 _ORIGIN = "https://api.anthropic.com"
 _MESSAGES = httpx2.URL(f"{_ORIGIN}/v1/messages")
 
@@ -17,6 +19,7 @@ def validate_client_config(api_key: str) -> None:
         raise ValueError("an explicit Anthropic API key is required")
     if os.environ.get("ANTHROPIC_CUSTOM_HEADERS"):
         raise ValueError("ANTHROPIC_CUSTOM_HEADERS is not allowed by the gateway")
+    refuse_debug_logging()
 
 
 @contextmanager

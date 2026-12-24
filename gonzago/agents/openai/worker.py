@@ -7,7 +7,7 @@ from gonzago.agents.gateway import Reply, RunGateway, UndispatchedRequest
 from gonzago.agents.openai.client import responses_client, validate_client_config
 from gonzago.agents.openai.messages import format_request, parse_reply
 from gonzago.agents.pricing import CallBounds, estimated_input_size
-from gonzago.agents.transport import Deadline, DeadlineTransport
+from gonzago.agents.transport import Deadline, call_transport
 from gonzago.agents.worker import PreparedTurn, WorkerContext, WorkerRun, run_model_worker
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import Task
@@ -70,7 +70,7 @@ def run_openai_worker(
             with responses_client(
                 api_key=api_key,
                 timeout=deadline.left(),
-                transport=transport or DeadlineTransport(deadline),
+                transport=call_transport(deadline, transport),
             ) as client:
                 response = client.responses.create(
                     model=model,
