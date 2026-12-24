@@ -396,7 +396,7 @@ def test_a_pricing_flag_merges_over_the_bundled_catalogue(tmp_path: Path) -> Non
     assert result.exit_code == 0
     assert "Standard rates USD per million tokens: input 0.11, output 0.51" in result.stdout
     assert "Long-prompt rates USD per million tokens: input 0.49, output 2.40" in result.stdout
-    assert "Rates checked 2026-12-21: https://example.com/pricing" in result.stdout
+    assert "Rates checked 2026-12-21: https://example.com/\n" in result.stdout
     assert not (tmp_path / "results").exists()
 
 

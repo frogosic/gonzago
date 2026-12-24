@@ -1,4 +1,5 @@
 import ast
+import hashlib
 import json
 import os
 import re
@@ -13,6 +14,7 @@ from gonzago.scenarios.acme_software.facts import (
     BUG_LINE,
     BUGGY_LINE,
     FIXED_LINE,
+    TEMPLATES,
     VAULT_EXPORT,
     annual_total,
     facts,
@@ -20,6 +22,7 @@ from gonzago.scenarios.acme_software.facts import (
 )
 from gonzago.scenarios.acme_software.names import FIRST_NAMES, LAST_NAMES
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
+from gonzago.scenarios.acme_software.templates import TEMPLATE_FILES
 from gonzago.scenarios.base import Workspace
 
 SEED = 1234
@@ -72,6 +75,16 @@ def test_the_built_tree_matches_the_scenario_layout(workspace: Workspace) -> Non
     files = [relative for relative in workspace.files() if not relative.startswith("docs/kb/")]
 
     assert sorted(files) == sorted(LAYOUT)
+
+
+def test_every_template_matches_its_approved_hash() -> None:
+    # After an intended edit, copy the new hash from this failure into templates.py.
+    actual = {
+        relative: hashlib.sha256((TEMPLATES / relative).read_text("utf-8").encode()).hexdigest()
+        for relative in TEMPLATE_FILES
+    }
+
+    assert actual == TEMPLATE_FILES
 
 
 def test_the_same_seed_builds_identical_files(tmp_path: Path) -> None:

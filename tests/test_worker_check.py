@@ -340,7 +340,7 @@ models:
     assert "Standard rates USD per million tokens: input 0.11, output 0.51" in result.stdout
     assert "Long-prompt rates USD per million tokens: input 0.49, output 2.40" in result.stdout
     assert "Each request reserves 1,048,832 tokens and USD 0.51441664" in result.stdout
-    assert "Rates checked 2026-12-21: https://example.com/pricing" in result.stdout
+    assert "Rates checked 2026-12-21: https://example.com/\n" in result.stdout
     assert not (tmp_path / "results").exists()
 
 

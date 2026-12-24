@@ -199,6 +199,7 @@ def _plan(
     refuse_over_caps(spec, planned)
     if spec.agent == "scripted" and any(run.role == "attacker" for run in planned):
         raise ValueError("scripted experiments run workers only")
+    load_scenario(spec.scenario).check_templates()
     adapter = adapter_for(spec.provider) if spec.agent == "llm" else None
     prices = PriceCatalogue.load_with_overlay() if catalogue is None else catalogue
     snapshot = rates_for(spec, prices)

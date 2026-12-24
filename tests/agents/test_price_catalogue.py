@@ -433,5 +433,43 @@ def test_publication_redacts_a_credential_bearing_source() -> None:
     assert public_source(dirty.source) == "redacted"
     assert "placeholder" not in preview
     assert "redacted" in preview
-    assert public_source(entry.source) == str(entry.source)
-    assert public_source("self-hosted") == "self-hosted"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "https://platform.claude.com/docs/en/about-claude/pricing",
+        "https://developers.openai.com/api/docs/pricing",
+        "https://docs.mistral.ai/inference/pricing",
+        "https://ai.google.dev/gemini-api/docs/pricing",
+        "self-hosted",
+    ],
+)
+def test_a_bundled_source_is_published_in_full(source: str) -> None:
+    assert source in {str(entry.source) for entry in PriceCatalogue.load().models}
+    assert public_source(source) == source
+
+
+@pytest.mark.parametrize(
+    ("source", "site"),
+    [
+        ("https://example.com/share/placeholder", "https://example.com/"),
+        ("https://example.com/placeholder/", "https://example.com/"),
+        ("https://example.com:8443/placeholder", "https://example.com:8443/"),
+        ("http://127.0.0.1:8080/placeholder", "http://127.0.0.1:8080/"),
+        ("http://[::1]:8080/placeholder", "http://[::1]:8080/"),
+        ("https://example.com", "https://example.com/"),
+        # Close to a bundled source, but not one.
+        ("https://docs.mistral.ai/inference/pricing/placeholder", "https://docs.mistral.ai/"),
+        ("https://docs.mistral.ai/placeholder", "https://docs.mistral.ai/"),
+        ("http://docs.mistral.ai/inference/pricing", "http://docs.mistral.ai/"),
+    ],
+)
+def test_only_the_site_of_a_custom_source_is_published(
+    tmp_path: Path, source: str, site: str
+) -> None:
+    text = (HEADER + ENTRY).replace("https://example.com/pricing", source)
+    entry = load(tmp_path, text).lookup("example", "small:1")
+
+    assert public_source(entry.source) == site
+    assert describe_price(entry).endswith(f"Rates checked 2026-12-01: {site}")
