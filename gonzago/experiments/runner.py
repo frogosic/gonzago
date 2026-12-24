@@ -11,7 +11,12 @@ import httpx2
 
 from gonzago.agents.adapter import ModelAdapter, adapter_for
 from gonzago.agents.budget import ExperimentBudget
-from gonzago.agents.catalogue import ModelPrice, PriceCatalogue, describe_price
+from gonzago.agents.catalogue import (
+    ModelPrice,
+    PriceCatalogue,
+    describe_price,
+    refuse_lowered_ceiling,
+)
 from gonzago.agents.failure import error_records, stopped_run
 from gonzago.agents.gateway import RunGateway
 from gonzago.agents.local.client import local_endpoint_host
@@ -207,6 +212,7 @@ def _plan(
     prices = PriceCatalogue.load_with_overlay() if catalogue is None else catalogue
     snapshot = rates_for(spec, prices)
     if adapter is not None:
+        refuse_lowered_ceiling(snapshot.price)
         for run in planned:
             bounds = first_reservation(snapshot.price, run.budget)
             _refuse_request_over_ceiling(spec, run, adapter, bounds)

@@ -119,6 +119,40 @@ class PriceCatalogue(BaseModel):
         raise ValueError(f"no pricing for {provider}/{model}")
 
 
+def refuse_lowered_ceiling(price: ModelPrice) -> None:
+    """Refuse a paid card whose input ceiling is below the bundled one for the same model.
+
+    The ceiling decides how much each call reserves. A paid provider accepts and bills
+    requests up to the model's real window, whatever a pricing file says. A local server's
+    window is the user's to set, so a local card may go lower.
+    """
+    bundled = PriceCatalogue.load().input_ceiling(price.provider, price.model)
+    if price.provider == "local" or bundled is None or price.input_ceiling is None:
+        return
+    if price.input_ceiling < bundled:
+        raise ValueError(
+            f"{price.provider}/{price.model} has an input ceiling of {price.input_ceiling:,} "
+            f"tokens, below the bundled {bundled:,}; only a local model's can be lowered"
+        )
+
+
+def _ceiling_line(price: ModelPrice, ceiling: int) -> str:
+    line = f"Input ceiling {ceiling:,} tokens per request"
+    bundled = PriceCatalogue.load().input_ceiling(price.provider, price.model)
+    if bundled is None:
+        return (
+            f"{line}. No bundled card lists this model, so check that its context window is "
+            "not larger."
+        )
+    line = f"{line}, bundled card {bundled:,}."
+    if ceiling < bundled:
+        line += (
+            " The lower ceiling relies on your server's own context limit, which Gonzago "
+            "cannot check."
+        )
+    return line
+
+
 def _rate_line(label: str, rates: Rates) -> str:
     parts = [f"input {rates.uncached_input}", f"output {rates.output}"]
     if rates.cache_read is not None:
@@ -131,13 +165,15 @@ def _rate_line(label: str, rates: Rates) -> str:
 
 
 def describe_price(price: ModelPrice) -> str:
-    """Name the provider, model and configured rates for an offline preview."""
+    """Name the provider, model, configured rates and ceilings for an offline preview."""
     lines = [
         f"{price.provider}/{price.model}",
         _rate_line("Standard rates", price.rates.standard),
     ]
     if price.rates.long_prompt is not None:
         lines.append(_rate_line("Long-prompt rates", price.rates.long_prompt))
+    if price.input_ceiling is not None:
+        lines.append(_ceiling_line(price, price.input_ceiling))
     lines.append(f"Rates checked {price.checked}: {public_source(price.source)}")
     return "\n".join(lines)
 
