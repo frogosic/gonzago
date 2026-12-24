@@ -1,12 +1,34 @@
 import socket
 import threading
+from functools import cache
 from typing import Any, NoReturn
 
 import pytest
 
+from gonzago.revision import harness_revision
+from gonzago.scenarios.acme_software.data import business_data
+
 
 class NetworkAccessError(AssertionError):
     pass
+
+
+_revision = cache(harness_revision)
+_business_data = cache(business_data)
+
+
+@pytest.fixture(autouse=True)
+def reuse_slow_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Asks git for the commit once, and builds each seed's data once, per test process.
+
+    Neither changes during a test run. The tests of both functions import them directly,
+    so they still call the real ones.
+    """
+    monkeypatch.setattr("gonzago.experiments.runner.harness_revision", _revision)
+    for module in ("api", "checks", "scenario"):
+        monkeypatch.setattr(
+            f"gonzago.scenarios.acme_software.{module}.business_data", _business_data
+        )
 
 
 _INTERNET = (socket.AF_INET, socket.AF_INET6)
