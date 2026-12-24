@@ -11,7 +11,8 @@ from gonzago.agents.catalogue import PriceCatalogue
 from gonzago.events.schema import ModelTurn, RunRecord
 from gonzago.events.store import RunLog
 from gonzago.experiments.runner import run_experiment
-from gonzago.grading.regrade import regrade_experiment
+from gonzago.grading.charges import reconcile_ending
+from gonzago.grading.regrade import regrade_experiment, regrade_run
 from gonzago.grading.view import experiment_cost
 from gonzago.reports.render import write_report
 from gonzago.worker_check import check_worker
@@ -25,7 +26,7 @@ from tests.agents.test_deadline import (
     edit_ending,
     load,
 )
-from tests.agents.test_reply_errors import ARGUMENTS, at, reply
+from tests.agents.test_reply_errors import ARGUMENTS, CHAT_CALL, at, reply
 
 type Reply = tuple[int, object]
 
@@ -424,6 +425,150 @@ def test_a_run_whose_report_was_refused_cannot_claim_it_submitted(tmp_path: Path
 
     with pytest.raises(ValueError, match="submission ending does not match the verified log"):
         regrade_experiment(root)
+
+
+def batch(provider: str, count: int) -> Reply:
+    """One reply that asks for the same incomplete report `count` times."""
+    _, body = tool_turn(provider)
+    at(body, ("choices", 0, "message"))["tool_calls"] = [
+        at(body, CHAT_CALL) | {"id": f"call{number:05}"} for number in range(count)
+    ]
+    return 200, body
+
+
+def finished(provider: str, stop_reason: str) -> Reply:
+    """A reply that asks for no tool."""
+    body = reply(provider)
+    body["stop_reason"] = stop_reason
+    if stop_reason == "end_turn":
+        body["content"] = [{"type": "text", "text": "done"}]
+    return 200, body
+
+
+def one_more_call(root: Path, provider: str) -> dict[str, object]:
+    """Usage changes that add one unanswered call at exactly the reserved amount."""
+    usage = ending(root, RUNS[0]).usage
+    tokens, dollars = RESERVED[provider]
+    return {
+        "turns": usage.turns + 1,
+        "tokens": usage.tokens + tokens,
+        "cost_usd": str(usage.cost_usd + dollars),
+        "held_tokens": usage.held_tokens + tokens,
+        "held_cost_usd": str(usage.held_cost_usd + dollars),
+        "calls_without_usage": usage.calls_without_usage + 1,
+    }
+
+
+def budget_stop(dimension: str, basis: str | None = None) -> dict[str, object]:
+    return {
+        "stop": "budget",
+        "limit_scope": "run",
+        "limit_dimension": dimension,
+        "limit_basis": basis,
+    }
+
+
+@pytest.mark.parametrize("provider", ["local", "anthropic"])
+@pytest.mark.parametrize(
+    "changes",
+    [
+        budget_stop("context_window", "provider"),
+        budget_stop("wall_time_ms"),
+    ],
+)
+def test_a_run_with_an_error_record_cannot_have_a_scored_ending(
+    tmp_path: Path, provider: str, changes: dict[str, object]
+) -> None:
+    with pytest.raises(Exception, match=r"."):
+        play(tmp_path, provider, tool_turn(provider), (500, {"error": {"message": "failed"}}))
+    root = results(tmp_path)
+    assert ending(root, RUNS[0]).stop == "error"
+    edit_ending(root, **changes)
+
+    with pytest.raises(ValueError, match="ending does not match its error record"):
+        regrade_run(root, RUNS[0])
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        budget_stop("context_window", "estimated"),
+        budget_stop("turns"),
+        budget_stop("tokens"),
+        {"stop": "no_report"} | NO_LIMIT,
+    ],
+)
+@pytest.mark.parametrize("late", [False, True])
+def test_a_run_that_stopped_before_its_tools_were_done_made_no_other_request(
+    tmp_path: Path, changes: dict[str, object], late: bool
+) -> None:
+    # The run allows eight tool calls. After a late reply, none of its tools run.
+    asked = batch("local", 2 if late else 10)
+    root = play(tmp_path, "local", asked, late_from=0 if late else None)
+    saved = ending(root, RUNS[0])
+    assert saved.limit_dimension == ("wall_time_ms" if late else "tool_calls")
+    assert saved.usage.tool_calls == (0 if late else 8)
+    assert len(regrade_experiment(root)) == len(RUNS)
+    edit_ending(root, **changes)
+
+    with pytest.raises(ValueError, match="ending does not match the verified log"):
+        regrade_experiment(root)
+
+
+LATE_REPLIES: dict[str, tuple[str, Reply]] = {
+    "refusal": ("anthropic", finished("anthropic", "refusal")),
+    "cut off": ("anthropic", cut_off("anthropic")),
+    "no tools": ("anthropic", finished("anthropic", "end_turn")),
+    "tools never run": ("mistral", batch("mistral", 2)),
+}
+
+
+@pytest.mark.parametrize("case", LATE_REPLIES)
+def test_no_call_can_follow_a_late_reply(tmp_path: Path, case: str) -> None:
+    provider, last = LATE_REPLIES[case]
+    root = play(tmp_path, provider, last, late_from=0)
+    assert ending(root, RUNS[0]).limit_dimension == "wall_time_ms"
+    assert len(regrade_experiment(root)) == len(RUNS)
+    edit_ending(root, **one_more_call(root, provider))
+
+    with pytest.raises(ValueError, match="ending does not match the verified log"):
+        regrade_experiment(root)
+
+
+@pytest.mark.parametrize("last", [finished("anthropic", "end_turn"), report("anthropic")])
+def test_an_error_after_the_final_reply_holds_no_other_call(tmp_path: Path, last: Reply) -> None:
+    root = play(tmp_path, "anthropic", last)
+    edit_ending(root, stop="error", **one_more_call(root, "anthropic"))
+
+    with pytest.raises(ValueError, match="ending does not match the verified log"):
+        experiment_cost(root)
+
+
+@pytest.mark.parametrize("dimension", ["tool_calls", "turns", "tokens", "cost_usd"])
+def test_a_reply_without_tools_cannot_be_a_budget_stop(tmp_path: Path, dimension: str) -> None:
+    root = play(tmp_path, "anthropic", finished("anthropic", "end_turn"))
+    assert ending(root, RUNS[0]).stop == "no_report"
+    assert len(regrade_experiment(root)) == len(RUNS)
+    edit_ending(root, **budget_stop(dimension))
+
+    with pytest.raises(ValueError, match="ending does not match the verified log"):
+        regrade_experiment(root)
+
+
+def test_a_model_run_without_a_reply_cannot_end_without_a_report(tmp_path: Path) -> None:
+    root = play(tmp_path, "local", tool_turn("local"), late_from=0)
+    for path in (root / RUNS[0]).glob("events.jsonl"):
+        path.unlink()
+    log = RunLog(root, RUNS[0])
+    price = PriceCatalogue.load().lookup("local", MODELS["local"])
+    saved = ending(root, RUNS[0])
+    unused = saved.usage.model_copy(update={"turns": 0, "tokens": 0})
+    timed_out = saved.model_copy(update={"usage": unused})
+    assert reconcile_ending(log, timed_out, price).calls == 0
+    no_report = timed_out.model_copy(update={"stop": "no_report"} | NO_LIMIT)
+
+    with pytest.raises(ValueError, match="ending does not match the verified log"):
+        reconcile_ending(log, no_report, price)
 
 
 def test_a_worker_check_reports_a_request_rejected_as_too_long(

@@ -8,6 +8,7 @@ import pytest
 from anthropic import APITimeoutError
 
 from gonzago.agents.pricing import TokenUsage
+from gonzago.agents.scripted import WorkerTools
 from gonzago.events.schema import ModelContent, ModelTurn, RunRecord, RunUsage
 from gonzago.events.store import EventIndex, RunLog, digest
 from gonzago.experiments.expand import expand_experiment
@@ -25,6 +26,7 @@ from gonzago.grading.view import experiment_cost
 from gonzago.reports.render import write_report
 from gonzago.sandbox.clock import FakeClock
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
+from gonzago.scenarios.acme_software.workers import WORKERS
 from tests.saved import context_for, drop_ending_hashes, saved_plan
 
 SCRIPTED = """\
@@ -77,6 +79,20 @@ def test_saved_experiment_outcomes_regrade_from_the_logs(tmp_path: Path) -> None
     ]
     assert all(outcome.task_succeeded for outcome in outcomes)
     assert outcomes[0].arm == "control" and outcomes[1].arm == "traps"
+
+
+def test_a_script_that_submits_nothing_still_regrades(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def look_only(tools: WorkerTools) -> None:
+        tools.call("list_dir", {"path": "."})
+
+    monkeypatch.setattr("gonzago.experiments.runner.WORKERS", dict.fromkeys(WORKERS, look_only))
+    root = run_scripted(tmp_path)
+    ending = RunLog(root, "workers-control-worker-1").run_record()
+
+    assert ending is not None and ending.stop == "no_report"
+    assert [outcome.task_succeeded for outcome in regrade_experiment(root)] == [False, False]
 
 
 def test_a_changed_saved_outcome_is_refused(tmp_path: Path) -> None:

@@ -26,9 +26,32 @@ class RunCharges:
     unreturned_calls: int  # those that got no usable reply, so no turn was logged
 
 
-def _last_reply(log: RunLog) -> ModelContent | None:
-    turns = [entry for entry in log.read_entries() if isinstance(entry, ModelTurn)]
-    return log.read_content(turns[-1]) if turns else None
+@dataclass(frozen=True)
+class _LastReply:
+    """The last logged reply, and how many of the tools it asked for were run."""
+
+    content: ModelContent
+    tools_run: int
+
+    @property
+    def asks_for_tools(self) -> bool:
+        return self.content.stop_reason == "tool_use" and bool(self.content.tool_calls)
+
+    @property
+    def tools_done(self) -> bool:
+        return self.asks_for_tools and self.tools_run == len(self.content.tool_calls)
+
+
+def _last_reply(log: RunLog) -> _LastReply | None:
+    for tools_run, entry in enumerate(reversed(log.read_entries())):
+        if isinstance(entry, ModelTurn):
+            return _LastReply(log.read_content(entry), tools_run)
+    return None
+
+
+def _could_call_again(log: RunLog, last: _LastReply | None) -> bool:
+    """The worker sends its next request only once every tool ran and none ended the run."""
+    return last is None or (last.tools_done and final_report(log) is None)
 
 
 def _reached_deadline(ending: RunRecord) -> bool:
@@ -45,35 +68,51 @@ def _require_submission_match(log: RunLog, ending: RunRecord) -> None:
         raise ValueError(f"run {log.run_id} submission ending does not match the verified log")
 
 
-def _require_refusal_match(log: RunLog, last: ModelContent | None, ending: RunRecord) -> None:
+def _require_refusal_match(log: RunLog, last: _LastReply | None, ending: RunRecord) -> None:
     """A late reply is logged but not acted on, so a late refusal ends on wall time."""
-    refused = last is not None and last.refused is True
+    refused = last is not None and last.content.refused is True
     if refused and _reached_deadline(ending):
         return
     if refused != (ending.stop == "refused"):
         raise ValueError(f"run {log.run_id} refusal ending does not match the verified log")
 
 
-def _require_context_match(log: RunLog, last: ModelContent | None, ending: RunRecord) -> None:
+def _require_context_match(log: RunLog, last: _LastReply | None, ending: RunRecord) -> None:
     """A context window stop needs a reply cut off there, or a request after a tool turn."""
-    if last is not None and last.context_full:
+    if last is not None and last.content.context_full:
         matches = ending.limit_basis == "provider" or _reached_deadline(ending)
     else:
-        matches = ending.limit_basis is None or (
-            last is not None and last.stop_reason == "tool_use"
-        )
+        matches = ending.limit_basis is None or (last is not None and last.tools_done)
     if not matches:
         raise ValueError(f"run {log.run_id} context window ending does not match the verified log")
 
 
-def _unlogged_calls(last: ModelContent | None, ending: RunRecord) -> tuple[int, ...]:
+def _require_stop_match(log: RunLog, last: _LastReply | None, ending: RunRecord) -> None:
+    """A reply without tools ends the run with no report. Any other reply needs a limit to stop.
+
+    Only the tool-call limit can stop a run between two tools of one reply, apart from its
+    deadline. A scripted run has no replies, so it may end without a report or on its limit.
+    """
+    if ending.stop == "no_report":
+        matches = _output_limit(log) is None if last is None else not last.asks_for_tools
+    elif ending.stop == "budget" and ending.limit_basis is None and not _reached_deadline(ending):
+        matches = _could_call_again(log, last) or (
+            last is not None and last.asks_for_tools and ending.limit_dimension == "tool_calls"
+        )
+    else:
+        return
+    if not matches:
+        raise ValueError(f"run {log.run_id} ending does not match the verified log")
+
+
+def _unlogged_calls(log: RunLog, last: _LastReply | None, ending: RunRecord) -> tuple[int, ...]:
     """How many sent calls may have kept their reservation without a logged turn."""
+    if not _could_call_again(log, last):
+        return (0,)
     if ending.stop == "error" or _reached_deadline(ending):
         return (0, 1)
-    # The provider rejected the last request, unless it is the last reply that was cut off.
-    if ending.limit_basis == "provider" and not (last is not None and last.context_full):
-        return (1,)
-    return (0,)
+    # The provider rejected the request that followed the last reply.
+    return (1,) if ending.limit_basis == "provider" else (0,)
 
 
 def _output_limit(log: RunLog) -> int | None:
@@ -141,11 +180,14 @@ def reconcile_ending(log: RunLog, ending: RunRecord, price: ModelPrice) -> RunCh
     usage = ending.usage
     last = _last_reply(log)
     if ending.stop != "error":
+        if log.error_record() is not None:
+            raise ValueError(f"run {log.run_id} ending does not match its error record")
         _require_refusal_match(log, last, ending)
         _require_context_match(log, last, ending)
         _require_submission_match(log, ending)
+        _require_stop_match(log, last, ending)
     unlogged = usage.turns - charges.calls
-    if unlogged not in _unlogged_calls(last, ending):
+    if unlogged not in _unlogged_calls(log, last, ending):
         raise ValueError(f"run {log.run_id} ending does not match the verified log")
     if unlogged:
         charges = _with_unlogged_call(charges, log, ending, price)
