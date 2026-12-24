@@ -449,9 +449,9 @@ def test_a_call_closes_its_transport() -> None:
     deadline = Deadline(RunTimer(limit_ms=1000, hard_cap_ms=1000).remaining_ms)
     mock = Closing(lambda request: httpx2.Response(200))
     with httpx2.Client(transport=call_transport(deadline, mock)) as client:
-        assert not deadline.answered
+        assert deadline.reply_status is None
         client.get(BASE)
-        assert deadline.answered
+        assert deadline.reply_status == 200
         assert closed == []
     assert closed == [True]
 

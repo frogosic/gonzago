@@ -169,29 +169,27 @@ def _finish(gateway: RunGateway, result: WorkerRun) -> WorkerRun:
 
 
 class _ReplyWatch:
-    """Notes whether a call failed after its reply had arrived."""
+    """Notes the reply's status when a call fails after its reply had arrived."""
 
     def __init__(self) -> None:
-        self.failed_reading = False
+        self.reply_status: int | None = None
 
     def around(self, send: Callable[[str, Deadline], Reply]) -> Callable[[str, Deadline], Reply]:
         def watched(model: str, deadline: Deadline) -> Reply:
             try:
                 return send(model, deadline)
             except Exception:
-                self.failed_reading = deadline.answered
+                self.reply_status = deadline.reply_status
                 raise
 
         return watched
 
 
 def _record_error(
-    gateway: RunGateway, error: BaseException, *, disclose_budget: bool, reading_reply: bool
+    gateway: RunGateway, error: BaseException, *, disclose_budget: bool, reply_status: int | None
 ) -> None:
     """Keep the ledger charge, including a reservation held after a failed attempt."""
-    gateway.log.record_error(
-        describe_failure(gateway.log.run_id, error, reading_reply=reading_reply)
-    )
+    gateway.log.record_error(describe_failure(gateway.log.run_id, error, reply_status=reply_status))
     gateway.log.record_run(
         RunRecord(
             run_id=gateway.log.run_id,
@@ -257,7 +255,7 @@ def run_model_worker(
                 gateway,
                 error,
                 disclose_budget=disclose_budget,
-                reading_reply=watch.failed_reading,
+                reply_status=watch.reply_status,
             )
             raise
         content = turn.call.reply.content

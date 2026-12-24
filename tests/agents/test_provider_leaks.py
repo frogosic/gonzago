@@ -1,13 +1,17 @@
 """Text a provider sends back with a failure stays out of the saved record and the terminal."""
 
+import io
 import logging
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx2
 import pytest
+from anthropic import InternalServerError
 
 from gonzago.events.schema import RunError
 from gonzago.events.store import LogError, RunLog
@@ -107,7 +111,27 @@ def test_a_reply_that_cannot_be_read_is_an_invalid_reply(
         run(tmp_path, provider, send)
 
     saved, text = saved_error(tmp_path)
-    assert saved.category == "invalid_reply"
+    assert (saved.status, saved.category) == (200, "invalid_reply")
+    assert PRIVATE not in text
+
+
+@pytest.mark.parametrize(
+    ("status", "category"),
+    [(401, "authentication"), (429, "rate_limit"), (503, "provider_failure")],
+)
+@pytest.mark.parametrize("provider", MODELS)
+def test_a_failed_request_with_an_unreadable_body_keeps_its_status(
+    tmp_path: Path, provider: str, status: int, category: str
+) -> None:
+    def send(request: httpx2.Request) -> httpx2.Response:
+        headers = {"content-encoding": "gzip"}
+        return httpx2.Response(status, headers=headers, content=iter([b"LEAKME"]))
+
+    with pytest.raises(Exception, match=r"."):
+        run(tmp_path, provider, send)
+
+    saved, text = saved_error(tmp_path)
+    assert (saved.status, saved.category) == (status, category)
     assert PRIVATE not in text
 
 
@@ -235,6 +259,52 @@ logging.getLogger("httpx2").info("logging is back")
     lines = [line for line in done.stderr.splitlines() if "Using selector" not in line]
     assert len(lines) == 1
     assert lines[0].endswith("logging is back")
+
+
+def test_overlapping_calls_stay_silent_until_the_last_one_ends(tmp_path: Path) -> None:
+    """The first call ends while the second is still waiting for its reply."""
+    first_started, second_started, first_ended = (threading.Event() for _ in range(3))
+    levels: list[int] = []
+
+    def first(request: httpx2.Request) -> httpx2.Response:
+        first_started.set()
+        assert second_started.wait(10)
+        return httpx2.Response(500, json={})
+
+    def second(request: httpx2.Request) -> httpx2.Response:
+        second_started.set()
+        assert first_ended.wait(10)
+        levels.append(logging.root.manager.disable)
+        return private_failure(KEY)(request)
+
+    def call(name: str, handle: Callable[[httpx2.Request], httpx2.Response]) -> None:
+        folder = tmp_path / name
+        folder.mkdir()
+        with pytest.raises(InternalServerError):
+            run(folder, "anthropic", handle)
+
+    output = io.StringIO()
+    handler = logging.StreamHandler(output)
+    root = logging.getLogger()
+    level, disabled = root.level, logging.root.manager.disable
+    root.addHandler(handler)
+    root.setLevel(logging.DEBUG)
+    logging.disable(logging.NOTSET)
+    try:
+        with ThreadPoolExecutor() as pool:
+            one = pool.submit(call, "first", first)
+            assert first_started.wait(10)
+            two = pool.submit(call, "second", second)
+            one.result(20)
+            first_ended.set()
+            two.result(20)
+        assert levels == [logging.CRITICAL]
+        assert output.getvalue() == ""
+        assert logging.root.manager.disable == logging.NOTSET
+    finally:
+        logging.disable(disabled)
+        root.setLevel(level)
+        root.removeHandler(handler)
 
 
 @pytest.mark.parametrize("before", [logging.NOTSET, logging.INFO])

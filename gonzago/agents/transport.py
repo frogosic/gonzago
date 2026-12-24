@@ -28,7 +28,7 @@ class Deadline:
     def __init__(self, remaining_ms: Callable[[], int]) -> None:
         self._remaining_ms = remaining_ms
         self._sending = False
-        self.answered = False  # whether a response has started to arrive
+        self.reply_status: int | None = None  # set once a response has started to arrive
 
     def left(
         self,
@@ -114,7 +114,7 @@ class _Answering(httpx2.BaseTransport):
 
     def handle_request(self, request: httpx2.Request) -> httpx2.Response:
         response = self._inner.handle_request(request)
-        self._deadline.answered = True
+        self._deadline.reply_status = response.status_code
         return response
 
     def close(self) -> None:
@@ -124,5 +124,5 @@ class _Answering(httpx2.BaseTransport):
 def call_transport(
     deadline: Deadline, mock: httpx2.MockTransport | None = None
 ) -> httpx2.BaseTransport:
-    """The transport for one call, or a test's mock. Both note when a response arrives."""
+    """The transport for one call, or a test's mock. Both note the status of a response."""
     return _Answering(mock or DeadlineTransport(deadline), deadline)

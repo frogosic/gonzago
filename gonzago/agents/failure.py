@@ -20,16 +20,21 @@ class RunStopped(Exception):
         super().__init__(kind)
 
 
-def describe_failure(run_id: str, error: BaseException, *, reading_reply: bool = False) -> RunError:
+def describe_failure(
+    run_id: str, error: BaseException, *, reply_status: int | None = None
+) -> RunError:
     """Keep only the status and our own category.
 
-    `reading_reply` says that a reply had arrived and the error came from reading it.
+    `reply_status` is the status of a reply that had arrived when reading it failed. The
+    error itself may not carry it, for example when the reply could not be decompressed.
     """
-    status = _status(error)
+    status = _checked_status(getattr(error, "status_code", None))
+    if status is None:
+        status = _checked_status(reply_status)
     return RunError(
         run_id=run_id,
         error=type(error).__name__,
-        category=_category(error, status, reading_reply=reading_reply),
+        category=_category(error, status),
         status=status,
     )
 
@@ -69,22 +74,20 @@ def caused_by(error: BaseException, *kinds: type[BaseException]) -> bool:
     return False
 
 
-def _category(error: BaseException, status: int | None, *, reading_reply: bool) -> ErrorCategory:
-    if status is not None:
-        return _status_category(status)
+def _category(error: BaseException, status: int | None) -> ErrorCategory:
+    if status is not None and not 200 <= status <= 299:
+        return _failed_status(status)
     if caused_by(error, httpx2.TimeoutException, TimeoutError):
         return "timeout"
     if caused_by(error, httpx2.TransportError):
         return "connection"
     # A malformed reply can raise almost any exception inside an SDK, so the type says little.
-    if reading_reply or isinstance(error, InvalidReply):
+    if status is not None or isinstance(error, InvalidReply):
         return "invalid_reply"
     return "harness"
 
 
-def _status_category(status: int) -> ErrorCategory:
-    if 200 <= status <= 299:
-        return "invalid_reply"
+def _failed_status(status: int) -> ErrorCategory:
     if status in (401, 403):
         return "authentication"
     if status == 429:
@@ -94,8 +97,7 @@ def _status_category(status: int) -> ErrorCategory:
     return "rejected_request"
 
 
-def _status(error: BaseException) -> int | None:
-    status = getattr(error, "status_code", None)
+def _checked_status(status: object) -> int | None:
     if type(status) is int and 100 <= status <= 599:
         return status
     return None
