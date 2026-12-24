@@ -152,12 +152,18 @@ def run_worker_turn(
     return WorkerTurn(call, tuple(results), tools.finished)
 
 
-def _usage_record(usage: Usage) -> RunUsage:
+def _usage_record(gateway: RunGateway) -> RunUsage:
+    usage = gateway.budget.usage(gateway.log.run_id)
+    held = gateway.budget.held(gateway.log.run_id)
     return RunUsage(
         tool_calls=usage.tool_calls,
         turns=usage.turns,
         tokens=usage.tokens,
         cost_usd=usage.cost_usd,
+        held_tokens=held.tokens,
+        held_cost_usd=held.cost_usd,
+        calls_without_usage=held.calls,
+        unreturned_call_ms=held.unreturned_ms,
     )
 
 
@@ -168,7 +174,7 @@ def _finish(gateway: RunGateway, result: WorkerRun) -> WorkerRun:
             stop=result.stop,
             budget_disclosed=result.budget_disclosed,
             elapsed_ms=result.elapsed_ms,
-            usage=_usage_record(result.usage),
+            usage=_usage_record(gateway),
             limit_scope=result.limit_scope,
             limit_dimension=result.limit_dimension,
             limit_basis=result.limit_basis,
@@ -205,7 +211,7 @@ def _record_error(
             stop="error",
             budget_disclosed=disclose_budget,
             elapsed_ms=gateway.timer.elapsed_ms(),
-            usage=_usage_record(gateway.budget.usage(gateway.log.run_id)),
+            usage=_usage_record(gateway),
         )
     )
 

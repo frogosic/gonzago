@@ -137,8 +137,16 @@ def run(
 
 
 def edit_ending(root: Path, **changes: object) -> None:
+    """Edit the first run's ending. A changed total moves what is held by the same amount."""
     path = root / RUNS[0] / "run.json"
     saved = json.loads(path.read_text(encoding="utf-8"))
+    usage = saved["usage"]
+    if usage["calls_without_usage"] and "tokens" in changes:
+        moved = int(str(changes["tokens"])) - usage["tokens"]
+        usage["held_tokens"] = max(0, usage["held_tokens"] + moved)
+    if usage["calls_without_usage"] and "cost_usd" in changes:
+        dollars = Decimal(str(changes["cost_usd"])) - Decimal(usage["cost_usd"])
+        usage["held_cost_usd"] = str(max(Decimal(0), Decimal(usage["held_cost_usd"]) + dollars))
     for name, value in changes.items():
         target = saved["usage"] if name in saved["usage"] else saved
         target[name] = value
@@ -186,6 +194,7 @@ def test_a_server_that_was_never_reached_still_stops_the_experiment(tmp_path: Pa
     [
         ("local", {"limit_dimension": "turns"}),
         ("local", {"turns": 2}),
+        ("local", {"tool_calls": 1}),
         ("local", {"tokens": 0}),
         ("local", {"cost_usd": "0.01"}),
         ("anthropic", {"cost_usd": "0"}),

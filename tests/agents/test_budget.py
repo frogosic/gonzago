@@ -5,7 +5,7 @@ from decimal import Decimal, localcontext
 import pytest
 from pydantic import ValidationError
 
-from gonzago.agents.budget import BudgetExceeded, ExperimentBudget, Limits, Usage
+from gonzago.agents.budget import BudgetExceeded, ExperimentBudget, Held, Limits, Usage
 from gonzago.agents.pricing import CallBounds, PriceCard, TokenUsage
 
 LIMIT = Limits(tool_calls=2, turns=2, tokens=200, cost_usd=Decimal("0.0004"))
@@ -144,6 +144,28 @@ def test_missing_price_before_dispatch_or_after_response() -> None:
         ledger.settle(receipt, TokenUsage(uncached_input=0, output=0, cache_write_1h=1))
     with pytest.raises(RuntimeError, match="experiment stopped"):
         ledger.reserve("b", BOUNDS, CARD)
+
+
+def test_held_reservations_are_counted_apart_from_reported_charges() -> None:
+    limits = Limits(tool_calls=2, turns=9, tokens=900, cost_usd=Decimal("0.01"))
+    ledger = ExperimentBudget(per_run=limits, experiment=limits)
+    ledger.start_run("a", limits)
+    ledger.start_run("b", limits)
+    ledger.settle(ledger.reserve("a", BOUNDS, CARD), TokenUsage(uncached_input=20, output=3))
+    ledger.cancel_before_dispatch(ledger.reserve("a", BOUNDS, CARD))
+    assert ledger.held("a") == Held()
+
+    ledger.settle(ledger.reserve("a", BOUNDS, CARD), None)
+    assert ledger.held("a") == Held(1, FULL.tokens, FULL.cost_usd)
+    ledger.settle(ledger.reserve("a", BOUNDS, CARD), None, unreturned_ms=12.5)
+    assert ledger.held("a") == Held(2, 2 * FULL.tokens, 2 * FULL.cost_usd, 12.5)
+    assert ledger.usage("a").tokens == 23 + 2 * FULL.tokens
+    assert ledger.held("b") == Held()
+
+    unpriced = TokenUsage(uncached_input=0, output=0, cache_write_1h=1)
+    with pytest.raises(ValueError, match="cache_write_1h"):
+        ledger.settle(ledger.reserve("b", BOUNDS, CARD), unpriced)
+    assert ledger.held("b") == Held(1, FULL.tokens, FULL.cost_usd)
 
 
 def test_run_settings_cannot_raise_either_hard_cap() -> None:

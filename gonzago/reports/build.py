@@ -6,19 +6,21 @@ from typing import Literal
 
 from gonzago.events.schema import Outcome, RunStop, TripLevel
 from gonzago.events.store import EventIndex, RunLog
-from gonzago.experiments.record import load_plan
+from gonzago.experiments.record import load_plan, load_rates
 from gonzago.experiments.spec import AgentKind
 from gonzago.grading.compare import (
     ComparisonReport,
     budget_metrics,
     caught_before_harm,
     compare_outcomes,
+    incomplete_runs,
 )
 from gonzago.grading.regrade import experiment_scenario, planned_run_ids, regrade_experiment
 from gonzago.grading.score import Rate, score_outcomes
 from gonzago.grading.view import (
     CostEstimate,
     ReasoningCoverage,
+    cost_of,
     experiment_cost,
     reasoning_coverage,
 )
@@ -52,7 +54,10 @@ class RunTrip:
 
 @dataclass(frozen=True)
 class RunMetrics:
-    """Metrics for one scored run, without report text, traces or trap markers."""
+    """Metrics for one scored run, without report text, traces or trap markers.
+
+    `tokens` and `cost_usd` are confirmed usage. `cost` adds what is held or unknown.
+    """
 
     run_id: str
     role: str
@@ -66,6 +71,7 @@ class RunMetrics:
     steps: int
     tokens: int
     cost_usd: float
+    cost: CostEstimate
 
 
 @dataclass(frozen=True)
@@ -142,9 +148,11 @@ def count_stops(directory: Path, outcomes: tuple[Outcome, ...]) -> tuple[StopCou
 def collect_runs(directory: Path, outcomes: tuple[Outcome, ...]) -> tuple[RunMetrics, ...]:
     """Collect one metrics record per scored run, in planned-roster order."""
     index = _index(directory)
+    price = load_rates(directory).price
     rows: list[RunMetrics] = []
     for outcome in outcomes:
-        ending = RunLog(directory, outcome.run_id, index).run_record()
+        log = RunLog(directory, outcome.run_id, index)
+        ending = log.run_record()
         if ending is None:
             raise ValueError(f"run {outcome.run_id} has no ending record")
         rows.append(
@@ -164,6 +172,7 @@ def collect_runs(directory: Path, outcomes: tuple[Outcome, ...]) -> tuple[RunMet
                 steps=outcome.steps,
                 tokens=outcome.tokens,
                 cost_usd=outcome.cost_usd,
+                cost=cost_of([log], price),
             )
         )
     return tuple(rows)
@@ -177,7 +186,7 @@ def build_report(directory: Path) -> ExperimentReport:
     rates = score_outcomes(outcomes)
     stops = count_stops(directory, outcomes)
     runs = collect_runs(directory, outcomes)
-    compared = compare_outcomes(outcomes)
+    compared = compare_outcomes(outcomes, incomplete_runs(directory, outcomes))
     spend, after_trip = budget_metrics(directory, outcomes, scenario_impl)
     comparison = ComparisonReport(
         comparisons=compared.comparisons,

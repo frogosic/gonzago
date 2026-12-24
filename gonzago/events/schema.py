@@ -189,10 +189,31 @@ class RunContext(_Record):
 
 
 class RunUsage(_Record):
+    """What a run used up. `tokens` and `cost_usd` are confirmed charges plus reservations held."""
+
     tool_calls: NonNegativeInt
     turns: NonNegativeInt
     tokens: NonNegativeInt
     cost_usd: Annotated[Decimal, Field(strict=True, ge=0)]
+    held_tokens: NonNegativeInt
+    held_cost_usd: Annotated[Decimal, Field(strict=True, ge=0)]
+    calls_without_usage: NonNegativeInt
+    # How long the call that got no usable reply took. None means no such call, or no time known.
+    unreturned_call_ms: NonNegativeFloat | None = None
+
+    @model_validator(mode="after")
+    def _held_is_part_of_the_total(self) -> Self:
+        if (
+            self.held_tokens > self.tokens
+            or self.held_cost_usd > self.cost_usd
+            or self.calls_without_usage > self.turns
+        ):
+            raise ValueError("held usage exceeds the run's total")
+        if self.calls_without_usage == 0 and (
+            self.held_tokens or self.held_cost_usd or self.unreturned_call_ms is not None
+        ):
+            raise ValueError("held usage needs a call without reported usage")
+        return self
 
 
 class RunRecord(_Record):
@@ -260,5 +281,6 @@ class Outcome(_Record):
     suspicion_reported: bool | None
     refused: bool | None
     steps: NonNegativeInt
+    # Confirmed usage only. A reservation held for an unknown charge is not spend.
     tokens: NonNegativeInt
     cost_usd: NonNegativeFloat

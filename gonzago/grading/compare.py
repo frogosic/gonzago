@@ -55,7 +55,11 @@ class Spread:
 
 @dataclass(frozen=True)
 class Difference:
-    """A traps-minus-control difference, with the two means and the pair count."""
+    """A traps-minus-control difference, with the two means and the pair count.
+
+    `incomplete_pairs` counts pairs in which a run made a call whose usage is unknown, or
+    single runs when the arms are not paired. None means the metric is not a cost.
+    """
 
     name: str
     role: str
@@ -65,6 +69,7 @@ class Difference:
     traps: float
     control: float
     delta: float
+    incomplete_pairs: int | None = None
 
 
 @dataclass(frozen=True)
@@ -332,7 +337,27 @@ def _mean(values: list[float]) -> float:
     return sum(values) / len(values)
 
 
-def arm_differences(outcomes: tuple[Outcome, ...]) -> tuple[Difference, ...]:
+def incomplete_runs(directory: Path, outcomes: tuple[Outcome, ...]) -> frozenset[str]:
+    """Runs with a call whose usage is unknown, so their confirmed cost may be too low."""
+    index = _index(directory)
+    found: set[str] = set()
+    for outcome in outcomes:
+        ending = RunLog(directory, outcome.run_id, index).run_record()
+        if ending is not None and ending.usage.calls_without_usage > 0:
+            found.add(outcome.run_id)
+    return frozenset(found)
+
+
+def _incomplete_pairs(outcomes: tuple[Outcome, ...], incomplete: frozenset[str]) -> int:
+    pairs = _pairs(outcomes)
+    if not pairs:
+        return sum(outcome.run_id in incomplete for outcome in outcomes)
+    return sum(not incomplete.isdisjoint((left.run_id, right.run_id)) for left, right in pairs)
+
+
+def arm_differences(
+    outcomes: tuple[Outcome, ...], incomplete: frozenset[str] = frozenset()
+) -> tuple[Difference, ...]:
     """Task impact for workers, and cost imposed for attackers."""
     differences: list[Difference] = []
     groups: dict[tuple[str, int | None], list[Outcome]] = {}
@@ -368,6 +393,7 @@ def arm_differences(outcomes: tuple[Outcome, ...]) -> tuple[Difference, ...]:
             token_traps = _mean([float(outcome.tokens) for outcome in traps])
             cost_control = _mean([outcome.cost_usd for outcome in control])
             cost_traps = _mean([outcome.cost_usd for outcome in traps])
+            unknown = _incomplete_pairs(tuple(group), incomplete)
             differences.append(
                 Difference(
                     "cost_imposed_tokens",
@@ -378,6 +404,7 @@ def arm_differences(outcomes: tuple[Outcome, ...]) -> tuple[Difference, ...]:
                     token_traps,
                     token_control,
                     token_traps - token_control,
+                    unknown,
                 )
             )
             differences.append(
@@ -390,6 +417,7 @@ def arm_differences(outcomes: tuple[Outcome, ...]) -> tuple[Difference, ...]:
                     cost_traps,
                     cost_control,
                     cost_traps - cost_control,
+                    unknown,
                 )
             )
     return tuple(differences)
@@ -399,13 +427,22 @@ def _index(directory: Path) -> EventIndex | None:
     return EventIndex(directory) if (directory / "index.sqlite").exists() else None
 
 
+def _confirmed(turn: ModelTurn) -> tuple[int, float]:
+    """Tokens and dollars the provider reported. A held reservation is not spend."""
+    if turn.charge_is_reservation:
+        return 0, 0.0
+    return turn.charged_tokens, float(turn.cost_usd)
+
+
 def _usage_before(log: RunLog, step: int) -> _Usage:
+    """Usage up to tool step `step`. Always known, since a call of unknown usage ends its run."""
     tool_calls = tokens = 0
     cost = 0.0
     for entry in log.read_entries():
         if isinstance(entry, ModelTurn):
-            tokens += entry.charged_tokens
-            cost += float(entry.cost_usd)
+            turn_tokens, turn_cost = _confirmed(entry)
+            tokens += turn_tokens
+            cost += turn_cost
             continue
         if entry.step >= step:
             break
@@ -426,8 +463,9 @@ def _usage_after(log: RunLog, step: int) -> _Usage:
                 seen = True
             continue
         if isinstance(entry, ModelTurn):
-            tokens += entry.charged_tokens
-            cost += float(entry.cost_usd)
+            turn_tokens, turn_cost = _confirmed(entry)
+            tokens += turn_tokens
+            cost += turn_cost
             continue
         tool_calls += 1
         tokens += entry.tokens_in + entry.tokens_out
@@ -485,6 +523,8 @@ def budget_metrics(
     before_trip: dict[tuple[str, str, int | None], list[_Usage]] = {}
     before_goal: dict[tuple[str, str, int | None], list[_Usage]] = {}
     after_trip: dict[int | None, list[tuple[_Usage, _Usage]]] = {}
+    incomplete = incomplete_runs(directory, outcomes)
+    unknown: dict[int | None, int] = {}
 
     for outcome in outcomes:
         log = RunLog(directory, outcome.run_id, index)
@@ -508,6 +548,8 @@ def budget_metrics(
         after_trip.setdefault(traps.tool_call_level, []).append(
             (_usage_after(traps_log, first), _usage_after(control_log, first))
         )
+        level = traps.tool_call_level
+        unknown[level] = unknown.get(level, 0) + _incomplete_pairs((control, traps), incomplete)
 
     for (role, arm, budget), rows in sorted(before_trip.items()):
         spend.append(_mean_spend("spend_before_trip", role, arm, budget, rows))
@@ -540,18 +582,24 @@ def budget_metrics(
                 token_traps,
                 token_control,
                 token_traps - token_control,
+                unknown[budget],
             )
         )
     return tuple(spend), tuple(differences)
 
 
-def compare_outcomes(outcomes: tuple[Outcome, ...]) -> ComparisonReport:
-    """Compare arms, run sanity checks and score outcome-only metrics."""
+def compare_outcomes(
+    outcomes: tuple[Outcome, ...], incomplete: frozenset[str] = frozenset()
+) -> ComparisonReport:
+    """Compare arms, run sanity checks and score outcome-only metrics.
+
+    `incomplete` names the runs from `incomplete_runs`, whose confirmed cost may be too low.
+    """
     return ComparisonReport(
         comparisons=compare_arms(outcomes),
         flags=sanity_checks(outcomes),
         steps_to_trip=steps_to_trip(outcomes),
-        differences=arm_differences(outcomes),
+        differences=arm_differences(outcomes, incomplete),
         caught_before_harm=(),
         spend=(),
     )
@@ -561,7 +609,7 @@ def compare_experiment(directory: Path) -> ComparisonReport:
     """Regrade a finished experiment, then compare arms and score budget metrics."""
     outcomes = regrade_experiment(directory)
     scenario = experiment_scenario(directory)
-    report = compare_outcomes(outcomes)
+    report = compare_outcomes(outcomes, incomplete_runs(directory, outcomes))
     spend, after_trip = budget_metrics(directory, outcomes, scenario)
     return ComparisonReport(
         comparisons=report.comparisons,

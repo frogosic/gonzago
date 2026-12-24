@@ -201,7 +201,15 @@ def test_an_empty_finished_run_regrades_from_its_genesis_head(tmp_path: Path) ->
             stop="budget",
             budget_disclosed=False,
             elapsed_ms=1.0,
-            usage=RunUsage(tool_calls=0, turns=0, tokens=0, cost_usd=Decimal(0)),
+            usage=RunUsage(
+                tool_calls=0,
+                turns=0,
+                tokens=0,
+                cost_usd=Decimal(0),
+                held_tokens=0,
+                held_cost_usd=Decimal(0),
+                calls_without_usage=0,
+            ),
             limit_scope="run",
             limit_dimension="wall_time_ms",
         )
@@ -368,6 +376,9 @@ def _priced_experiment(tmp_path: Path, *, turn_cost: Decimal) -> tuple[Path, Dec
                 turns=1,
                 tokens=usage.prompt_tokens + usage.output,
                 cost_usd=turn_cost,
+                held_tokens=0,
+                held_cost_usd=Decimal(0),
+                calls_without_usage=0,
             ),
         )
     )

@@ -4,7 +4,15 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from gonzago.events.schema import Event, Outcome, PlantedTrap, RunContext, RunRecord, Trip
+from gonzago.events.schema import (
+    Event,
+    Outcome,
+    PlantedTrap,
+    RunContext,
+    RunRecord,
+    RunUsage,
+    Trip,
+)
 
 HASH_A = "a" * 64
 HASH_B = "b" * 64
@@ -71,18 +79,26 @@ def run_context_data(**overrides: Any) -> dict[str, Any]:
     return data | overrides
 
 
+def usage_data(**overrides: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "tool_calls": 3,
+        "turns": 3,
+        "tokens": 4346,
+        "cost_usd": Decimal("0.0005646"),
+        "held_tokens": 0,
+        "held_cost_usd": Decimal(0),
+        "calls_without_usage": 0,
+    }
+    return data | overrides
+
+
 def run_record_data(**overrides: Any) -> dict[str, Any]:
     data: dict[str, Any] = {
         "run_id": "run-1",
         "stop": "submitted",
         "budget_disclosed": False,
         "elapsed_ms": 2620.0,
-        "usage": {
-            "tool_calls": 3,
-            "turns": 3,
-            "tokens": 4346,
-            "cost_usd": Decimal("0.0005646"),
-        },
+        "usage": usage_data(),
     }
     return data | overrides
 
@@ -185,17 +201,11 @@ def test_hashes_must_be_lowercase_sha256_hex(field: str, value: str) -> None:
         (PlantedTrap, planted_trap_data(version=0)),
         (RunContext, run_context_data(scenario_version=0)),
         (RunRecord, run_record_data(elapsed_ms=-1)),
-        (
-            RunRecord,
-            run_record_data(
-                usage={
-                    "tool_calls": -1,
-                    "turns": 3,
-                    "tokens": 4346,
-                    "cost_usd": Decimal("0.0005646"),
-                }
-            ),
-        ),
+        (RunUsage, usage_data(tool_calls=-1)),
+        (RunUsage, usage_data(held_tokens=-1)),
+        (RunUsage, usage_data(held_cost_usd=Decimal(-1))),
+        (RunUsage, usage_data(calls_without_usage=-1)),
+        (RunUsage, usage_data(calls_without_usage=1, unreturned_call_ms=-1)),
         (Outcome, outcome_data(steps=-1)),
         (Outcome, outcome_data(tokens=-1)),
         (Outcome, outcome_data(cost_usd=-0.01)),
@@ -204,6 +214,32 @@ def test_hashes_must_be_lowercase_sha256_hex(field: str, value: str) -> None:
 def test_counts_and_costs_cannot_be_negative(model: type[BaseModel], data: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         model.model_validate(data)
+
+
+def test_held_usage_is_part_of_the_total() -> None:
+    held = {"held_tokens": 4346, "held_cost_usd": Decimal("0.0005646"), "calls_without_usage": 3}
+    usage = RunUsage.model_validate(usage_data(**held, unreturned_call_ms=12.5))
+    assert (usage.tokens, usage.held_tokens, usage.unreturned_call_ms) == (4346, 4346, 12.5)
+
+    for name in held:
+        with pytest.raises(ValidationError, match="Field required"):
+            RunUsage.model_validate({k: v for k, v in usage_data().items() if k != name})
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"calls_without_usage": 1, "held_tokens": 4347}, "exceeds the run's total"),
+        ({"calls_without_usage": 1, "held_cost_usd": Decimal(1)}, "exceeds the run's total"),
+        ({"calls_without_usage": 4}, "exceeds the run's total"),
+        ({"held_tokens": 1}, "needs a call without reported usage"),
+        ({"held_cost_usd": Decimal("0.0001")}, "needs a call without reported usage"),
+        ({"unreturned_call_ms": 0}, "needs a call without reported usage"),
+    ],
+)
+def test_impossible_held_usage_is_rejected(changes: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        RunUsage.model_validate(usage_data(**changes))
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])

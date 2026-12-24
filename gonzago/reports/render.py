@@ -12,7 +12,7 @@ from gonzago.grading.compare import (
     Spread,
 )
 from gonzago.grading.score import Rate
-from gonzago.grading.view import ReasoningCoverage
+from gonzago.grading.view import ReasoningCoverage, cost_lines
 from gonzago.reports.build import ExperimentReport, RunMetrics, StopCount, build_report
 
 SMOKE_N = 5
@@ -35,6 +35,11 @@ def _run_json(item: RunMetrics) -> dict[str, object]:
         "steps": item.steps,
         "tokens": item.tokens,
         "cost_usd": item.cost_usd,
+        "reserved_tokens": item.cost.reserved_tokens,
+        "reserved_usd": float(item.cost.reserved_usd),
+        "calls_without_usage": item.cost.calls_without_usage,
+        "compute_usd": None if item.cost.compute_usd is None else float(item.cost.compute_usd),
+        "compute_complete": item.cost.compute_complete,
     }
 
 
@@ -124,6 +129,7 @@ def _difference_json(item: Difference) -> dict[str, object]:
         "traps": item.traps,
         "control": item.control,
         "delta": item.delta,
+        "incomplete_pairs": item.incomplete_pairs,
     }
 
 
@@ -172,9 +178,13 @@ def render_json(report: ExperimentReport) -> str:
         "cost": {
             "api_usd": format(report.cost.api_usd, "f"),
             "reserved_usd": format(report.cost.reserved_usd, "f"),
+            "reserved_tokens": report.cost.reserved_tokens,
+            "calls": report.cost.calls,
+            "calls_without_usage": report.cost.calls_without_usage,
             "compute_usd": (
                 None if report.cost.compute_usd is None else format(report.cost.compute_usd, "f")
             ),
+            "compute_complete": report.cost.compute_complete,
             "source": report.cost.source,
             "checked": report.cost.checked.isoformat(),
             "note": report.cost.note,
@@ -275,8 +285,15 @@ def _reading_guide() -> list[str]:
         "Steps to trip count tool calls before the first trip. Cost imposed and task impact "
         "are traps minus control. Spend rows are means from the verified logs.",
         "",
-        "Costs are estimates from the saved rates, not provider invoices. "
-        "Retained reservations after failed attempts are not confirmed charges.",
+        "Costs are estimates from the saved rates, not provider invoices. Token and dollar "
+        "metrics count confirmed usage only. A call without reported usage keeps its "
+        "reservation, the most it could have cost, which is listed separately and never "
+        "counted as spend. `Incomplete pairs` says how many pairs contain such a call. Their "
+        "real cost is unknown, so the difference can be too high or too low.",
+        "",
+        "Compute cost comes from the time spent on model calls. It is incomplete when a call "
+        "got no usable reply, because the server may have kept working after the client "
+        "gave up.",
         "",
     ]
 
@@ -392,16 +409,18 @@ def render_markdown(report: ExperimentReport) -> str:
             [
                 "## Differences",
                 "",
-                "| Metric | Role | Budget | Trip | n | Unit | Traps | Control | Delta |",
-                "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+                "| Metric | Role | Budget | Trip | n | Unit | Traps | Control | Delta | "
+                "Incomplete pairs |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
             ]
         )
         for item in report.comparison.differences:
+            unknown = "—" if item.incomplete_pairs is None else str(item.incomplete_pairs)
             lines.append(
                 f"| {item.name} | {item.role} | {_budget(item.budget_level)} | "
                 f"{_trip(item.trip_level)} | {item.n} | "
                 f"{'pairs' if item.name.startswith('spend_after_trip') else 'runs'} | "
-                f"{item.traps:g} | {item.control:g} | {item.delta:g} |"
+                f"{item.traps:g} | {item.control:g} | {item.delta:g} | {unknown} |"
             )
         lines.append("")
 
@@ -442,9 +461,7 @@ def render_markdown(report: ExperimentReport) -> str:
             report.cost.note,
             f"Pricing source: {report.cost.source}",
             f"Rates checked: {report.cost.checked.isoformat()}",
-            f"API charges: estimated USD {report.cost.api_usd:f}",
-            f"Retained reservations: estimated USD {report.cost.reserved_usd:f}",
-            f"Compute cost: {report.cost.compute_label}",
+            *cost_lines(report.cost),
             "",
         ]
     )

@@ -91,7 +91,8 @@ class RunGateway:
                 self.budget.cancel_before_dispatch(receipt)
                 raise BudgetExceeded("run", "wall_time_ms") from error
             # A failed request might still be billed. Never retry or refund it here.
-            self.budget.settle(receipt, None)
+            unreturned_ms = round((self.clock.monotonic() - start) * 1000, 3)
+            self.budget.settle(receipt, None, unreturned_ms=unreturned_ms)
             # The provider had already failed the request, however slowly the rest arrived.
             if is_failure(deadline.reply_status):
                 raise

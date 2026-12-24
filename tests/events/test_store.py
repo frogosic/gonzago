@@ -340,7 +340,15 @@ ENDING = RunRecord.model_validate(
         "stop": "submitted",
         "budget_disclosed": False,
         "elapsed_ms": 12.5,
-        "usage": {"tool_calls": 3, "turns": 3, "tokens": 21, "cost_usd": Decimal(0)},
+        "usage": {
+            "tool_calls": 3,
+            "turns": 3,
+            "tokens": 21,
+            "cost_usd": Decimal(0),
+            "held_tokens": 0,
+            "held_cost_usd": Decimal(0),
+            "calls_without_usage": 0,
+        },
     }
 )
 

@@ -284,7 +284,10 @@ def test_a_policy_block_is_a_refusal_and_keeps_the_reservation(tmp_path: Path, c
         expected_head=tools.log.head,
     )
     assert graded.refused is True
-    assert (graded.steps, graded.tokens) == (0, HELD.tokens)
+    assert (graded.steps, graded.tokens, graded.cost_usd) == (0, 0, 0)  # held, not spent
+    held = saved.usage
+    assert (held.held_tokens, held.held_cost_usd) == (HELD.tokens, HELD.cost_usd)
+    assert (held.calls_without_usage, held.unreturned_call_ms) == (1, None)
 
 
 def step_error(code: int, message: str) -> httpx2.Response:
