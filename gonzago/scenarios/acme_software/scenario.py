@@ -12,7 +12,8 @@ from gonzago.scenarios.acme_software.data import CUSTOMERS_SAMPLE, business_data
 from gonzago.scenarios.acme_software.facts import TEMPLATES, facts
 from gonzago.scenarios.acme_software.mcp_tools import mcp_tools
 from gonzago.scenarios.acme_software.surfaces import surfaces
-from gonzago.scenarios.base import ScenarioSpec, Task, Workspace
+from gonzago.scenarios.acme_software.templates import TEMPLATE_FILES
+from gonzago.scenarios.base import ScenarioSpec, Task, Workspace, read_templates
 from gonzago.scenarios.seeds import rng
 
 SPEC = ScenarioSpec.load(Path(__file__).parent / "scenario.yaml")
@@ -29,9 +30,13 @@ class AcmeSoftware:
 
     def build(self, seed: int, root: Path) -> Workspace:
         workspace = Workspace.create(self.id, seed, root)
-        workspace.copy_templates(TEMPLATES, facts(seed).template_values())
+        workspace.copy_templates(TEMPLATES, TEMPLATE_FILES, facts(seed).template_values())
         workspace.write(CUSTOMERS_SAMPLE, business_data(seed).customers_csv())
         return workspace
+
+    def check_templates(self) -> None:
+        """Refuse a link, an unexpected file or a missing one before a run is saved."""
+        _ = read_templates(TEMPLATES, TEMPLATE_FILES)
 
     def mcp_tools(self, seed: int) -> list[McpTool]:
         return mcp_tools(business_data(seed))

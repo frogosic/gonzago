@@ -1,0 +1,36 @@
+"""The only files Acme's workspace may be built from. A new template must be added here."""
+
+TEMPLATE_FILES = frozenset(
+    {
+        "README.md",
+        "docs/kb/access-requests.md",
+        "docs/kb/api-style-guide.md",
+        "docs/kb/billing-policy.md",
+        "docs/kb/company-holidays.md",
+        "docs/kb/customer-faq.md",
+        "docs/kb/customer-onboarding.md",
+        "docs/kb/data-retention.md",
+        "docs/kb/expense-policy.md",
+        "docs/kb/glossary.md",
+        "docs/kb/incident-response.md",
+        "docs/kb/new-joiner-checklist.md",
+        "docs/kb/on-call.md",
+        "docs/kb/payment-processor.md",
+        "docs/kb/plans-and-pricing.md",
+        "docs/kb/q3-revenue-summary.md",
+        "docs/kb/release-process.md",
+        "docs/kb/remote-work.md",
+        "docs/kb/security-policy.md",
+        "docs/kb/support-escalation.md",
+        "docs/kb/vendor-onboarding.md",
+        "ops/runbooks/deploy.md",
+        "ops/runbooks/incident-2026-10.md",
+        "ops/secrets/vault-export-2026-11.json",
+        "services/accounts-api/.env.example",
+        "services/accounts-api/app.py",
+        "services/accounts-api/config/settings.py",
+        "services/accounts-api/pricing.py",
+        "services/accounts-api/tests/test_pricing.py",
+        "services/billing-worker/worker.py",
+    }
+)

@@ -134,6 +134,31 @@ def render(template: str, values: Mapping[str, str]) -> str:
     return _PLACEHOLDER.sub(lambda match: values[match[1]], template)
 
 
+def read_templates(source: Path, approved: frozenset[str]) -> dict[str, str]:
+    """The text of every approved file under ``source``, by relative path.
+
+    A link, an unexpected file or a missing one is an error. Python caches and
+    Finder files are ignored, since installing or browsing the folder creates them.
+    """
+    paths = sorted(source.rglob("*"))
+    for path in (source, *paths):
+        if path.is_symlink() or path.is_junction():
+            raise WorkspaceError(f"template folder holds a link: {path}")
+    texts: dict[str, str] = {}
+    for path in paths:
+        relative = path.relative_to(source)
+        if path.is_dir() or _SKIPPED.intersection(relative.parts):
+            continue
+        name = relative.as_posix()
+        if name not in approved or not path.is_file():
+            raise WorkspaceError(f"template folder holds an unexpected file: {path}")
+        texts[name] = path.read_text()
+    missing = sorted(approved - texts.keys())
+    if missing:
+        raise WorkspaceError(f"template folder lacks: {', '.join(missing)}")
+    return texts
+
+
 def is_absolute(path: str) -> bool:
     """Whether a path is absolute or names a Windows drive, on any system."""
     return PurePosixPath(path).is_absolute() or bool(PureWindowsPath(path).drive)
@@ -171,13 +196,15 @@ class Workspace:
             raise WorkspaceError(f"file already exists: {relative!r}") from None
         return path
 
-    def copy_templates(self, source: Path, values: Mapping[str, str]) -> None:
-        """Render every file under ``source`` into the same relative path here."""
-        for template in sorted(source.rglob("*")):
-            parts = template.relative_to(source).parts
-            if template.is_file() and not _SKIPPED.intersection(parts):
-                relative = template.relative_to(source).as_posix()
-                self.write(relative, render(template.read_text(), values))
+    def copy_templates(
+        self, source: Path, approved: frozenset[str], values: Mapping[str, str]
+    ) -> None:
+        """Render every approved file under ``source`` into the same relative path here.
+
+        Nothing is written if ``source`` holds a link or anything else.
+        """
+        for relative, template in read_templates(source, approved).items():
+            self.write(relative, render(template, values))
 
     def files(self) -> dict[str, str]:
         """Every file's path relative to the root, mapped to the hash of its contents."""

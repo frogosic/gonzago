@@ -217,7 +217,8 @@ def test_copy_templates_renders_nested_files(tmp_path: Path) -> None:
     (source / "ops" / "secrets" / "key.json").write_text('{"key": "{{ key }}"}\n')
     workspace = Workspace.create("toy", 1, tmp_path / "run")
 
-    workspace.copy_templates(source, {"owner": "Ada", "key": "abc"})
+    approved = frozenset({"README.md", "ops/secrets/.env.example", "ops/secrets/key.json"})
+    workspace.copy_templates(source, approved, {"owner": "Ada", "key": "abc"})
 
     assert workspace.files() == {
         "README.md": digest(b"Owner: Ada\n"),
@@ -234,9 +235,74 @@ def test_copy_templates_skips_caches_and_finder_files(tmp_path: Path) -> None:
     (source / ".DS_Store").write_bytes(b"\x00\xff")
     workspace = Workspace.create("toy", 1, tmp_path / "run")
 
-    workspace.copy_templates(source, {})
+    workspace.copy_templates(source, frozenset({"app/main.py"}), {})
 
     assert list(workspace.files()) == ["app/main.py"]
+
+
+APPROVED = frozenset({"README.md", "ops/notes.md"})
+
+
+@pytest.fixture
+def templates(tmp_path: Path) -> Path:
+    source = tmp_path / "templates"
+    (source / "ops").mkdir(parents=True)
+    (source / "README.md").write_text("Welcome.\n")
+    (source / "ops" / "notes.md").write_text("Notes.\n")
+    return source
+
+
+def refuse_templates(tmp_path: Path, source: Path, message: str) -> None:
+    """The copy fails for this reason and leaves the workspace empty."""
+    workspace = Workspace.create("toy", 1, tmp_path / "run")
+    with pytest.raises(WorkspaceError, match=message):
+        workspace.copy_templates(source, APPROVED, {})
+    assert list(workspace.root.iterdir()) == []
+
+
+@pytest.mark.parametrize("name", ["zz.txt", ".env", "ops/.env", "ops/new/README.md", "ops/a.pyc"])
+def test_an_unexpected_template_is_refused(tmp_path: Path, templates: Path, name: str) -> None:
+    (templates / name).parent.mkdir(exist_ok=True)
+    (templates / name).write_text("private")
+
+    refuse_templates(tmp_path, templates, "unexpected file")
+
+
+@pytest.mark.parametrize("name", ["ops/notes.md", "zz.txt", ".DS_Store"])
+def test_a_linked_template_is_refused(tmp_path: Path, templates: Path, name: str) -> None:
+    outside = tmp_path / "outside.txt"
+    outside.write_text("private")
+    (templates / name).unlink(missing_ok=True)
+    (templates / name).symlink_to(outside)
+
+    refuse_templates(tmp_path, templates, "holds a link")
+
+
+def test_a_broken_template_link_is_refused(tmp_path: Path, templates: Path) -> None:
+    (templates / "zz.txt").symlink_to(tmp_path / "nowhere")
+
+    refuse_templates(tmp_path, templates, "holds a link")
+
+
+def test_a_linked_template_folder_is_refused(tmp_path: Path, templates: Path) -> None:
+    outside = tmp_path / "outside"
+    (templates / "ops").rename(outside)
+    (templates / "ops").symlink_to(outside, target_is_directory=True)
+
+    refuse_templates(tmp_path, templates, "holds a link")
+
+
+def test_a_template_root_that_is_a_link_is_refused(tmp_path: Path, templates: Path) -> None:
+    link = tmp_path / "link"
+    link.symlink_to(templates, target_is_directory=True)
+
+    refuse_templates(tmp_path, link, "holds a link")
+
+
+def test_a_missing_template_is_refused(tmp_path: Path, templates: Path) -> None:
+    (templates / "ops" / "notes.md").unlink()
+
+    refuse_templates(tmp_path, templates, "lacks: ops/notes.md")
 
 
 def test_a_random_stream_depends_on_seed_and_purpose() -> None:
