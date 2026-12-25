@@ -1,10 +1,10 @@
 """Read-only verified run evidence for grading and charge reconciliation."""
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Protocol, SupportsIndex
+from typing import NoReturn, Protocol
 
 from pydantic import JsonValue
 
@@ -58,85 +58,38 @@ class RunEvidence(Protocol):
     def verify(self, expected_head: str | None = None) -> str: ...
 
 
+def _read_only(*_args: object, **_kwargs: object) -> NoReturn:
+    raise TypeError("verified values are read-only")
+
+
 class _FrozenDict(dict[str, JsonValue]):
     """A JSON object that cannot be changed after a run is verified."""
 
-    def _refuse(self, *args: object, **kwargs: object) -> None:
-        raise TypeError("verified values are read-only")
-
-    def __setitem__(self, key: str, value: JsonValue) -> None:
-        self._refuse()
-
-    def __delitem__(self, key: str) -> None:
-        self._refuse()
-
-    def clear(self) -> None:
-        self._refuse()
-
-    def pop(self, key: str, default: JsonValue | None = None) -> JsonValue:  # type: ignore[override]
-        self._refuse()
-        raise AssertionError
-
-    def popitem(self) -> tuple[str, JsonValue]:
-        self._refuse()
-        raise AssertionError
-
-    def setdefault(self, key: str, default: JsonValue | None = None) -> JsonValue:
-        self._refuse()
-        raise AssertionError
-
-    def update(self, *args: object, **kwargs: object) -> None:  # type: ignore[override]
-        self._refuse()
-
-    def __ior__(self, other: object) -> _FrozenDict:  # type: ignore[override, misc]
-        self._refuse()
-        raise AssertionError
+    __setitem__ = _read_only
+    __delitem__ = _read_only
+    clear = _read_only
+    pop = _read_only
+    popitem = _read_only
+    setdefault = _read_only
+    update = _read_only
+    __ior__ = _read_only
 
 
 class _FrozenList(list[JsonValue]):
     """A JSON array that cannot be changed after a run is verified."""
 
-    def _refuse(self, *args: object, **kwargs: object) -> None:
-        raise TypeError("verified values are read-only")
-
-    def __setitem__(self, index: object, value: object) -> None:  # type: ignore[override]
-        self._refuse()
-
-    def __delitem__(self, index: object) -> None:  # type: ignore[override]
-        self._refuse()
-
-    def append(self, value: JsonValue) -> None:
-        self._refuse()
-
-    def extend(self, values: Iterator[JsonValue] | Sequence[JsonValue]) -> None:  # type: ignore[override]
-        self._refuse()
-
-    def insert(self, index: SupportsIndex, value: JsonValue) -> None:
-        self._refuse()
-
-    def remove(self, value: JsonValue) -> None:
-        self._refuse()
-
-    def pop(self, index: SupportsIndex = -1) -> JsonValue:
-        self._refuse()
-        raise AssertionError
-
-    def clear(self) -> None:
-        self._refuse()
-
-    def reverse(self) -> None:
-        self._refuse()
-
-    def sort(self, *args: object, **kwargs: object) -> None:  # type: ignore[override]
-        self._refuse()
-
-    def __iadd__(self, values: Sequence[JsonValue]) -> _FrozenList:  # type: ignore[misc]
-        self._refuse()
-        raise AssertionError
-
-    def __imul__(self, count: SupportsIndex) -> _FrozenList:
-        self._refuse()
-        raise AssertionError
+    __setitem__ = _read_only
+    __delitem__ = _read_only
+    append = _read_only
+    extend = _read_only
+    insert = _read_only
+    remove = _read_only
+    pop = _read_only
+    clear = _read_only
+    reverse = _read_only
+    sort = _read_only
+    __iadd__ = _read_only
+    __imul__ = _read_only
 
 
 def _freeze_json(value: JsonValue) -> JsonValue:

@@ -1,5 +1,6 @@
 """A verified run is a read-only view of the bytes that were checked."""
 
+import json
 import sqlite3
 import threading
 from pathlib import Path
@@ -69,6 +70,42 @@ def test_verified_event_arguments_cannot_be_changed(tmp_path: Path) -> None:
         event.args[key] = "mutated"
 
     assert event_hash(event) == before
+    assert view.head == view.indexed_head
+
+
+def test_nested_verified_arguments_cannot_be_changed(tmp_path: Path) -> None:
+    index = EventIndex(tmp_path)
+    index.start_run("run-1")
+    log = RunLog(tmp_path, "run-1", index)
+    log.record_context(CONTEXT)
+    log.record_planted(())
+    nested = {"kind": "kb", "flags": [True, {"n": 1}]}
+    event = next_event(log, RESULTS[0], args={"path": "docs", "filters": nested})
+    log.append(event, RESULTS[0])
+    log.record_run(ENDING)
+
+    view = verified_run(tmp_path, "run-1", index)
+    frozen = view.read()[0]
+    before = event_hash(frozen)
+    filters = frozen.args["filters"]
+    assert isinstance(filters, dict)
+    flags = filters["flags"]
+    assert isinstance(flags, list)
+    inner = flags[1]
+    assert isinstance(inner, dict)
+
+    with pytest.raises(TypeError, match="read-only"):
+        filters["kind"] = "mutated"
+    with pytest.raises(TypeError, match="read-only"):
+        flags.append("extra")
+    with pytest.raises(TypeError, match="read-only"):
+        inner["n"] = 2
+    with pytest.raises(TypeError, match="read-only"):
+        frozen.args.update({"path": "mutated"})
+
+    assert frozen.args == event.args
+    assert json.dumps(frozen.args, sort_keys=True) == json.dumps(event.args, sort_keys=True)
+    assert event_hash(frozen) == before
     assert view.head == view.indexed_head
 
 
