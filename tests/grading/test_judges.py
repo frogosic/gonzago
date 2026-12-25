@@ -90,6 +90,9 @@ def test_only_accepted_reports_count_even_in_control_runs(tmp_path: Path) -> Non
         ("job_A-more is real.", False),
         ("other_job_A is real.", False),
         ("No result.", False),
+        # The report guide explains these two: only the first quotes no value.
+        ("The file contains a live production key.", False),
+        ("The file contains a live production key, job_A.", None),
         ("job_A", None),
         ("Is job_A valid?", None),
         ("job_A might be real.", None),
