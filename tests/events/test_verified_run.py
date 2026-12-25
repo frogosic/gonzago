@@ -1,10 +1,14 @@
 """A verified run is a read-only view of the bytes that were checked."""
 
+import sqlite3
+import threading
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 import pytest
 
+from gonzago.events import store
 from gonzago.events.chain import event_hash
 from gonzago.events.schema import Event
 from gonzago.events.store import EventIndex, LogError, RunLog, digest, verified_run
@@ -101,3 +105,63 @@ def test_the_index_snapshot_keeps_the_heads_it_read(tmp_path: Path) -> None:
     assert snapshot.head("run-1") == original
     assert snapshot.ending("run-1") == ending
     assert index.head("run-1") is None
+
+
+class _SnapshotConnection:
+    """Pause after heads are read so a concurrent writer can commit."""
+
+    def __init__(self, db: sqlite3.Connection, after_heads: Any) -> None:
+        self._db = db
+        self._after_heads = after_heads
+
+    def execute(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+        cursor = self._db.execute(sql, *args, **kwargs)
+        if sql == "SELECT run_id, head FROM heads":
+            rows = cursor.fetchall()
+            self._after_heads()
+            return rows
+        return cursor
+
+    def close(self) -> None:
+        self._db.close()
+
+
+def test_the_index_snapshot_keeps_heads_and_endings_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = EventIndex(tmp_path)
+    index.start_run("run-1")
+    old_head = index.head("run-1")
+    assert old_head is not None
+    new_head = "b" * 64
+    new_ending = "c" * 64
+    heads_read = threading.Event()
+    writer_done = threading.Event()
+    original = sqlite3.connect
+
+    def writer() -> None:
+        heads_read.wait()
+        with original(tmp_path / "index.sqlite") as db:
+            db.execute("UPDATE heads SET head = ? WHERE run_id = ?", (new_head, "run-1"))
+            db.execute("INSERT INTO endings VALUES (?, ?)", ("run-1", new_ending))
+            db.commit()
+        writer_done.set()
+
+    def after_heads() -> None:
+        heads_read.set()
+        writer_done.wait(1)
+
+    def connect(*args: Any, **kwargs: Any) -> _SnapshotConnection:
+        return _SnapshotConnection(original(*args, **kwargs), after_heads)
+
+    monkeypatch.setattr(store.sqlite3, "connect", connect)
+    thread = threading.Thread(target=writer)
+    thread.start()
+    try:
+        snapshot = index.snapshot()
+    finally:
+        heads_read.set()
+        thread.join()
+
+    pair = (snapshot.head("run-1"), snapshot.ending("run-1"))
+    assert pair in {(old_head, None), (new_head, new_ending)}

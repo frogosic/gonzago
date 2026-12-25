@@ -145,11 +145,12 @@ class EventIndex:
         return dict(self._read("heads", "SELECT run_id, head FROM heads"))
 
     def snapshot(self) -> IndexRecords:
-        """Read every recorded head and ending hash in one connection."""
+        """Read every recorded head and ending hash in one connection and one snapshot."""
         if not self.path.exists():
             raise LogError(f"{self.path}: the experiment index is missing")
         location = f"{self.path.resolve().as_uri()}?mode=ro"
         with closing(sqlite3.connect(location, uri=True)) as db:
+            db.execute("BEGIN")
             tables = {
                 str(row[0])
                 for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -170,6 +171,7 @@ class EventIndex:
                 if "endings" in tables
                 else {}
             )
+            db.execute("COMMIT")
         return IndexRecords(self.root, heads, endings)
 
     def rebuild(self) -> None:
