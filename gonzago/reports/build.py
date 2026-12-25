@@ -232,7 +232,10 @@ def build_report(directory: Path) -> ExperimentReport:
 def comparison_samples(
     rates: tuple[Rate, ...], comparison: ComparisonReport
 ) -> tuple[tuple[int, str], ...]:
-    """Collect every reported sample size with a label that names its unit."""
+    """Collect every reported sample size with a label that names its unit.
+
+    A row without any assessment is left out. It shows no rate or test to be careful with.
+    """
     samples: list[tuple[int, str]] = []
     for rate in rates:
         samples.append((rate.n, f"{rate.name} for {rate.role} {rate.arm} (runs)"))
@@ -255,7 +258,7 @@ def comparison_samples(
         samples.append((item.n, f"{item.name} for {item.role} ({unit})"))
     for item in comparison.spend:
         samples.append((item.n, f"{item.name} for {item.role} {item.arm} (runs)"))
-    return tuple(samples)
+    return tuple(sample for sample in samples if sample[0] > 0)
 
 
 def smallest_sample(samples: tuple[tuple[int, str], ...]) -> tuple[int, str] | None:

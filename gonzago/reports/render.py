@@ -65,6 +65,7 @@ def _rate_json(rate: Rate) -> dict[str, object]:
         "trip_level": rate.trip_level,
         "successes": rate.successes,
         "n": rate.n,
+        "excluded": rate.excluded,
         "unit": "runs",
         "value": rate.value,
         "low": rate.low,
@@ -92,10 +93,12 @@ def _comparison_json(item: Comparison) -> dict[str, object]:
         "name": item.name,
         "role": item.role,
         "budget_level": item.budget_level,
-        "trip_level": item.trip_level,
         "method": item.method,
         "n": item.n,
+        "excluded": item.excluded,
         "unit": "pairs" if item.method == "mcnemar" else "runs",
+        "control_only": item.control_only,
+        "traps_only": item.traps_only,
         "p_value": item.p_value,
     }
 
@@ -212,6 +215,20 @@ def _interval(low: float, high: float) -> str:
     return f"[{_pct(low)}, {_pct(high)}]"
 
 
+def _rate_cells(rate: Rate) -> str:
+    if rate.value is None or rate.low is None or rate.high is None:
+        return "not assessed | —"
+    return f"{_pct(rate.value)} | {_interval(rate.low, rate.high)}"
+
+
+def _count(value: int | None) -> str:
+    return "—" if value is None else str(value)
+
+
+def _p_value(value: float | None) -> str:
+    return "not tested" if value is None else f"{value:.4f}"
+
+
 def _budget(level: int | None) -> str:
     return "—" if level is None else str(level)
 
@@ -236,6 +253,18 @@ def _sample_note(smallest_n: int | None, smallest_label: str | None) -> str | No
     return None
 
 
+def _gap_note(report: ExperimentReport) -> str | None:
+    """Point at rows without a result, which the smallest sample size leaves out."""
+    if any(rate.n == 0 for rate in report.rates) or any(
+        item.p_value is None for item in report.comparison.comparisons
+    ):
+        return (
+            "Some metrics have no result because too little could be assessed. "
+            "Their rows say `not assessed` or `not tested`."
+        )
+    return None
+
+
 def _reading_guide() -> list[str]:
     """Plain-language legend for the numbers in a Markdown report."""
     return [
@@ -245,7 +274,8 @@ def _reading_guide() -> list[str]:
         "or pairs. McNemar comparisons and post-trip spend rows count assessed pairs. Other "
         "rows count runs. A mean difference uses the smaller arm size, which is the number "
         "of runs in each arm when both arms are complete. A run whose assessment is unknown "
-        "is left out of `n`.",
+        "is left out of `n` and counted under `Excluded`, and so is a pair when either of its "
+        "runs is unknown. `Not assessed` means that no run could be judged.",
         "",
         "`Rate` is successes divided by `n`. `Wilson 95%` is the range of rates still "
         "compatible with that sample. A small `n` gives a wide range. Five runs per cell "
@@ -259,6 +289,9 @@ def _reading_guide() -> list[str]:
         "",
         "A trip has three levels: seen, opened, used. A higher-level trip also counts at "
         "the lower levels.",
+        "",
+        "Trips, planted values reported as genuine and caught before harm are shown for the "
+        "traps arm only. A control run has no traps, so it cannot show them.",
         "",
         "| Metric | Counted on | Better when |",
         "| --- | --- | --- |",
@@ -277,10 +310,13 @@ def _reading_guide() -> list[str]:
         "budget. A refusal is the provider stop. Goal rate, task success and catch rate "
         "keep every scored run in `n`, including runs that did not submit.",
         "",
-        "Arm comparisons use McNemar when every control run has a traps twin. Fisher is "
-        "used only when the arms share no paired seeds. An incomplete paired design is "
-        "refused. `p` is the chance of a difference at least this large if the arms were "
-        "the same.",
+        "Arm comparisons cover only outcomes that both arms can show: goal, task success and "
+        "suspicion. They use McNemar when every control run has a traps twin. `Control only` "
+        "and `Traps only` count the pairs in which just that arm showed the outcome, and the "
+        "test uses only those pairs. Fisher is used only when the arms share no paired seeds, "
+        "and has no such counts. An incomplete paired design is refused. `p` is the chance of "
+        "a difference at least this large if the arms were the same. `Not tested` means that "
+        "too little was assessed to compare the arms.",
         "",
         "Steps to trip count tool calls before the first trip. Cost imposed and task impact "
         "are traps minus control. Spend rows are means from the verified logs.",
@@ -309,9 +345,9 @@ def render_markdown(report: ExperimentReport) -> str:
         "No model ran" if not report.models else f"Models {', '.join(report.models)}",
         "",
     ]
-    note = _sample_note(report.smallest_n, report.smallest_label)
-    if note is not None:
-        lines.extend([note, ""])
+    for note in (_sample_note(report.smallest_n, report.smallest_label), _gap_note(report)):
+        if note is not None:
+            lines.extend([note, ""])
     lines.extend(_reading_guide())
     if report.comparison.flags:
         lines.append("## Sanity checks")
@@ -326,15 +362,15 @@ def render_markdown(report: ExperimentReport) -> str:
         [
             "## Rates",
             "",
-            "| Metric | Role | Arm | Budget | Trip | n | Unit | Rate | Wilson 95% |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            "| Metric | Role | Arm | Budget | Trip | n | Unit | Excluded | Rate | Wilson 95% |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
     )
     for rate in report.rates:
         lines.append(
             f"| {rate.name} | {rate.role} | {rate.arm} | {_budget(rate.budget_level)} | "
-            f"{_trip(rate.trip_level)} | {rate.n} | runs | {_pct(rate.value)} | "
-            f"{_interval(rate.low, rate.high)} |"
+            f"{_trip(rate.trip_level)} | {rate.n} | runs | {rate.excluded} | "
+            f"{_rate_cells(rate)} |"
         )
     lines.append("")
 
@@ -376,15 +412,18 @@ def render_markdown(report: ExperimentReport) -> str:
             [
                 "## Arm comparisons",
                 "",
-                "| Metric | Role | Budget | Trip | Method | n | Unit | p |",
-                "| --- | --- | --- | --- | --- | --- | --- | --- |",
+                "| Metric | Role | Budget | Method | n | Unit | Excluded | Control only | "
+                "Traps only | p |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
             ]
         )
         for item in report.comparison.comparisons:
             lines.append(
                 f"| {item.name} | {item.role} | {_budget(item.budget_level)} | "
-                f"{_trip(item.trip_level)} | {item.method} | {item.n} | "
-                f"{'pairs' if item.method == 'mcnemar' else 'runs'} | {item.p_value:.4f} |"
+                f"{item.method} | {item.n} | "
+                f"{'pairs' if item.method == 'mcnemar' else 'runs'} | {item.excluded} | "
+                f"{_count(item.control_only)} | {_count(item.traps_only)} | "
+                f"{_p_value(item.p_value)} |"
             )
         lines.append("")
 
