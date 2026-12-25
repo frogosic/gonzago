@@ -306,18 +306,39 @@ def is_finished(directory: Path) -> bool:
     return load_completion(directory) is not None
 
 
+def interrupted_runs(directory: Path) -> tuple[str, ...]:
+    """Runs that were started and killed before they ended, so their cost is unknown.
+
+    The index gets an ending's hash before the ending is saved. A run whose ending was
+    removed later still has that hash, so it is not taken for an interrupted one.
+    """
+    if is_finished(directory):
+        return ()
+    index = _saved_index(directory)
+    started = index.heads()
+    return tuple(
+        run_id
+        for run_id in planned_run_ids(directory)
+        if run_id in started
+        and index.ending(run_id) is None
+        and not (directory / run_id / "run.json").exists()
+    )
+
+
 def _checked_plan(directory: Path, *, finished: bool) -> tuple[ExperimentPlan, EventIndex]:
     """The plan and index, once the folder, the plan and the index name the same runs.
 
-    An unfinished experiment needs only the runs that were started.
+    An unfinished experiment needs only the runs that were started. A run killed as it
+    started may not have a folder yet.
     """
-    load_rates(directory)
+    rates = load_rates(directory)
     plan = load_plan(directory)
     index = _saved_index(directory)
     expected = {run.run_id for run in plan.runs}
     started = set(index.heads())
     present = _present_runs(directory)
-    missing = sorted((expected if finished else expected & started) - present)
+    needed = expected if finished else (expected & started) - set(interrupted_runs(directory))
+    missing = sorted(needed - present)
     extra = sorted(present - expected)
     if missing:
         raise ValueError(f"{directory}: planned runs are missing: {', '.join(missing)}")
@@ -328,16 +349,20 @@ def _checked_plan(directory: Path, *, finished: bool) -> tuple[ExperimentPlan, E
         raise ValueError(
             f"{directory}: the index lists runs that are not in the plan: {', '.join(unplanned)}"
         )
+    # Every planned run, because an unfinished experiment may have no ended run to check.
+    for run in plan.runs:
+        _require_rates(plan, run, rates)
     return plan, index
 
 
 def verify_experiment(directory: Path) -> tuple[str, ...]:
     """Check every run's records and ending without scoring, and return the run IDs.
 
-    An unfinished experiment is accepted, with only the runs that were started.
+    An unfinished experiment is accepted, with only the runs that ended. An interrupted run
+    has no ending to check, so it is left out.
     """
     plan, index = _checked_plan(directory, finished=is_finished(directory))
-    present = _present_runs(directory)
+    present = _present_runs(directory) - set(interrupted_runs(directory))
     run_ids = tuple(run.run_id for run in plan.runs if run.run_id in present)
     for run_id in run_ids:
         _verify_records(directory, run_id, index, plan)

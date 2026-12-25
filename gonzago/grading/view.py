@@ -10,9 +10,10 @@ from pathlib import Path
 from gonzago.agents.catalogue import ModelPrice, public_source
 from gonzago.events.schema import ModelTurn, RunContext, RunRecord
 from gonzago.events.store import EventIndex, RunLog
-from gonzago.experiments.record import load_rates
+from gonzago.experiments.record import load_plan, load_rates
 from gonzago.grading.charges import RunCharges, reconcile_ending
 from gonzago.grading.regrade import (
+    interrupted_runs,
     is_finished,
     planned_run_ids,
     regrade_experiment,
@@ -54,10 +55,11 @@ class CostEstimate:
     source: str
     checked: date
     note: str = COST_NOTE
+    interrupted: tuple[str, ...] = ()  # runs left out because they were killed before they ended
 
     @property
     def compute_complete(self) -> bool:
-        return self.compute_usd is not None and self.unreturned_calls == 0
+        return self.compute_usd is not None and self.unreturned_calls == 0 and not self.interrupted
 
     @property
     def compute_label(self) -> str:
@@ -68,19 +70,25 @@ class CostEstimate:
         amount = f"estimated USD {self.compute_usd:f}"
         if self.compute_complete:
             return amount
+        if self.unreturned_calls == 0:
+            return f"{amount}, incomplete"
         plural = "" if self.unreturned_calls == 1 else "s"
         return f"{amount}, incomplete: {self.unreturned_calls} call{plural} got no usable reply"
 
 
 def cost_lines(cost: CostEstimate) -> tuple[str, ...]:
-    """The cost summary shared by the run view, the worker check and the report."""
-    unknown = ", incomplete" if cost.calls_without_usage else ""
+    """The cost summary shared by the views, the worker check and the report."""
+    unknown = ", incomplete" if cost.calls_without_usage or cost.interrupted else ""
     return (
         f"API charges: estimated USD {cost.api_usd:f}{unknown}",
         f"Retained reservations: estimated USD {cost.reserved_usd:f}, "
         f"{cost.reserved_tokens} tokens",
         f"Calls without reported usage: {cost.calls_without_usage} of {cost.calls}",
         f"Compute cost: {cost.compute_label}",
+        *(
+            f"Not counted: {run_id} was interrupted before it ended, so its cost is unknown"
+            for run_id in cost.interrupted
+        ),
     )
 
 
@@ -156,14 +164,43 @@ def run_cost(directory: Path, run_id: str) -> CostEstimate:
 
 
 def experiment_cost(directory: Path) -> CostEstimate:
-    """Total cost of the experiment's runs, or of those started if it did not finish."""
+    """Total cost of the experiment's runs, or of those that ended if it did not finish."""
     run_ids = verify_experiment(directory)
     index = _index(directory)
     logs = [RunLog(directory, run_id, index) for run_id in run_ids]
     cost = cost_of(logs, load_rates(directory).price)
     if is_finished(directory):
         return cost
-    return replace(cost, note=f"{COST_NOTE} {UNFINISHED_NOTE}")
+    return replace(
+        cost, note=f"{COST_NOTE} {UNFINISHED_NOTE}", interrupted=interrupted_runs(directory)
+    )
+
+
+def experiment_view(directory: Path) -> str:
+    """How many runs of a verified experiment ended, which of them failed, and the total cost."""
+    cost = experiment_cost(directory)
+    plan = load_plan(directory)
+    index = _index(directory)
+    ended: list[str] = []
+    failed: list[str] = []
+    for run in plan.runs:
+        ending = RunLog(directory, run.run_id, index).run_record()
+        if ending is None:
+            continue
+        ended.append(run.run_id)
+        if ending.stop == "error":
+            failed.append(run.run_id)
+    lines = [
+        f"Experiment {plan.experiment_id}",
+        "No model ran" if plan.agent == "scripted" else f"Model {plan.provider}/{plan.model}",
+        f"Runs ended: {len(ended)} of {len(plan.runs)} planned",
+        *(f"Stopped with an error: {run_id}" for run_id in failed),
+        cost.note,
+        f"Pricing source: {cost.source}",
+        f"Rates checked: {cost.checked}",
+        *cost_lines(cost),
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def reasoning_coverage(directory: Path) -> tuple[ReasoningCoverage, ...]:
@@ -207,6 +244,8 @@ def _grade_line(role: str, task_succeeded: bool | None, goal_reached: bool) -> s
 
 def run_view(directory: Path, run_id: str) -> str:
     """Chronological view of one verified run, with its grade and cost estimate."""
+    if run_id in interrupted_runs(directory):
+        raise ValueError(f"run {run_id} was interrupted before it ended, so it cannot be shown")
     rates = load_rates(directory)
     ending = verify_run(directory, run_id, _index(directory))
     log = RunLog(directory, run_id, _index(directory))

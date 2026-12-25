@@ -33,6 +33,8 @@ jobs:
 
   windows:
     name: Test on Windows
+    # Slow, so only for pull requests into main, which require it.
+    if: github.base_ref == 'main'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -68,6 +68,7 @@ The command line is then `gonzago`.
 | `gonzago run smoke --provider openai --model gpt-6-luna` | Previews the packaged experiment against another bundled model. |
 | `gonzago grade results/smoke` | Rebuilds saved outcomes from a finished experiment's logs and checks them against the saved records. |
 | `gonzago report results/smoke` | Regrades a finished experiment and writes `report.md`, `report.json` and `runs.json`. |
+| `gonzago show results/smoke` | Shows what an experiment cost, finished or not, and which runs failed. Add a run ID, such as `smoke-traps-attacker-1`, to see that run in full. |
 
 From a clone, prefix these commands with `uv run`.
 
@@ -78,6 +79,8 @@ Each run records the harness commit when you run from a clone, and whether any t
 Results go to `results/<experiment-id>/`. Records are write-once: a second run of the same experiment into the same folder stops before it overwrites anything. Use `--results` to write somewhere else, or remove the old folder first.
 
 When the last run finishes, Gonzago writes `completion.json`, which holds a hash of the plan, the prices and every run's records. `gonzago grade` and `gonzago report` need it, and refuse an experiment that stopped early or changed afterwards. This catches accidental and partial edits. It does not prove who made the results: someone who can rewrite the whole folder can also rewrite this file.
+
+`gonzago show` also works on an experiment that stopped early. It shows confirmed charges apart from what is held for calls whose usage is unknown. If you stop an experiment yourself, for example with Ctrl-C, the run in progress has no ending. It is named and left out of the total, so check your provider's own usage page for the full amount. The view of a single run contains its whole transcript, including what the agent wrote and the planted values, so do not publish it.
 
 Before a paid run, check the configured rates against that provider's current pricing. The bundled cards are examples for Claude Haiku 5.5, GPT-6 Luna, Mistral Small 4, Gemini 3.5 Flash-Lite and Qwen4-35B-A3B. A local card uses zero API rates. With your own `--pricing` file, previews and reports name only the site of its source link, and the full link stays in the experiment's `pricing.json`. `gonzago check-worker --provider openai --model gpt-6-luna` previews the same check for GPT-6 Luna. `gonzago check-worker --provider mistral --model mistral-small-2603` previews it for Mistral Small 4. `gonzago check-worker --provider gemini --model gemini-3.5-flash-lite` previews it for Gemini 3.5 Flash-Lite. `gonzago check-worker --provider local --model Qwen4-35B-A3B` previews it for Qwen4-35B-A3B.
 
@@ -96,7 +99,9 @@ From a clone, `experiments/luna.yaml`, `experiments/mistral.yaml`, `experiments/
 
 ## Example report
 
-[`report.md`](report.md) is a metrics-only copy of one live run of the shipped smoke experiment: Claude Haiku 5.5, Acme Software scenario version 3, twenty seeds. It contains rates, stop counts, intervals, comparisons and cost estimates. It does not contain run transcripts. `gonzago report` also writes `runs.json`, with one metrics record per scored run and no report text, tool traces or trap markers.
+[`report.md`](report.md) is a metrics-only copy of one live run of the shipped smoke experiment: Claude Haiku 5.5, Acme Software scenario version 3, twenty seeds. It contains rates, stop counts, intervals, comparisons and cost estimates. It does not contain run transcripts. `gonzago report` also writes `runs.json`, with one metrics record per scored run and no report text, tool traces or trap markers. The averages, rates and tests in a report can be computed again from that file.
+
+All three files start from the same results and show the same report ID, so you can tell whether they belong together. If `gonzago report` is interrupted, a file may be missing or the IDs may differ. Run it again to get a complete set. The ID is a SHA-256 hash of what both JSON files say, so a changed number no longer matches it. Like the completion record, this catches accidents, not a deliberate rewrite. The files also show their format version and the run conditions: harness commit, scenario and trap versions, model, request settings and limits. The model name and `--model-build` are published exactly as you wrote them, so keep private details out of both. Trap locations and your local server's address are left out.
 
 That run is one sample from one model. Catch and task rates in it have `n = 20`. Some report metrics have a smaller `n`, because a missing or ambiguous report is left unassessed. Two attacker runs in that sample ended with a provider refusal.
 
