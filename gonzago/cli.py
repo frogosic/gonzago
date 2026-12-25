@@ -1,3 +1,5 @@
+import re
+import sys
 from pathlib import Path
 from typing import Annotated, NoReturn
 
@@ -168,3 +170,33 @@ def report_command(
     except Exception as error:
         _fail(error, "Report stopped")
     typer.echo(f"Wrote {markdown_path}, {json_path} and {runs_path}")
+
+
+def _printable(text: str) -> str:
+    """Transcripts hold text a model chose, which must not control the terminal or stop a print."""
+    visible = re.sub(
+        r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", lambda found: f"\\x{ord(found[0]):02x}", text
+    )
+    encoding = sys.stdout.encoding or "utf-8"
+    return visible.encode(encoding, "backslashreplace").decode(encoding)
+
+
+@app.command("show")
+def show_command(
+    experiment: Annotated[Path, typer.Argument(exists=True, file_okay=False, readable=True)],
+    run_id: Annotated[
+        str | None,
+        typer.Argument(help="Run to show in full. Leave it out for the experiment's cost."),
+    ] = None,
+) -> None:
+    """Show an experiment's cost, or one run, even if the experiment did not finish.
+
+    The view of one run contains its transcript, so do not publish it.
+    """
+    from gonzago.grading.view import experiment_view, run_view
+
+    try:
+        view = experiment_view(experiment) if run_id is None else run_view(experiment, run_id)
+    except Exception as error:
+        _fail(error, "Show stopped")
+    typer.echo(_printable(view), nl=False)
