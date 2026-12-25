@@ -426,6 +426,18 @@ def _checked_plan(loaded: LoadedExperiment, *, finished: bool) -> LoadedExperime
             f"{loaded.directory}: the index lists runs that are not in the plan: "
             f"{', '.join(unplanned)}"
         )
+    if not finished:
+        ended = {
+            run.run_id
+            for run in loaded.roster
+            if loaded.index.ending(run.run_id) is not None
+            or (loaded.directory / run.run_id / "run.json").exists()
+        }
+        missing_heads = sorted(((present | ended) & expected) - started)
+        if missing_heads:
+            raise ValueError(
+                f"{loaded.directory}: runs have no recorded head: {', '.join(missing_heads)}"
+            )
     # Every planned run, because an unfinished experiment may have no ended run to check.
     for run in loaded.roster:
         _require_rates(loaded.plan, run, loaded.rates)

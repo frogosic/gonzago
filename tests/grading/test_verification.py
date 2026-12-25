@@ -2,6 +2,8 @@
 
 import inspect
 import shutil
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any, cast
 
@@ -15,9 +17,9 @@ from gonzago.grading.regrade import (
     verify_experiment,
     verify_run,
 )
-from gonzago.grading.view import experiment_cost, run_view
+from gonzago.grading.view import experiment_cost, experiment_view, run_view
 from tests.experiments.test_record_versions import CONTROL, TRAPS, finished
-from tests.grading.test_show import FIRST, experiment
+from tests.grading.test_show import FIRST, SECOND, experiment
 
 
 def files(root: Path) -> dict[Path, bytes]:
@@ -152,3 +154,40 @@ def test_finished_verification_refuses_a_run_that_disappears(
     monkeypatch.setattr(Path, "glob", glob)
     with pytest.raises(ValueError, match="has no context record"):
         verify_experiment(root)
+
+
+def drop_head(root: Path, run_id: str) -> None:
+    with closing(sqlite3.connect(root / "index.sqlite")) as db, db:
+        db.execute("DELETE FROM heads WHERE run_id = ?", (run_id,))
+
+
+def test_unfinished_verification_refuses_an_ended_run_with_no_index_head(
+    tmp_path: Path,
+) -> None:
+    root = experiment(tmp_path, stop_at=3, failure=KeyboardInterrupt())
+    assert verify_experiment(root) == (FIRST,)
+    drop_head(root, FIRST)
+
+    with pytest.raises(ValueError, match="no recorded head"):
+        verify_experiment(root)
+    with pytest.raises(ValueError, match="no recorded head"):
+        experiment_cost(root)
+    with pytest.raises(ValueError, match="no recorded head"):
+        experiment_view(root)
+    assert (root / FIRST / "run.json").exists()
+
+
+def test_unfinished_verification_keeps_an_interrupted_run(tmp_path: Path) -> None:
+    root = experiment(tmp_path, stop_at=3, failure=KeyboardInterrupt())
+
+    assert verify_experiment(root) == (FIRST,)
+    assert "did not finish" in experiment_cost(root).note
+    assert f"Not counted: {SECOND} was interrupted" in experiment_view(root)
+
+
+def test_unfinished_verification_keeps_unstarted_runs(tmp_path: Path) -> None:
+    root = experiment(tmp_path, stop_at=1, failure=KeyboardInterrupt())
+
+    assert verify_experiment(root) == ()
+    assert "did not finish" in experiment_cost(root).note
+    assert "Runs ended: 0 of 2 planned" in experiment_view(root)
