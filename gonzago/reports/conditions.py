@@ -5,6 +5,7 @@ locations and the endpoint host stay in the private records. The model name and 
 published as the user wrote them.
 """
 
+import json
 from dataclasses import dataclass
 
 from pydantic import JsonValue
@@ -148,6 +149,13 @@ def _model_line(item: RunConditions) -> str:
     return f"Provider {item.provider}, model {item.model}, build {build}"
 
 
+def _limits_line(name: str, limits: Limits) -> str:
+    return (
+        f"{name}: {limits.tool_calls} tool calls, {limits.turns} turns, "
+        f"{limits.tokens} tokens, USD {limits.cost_usd:f}"
+    )
+
+
 def conditions_lines(item: RunConditions) -> list[str]:
     """The Markdown section that says how the runs were made."""
     lines = [
@@ -158,6 +166,8 @@ def conditions_lines(item: RunConditions) -> list[str]:
         f"rubric version {item.rubric_version}",
         f"- {_model_line(item)}",
     ]
+    if item.request_settings:
+        lines.append(f"- Request settings: `{json.dumps(item.request_settings, sort_keys=True)}`")
     if item.input_ceiling is not None:
         bundled = item.bundled_input_ceiling
         lines.append(
@@ -170,6 +180,8 @@ def conditions_lines(item: RunConditions) -> list[str]:
     )
     lines.extend(
         [
+            f"- {_limits_line('Budget of each cell', item.cell_budget)}",
+            f"- {_limits_line('Cap on the experiment', item.experiment_cap)}",
             "",
             "| Role | Budget | Tool calls | Turns | Tokens | USD | Seconds | Output tokens | "
             "Limits shown to the agent |",

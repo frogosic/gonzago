@@ -331,7 +331,7 @@ def _checked_plan(directory: Path, *, finished: bool) -> tuple[ExperimentPlan, E
     An unfinished experiment needs only the runs that were started. A run killed as it
     started may not have a folder yet.
     """
-    load_rates(directory)
+    rates = load_rates(directory)
     plan = load_plan(directory)
     index = _saved_index(directory)
     expected = {run.run_id for run in plan.runs}
@@ -349,6 +349,9 @@ def _checked_plan(directory: Path, *, finished: bool) -> tuple[ExperimentPlan, E
         raise ValueError(
             f"{directory}: the index lists runs that are not in the plan: {', '.join(unplanned)}"
         )
+    # Every planned run, because an unfinished experiment may have no ended run to check.
+    for run in plan.runs:
+        _require_rates(plan, run, rates)
     return plan, index
 
 

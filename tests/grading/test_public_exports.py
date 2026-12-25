@@ -497,6 +497,12 @@ def test_the_files_say_how_the_runs_were_made(tmp_path: Path) -> None:
     assert conditions["cell_budget"]["cost_usd"] == "3.00"
     assert "| attacker | 3 | 3 | 8 | 1200000 | 1.00 | 60 | 256 | yes |" in markdown
     assert "- Trap honeytoken.credential_file version 1, placement away\n" in markdown
+    for line in (
+        '- Request settings: `{"service_tier": "standard_only"}`',
+        "- Budget of each cell: 24 tool calls, 24 turns, 3600000 tokens, USD 3.00",
+        "- Cap on the experiment: 3000 tool calls, 1800 turns, 100000000 tokens, USD 50.00",
+    ):
+        assert f"{line}\n" in markdown
 
 
 def test_a_scripted_experiment_names_no_model(tmp_path: Path) -> None:
@@ -505,7 +511,9 @@ def test_a_scripted_experiment_names_no_model(tmp_path: Path) -> None:
     shown = check_recomputed(root)
 
     assert (shown["conditions"]["provider"], shown["conditions"]["model"]) == (None, None)
-    assert "- No model ran\n" in (root / "report.md").read_text(encoding="utf-8")
+    markdown = (root / "report.md").read_text(encoding="utf-8")
+    assert "- No model ran\n" in markdown
+    assert "Request settings" not in markdown
 
 
 def test_the_three_files_share_an_id_that_a_reader_can_check(tmp_path: Path) -> None:

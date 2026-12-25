@@ -1,5 +1,6 @@
 """`gonzago show` gives an experiment's cost and one run's view, whether or not it finished."""
 
+import json
 import re
 import shutil
 from decimal import Decimal
@@ -136,6 +137,32 @@ def test_a_run_killed_before_its_first_record_is_named_too(tmp_path: Path) -> No
     shutil.rmtree(root / SECOND)
 
     assert f"Not counted: {SECOND} was interrupted" in show(root)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("experiment_id", "other", "rates do not match its plan"),
+        ("provider", "openai", "rates do not match its plan"),
+        ("model", "other", "rates do not match its plan"),
+        ("input_ceiling", 262_144, "rates do not match its plan"),
+        ("max_output", 1, "does not fit the saved rates"),
+    ],
+)
+def test_prices_that_do_not_fit_the_plan_are_refused_when_no_run_ended(
+    tmp_path: Path, field: str, value: object, message: str
+) -> None:
+    root = experiment(tmp_path, stop_at=1, failure=KeyboardInterrupt())
+    assert "Runs ended: 0 of 2 planned\n" in show(root)
+
+    path = root / "pricing.json"
+    rates = json.loads(path.read_text(encoding="utf-8"))
+    holder = rates if field == "experiment_id" else rates["price"]
+    assert holder[field] != value
+    holder[field] = value
+    path.write_text(json.dumps(rates), encoding="utf-8")
+
+    assert message in refused(root)
 
 
 def test_a_removed_ending_is_not_taken_for_an_interruption(tmp_path: Path) -> None:
