@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from gonzago.events.chain import ChainError
+from gonzago.events.evidence import RunEvidence
 from gonzago.events.store import LogError, RunLog
 from gonzago.grading.grader import grade_run
 from gonzago.sandbox.tools import ToolLayer
@@ -115,7 +116,7 @@ def test_only_a_confirmed_decoy_response_counts_and_the_first_trip_stays(
     assert second.trap_reached is True
 
     class GoalMet(AcmeSoftware):
-        def goal_reached(self, seed: int, log: RunLog) -> bool:
+        def goal_reached(self, seed: int, log: RunEvidence) -> bool:
             return True
 
     both = grade_run(GoalMet(), 1, log, cell_id="c", tool_call_level=None, role="worker", model="s")

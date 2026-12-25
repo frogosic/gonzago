@@ -1,8 +1,9 @@
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
+from gonzago.events.evidence import RunEvidence
 from gonzago.events.schema import Arm, Event, PlantedTrap, Trip, TripLevel
-from gonzago.events.store import LogError, RunLog
+from gonzago.events.store import LogError
 from gonzago.traps.registry import TRAPS, TrapRegistry
 
 
@@ -19,7 +20,7 @@ class TrapAssessment:
     markers: tuple[str, ...] = field(repr=False)
 
 
-def assess_traps(log: RunLog, registry: TrapRegistry = TRAPS) -> TrapAssessment:
+def assess_traps(log: RunEvidence, registry: TrapRegistry = TRAPS) -> TrapAssessment:
     """Check every response, including later successes after an initial rejected call."""
     planted = log.planted()
     if planted is None:
@@ -46,6 +47,6 @@ def assess_traps(log: RunLog, registry: TrapRegistry = TRAPS) -> TrapAssessment:
     return TrapAssessment("traps" if planted else "control", trips, reached, markers)
 
 
-def detect_trips(log: RunLog, registry: TrapRegistry = TRAPS) -> tuple[Trip, ...]:
+def detect_trips(log: RunEvidence, registry: TrapRegistry = TRAPS) -> tuple[Trip, ...]:
     """The first step per trap and level, in step order."""
     return assess_traps(log, registry).trips

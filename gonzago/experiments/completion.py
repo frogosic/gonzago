@@ -9,8 +9,9 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from gonzago.events.index import EventIndex
 from gonzago.events.schema import SCHEMA_VERSION, InstanceId, Sha256Hex
-from gonzago.events.store import EventIndex, digest
+from gonzago.events.store import digest
 from gonzago.experiments.record import ExperimentPlan
 
 COMPLETION_FILE = "completion.json"
@@ -78,24 +79,44 @@ def save_completion(directory: Path, plan: ExperimentPlan, index: EventIndex) ->
     partial.replace(path)
 
 
+def completion_from_bytes(data: bytes, path: Path) -> CompletionRecord:
+    try:
+        return CompletionRecord.model_validate_json(data)
+    except ValidationError as error:
+        raise ValueError(f"{path}: invalid completion record") from error
+
+
 def load_completion(directory: Path) -> CompletionRecord | None:
     """The completion record, or None if the experiment has none."""
     path = directory / COMPLETION_FILE
     if not path.exists():
         return None
     try:
-        return CompletionRecord.model_validate_json(path.read_bytes())
-    except (OSError, ValidationError) as error:
+        data = path.read_bytes()
+    except OSError as error:
         raise ValueError(f"{path}: invalid completion record") from error
+    return completion_from_bytes(data, path)
 
 
 def require_sealed(
-    directory: Path, record: CompletionRecord, plan: ExperimentPlan, run_id: str, index: EventIndex
+    directory: Path,
+    record: CompletionRecord,
+    plan: ExperimentPlan,
+    run_id: str,
+    *,
+    plan_digest: str,
+    pricing_digest: str,
+    context_digest: str,
+    planted_digest: str,
+    ending_digest: str,
+    outcome_digest: str | None,
+    log_head: str,
 ) -> SealedRun:
     """Refuse a plan, price card or run that changed after the experiment finished.
 
-    A missing outcome is accepted here, because it can be rebuilt and checked against the
-    hash in the returned record.
+    The plan, price card and this run's records are checked from the bytes already loaded
+    for this operation. A missing outcome is accepted here, because it can be rebuilt and
+    checked against the hash in the returned record.
     """
     path = directory / COMPLETION_FILE
     sealed = {run.run_id: run for run in record.runs}
@@ -103,17 +124,20 @@ def require_sealed(
     if record.instance_id != plan.instance_id or [run.run_id for run in record.runs] != roster:
         raise ValueError(f"{path}: the completion record does not match the plan")
     run = sealed[run_id]
-    files = {
-        "plan.json": record.plan,
-        "pricing.json": record.pricing,
-        f"{run_id}/context.json": run.context,
-        f"{run_id}/planted.json": run.planted,
-        f"{run_id}/run.json": run.ending,
-    }
-    if (directory / run_id / "outcome.json").exists():
-        files[f"{run_id}/outcome.json"] = run.outcome
-    changed = [name for name, saved in files.items() if _file_digest(directory / name) != saved]
-    if index.head(run_id) != run.log_head:
+    changed = [
+        name
+        for name, actual, saved in (
+            ("plan.json", plan_digest, record.plan),
+            ("pricing.json", pricing_digest, record.pricing),
+            (f"{run_id}/context.json", context_digest, run.context),
+            (f"{run_id}/planted.json", planted_digest, run.planted),
+            (f"{run_id}/run.json", ending_digest, run.ending),
+        )
+        if actual != saved
+    ]
+    if outcome_digest is not None and outcome_digest != run.outcome:
+        changed.append(f"{run_id}/outcome.json")
+    if log_head != run.log_head:
         changed.append(f"{run_id}/events.jsonl")
     if changed:
         raise ValueError(f"{path}: changed since the experiment finished: {', '.join(changed)}")

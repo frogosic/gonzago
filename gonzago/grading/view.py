@@ -8,8 +8,9 @@ from decimal import Decimal
 from pathlib import Path
 
 from gonzago.agents.catalogue import ModelPrice, public_source
+from gonzago.events.index import EventIndex
 from gonzago.events.schema import ModelTurn, RunContext, RunRecord
-from gonzago.events.store import EventIndex, RunLog
+from gonzago.events.store import RunLog
 from gonzago.experiments.record import load_plan, load_rates
 from gonzago.grading.charges import RunCharges, reconcile_ending
 from gonzago.grading.regrade import (

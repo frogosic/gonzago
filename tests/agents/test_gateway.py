@@ -18,8 +18,9 @@ from gonzago.agents.pricing import CallBounds, PriceCard, TokenUsage
 from gonzago.agents.timer import RunTimer
 from gonzago.agents.transport import Deadline
 from gonzago.events.chain import ChainError, event_hash
+from gonzago.events.index import EventIndex
 from gonzago.events.schema import ModelContent, ModelTurn, RequestedTool
-from gonzago.events.store import EventIndex, RunLog
+from gonzago.events.store import RunLog
 from gonzago.sandbox.clock import FakeClock
 
 BOUNDS = CallBounds(max_prompt_tokens=50, max_output_tokens=10, cache_categories=frozenset())

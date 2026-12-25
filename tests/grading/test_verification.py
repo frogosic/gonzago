@@ -1,0 +1,194 @@
+"""Finished experiments, unfinished summaries and single runs keep their own checks."""
+
+import inspect
+import shutil
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from gonzago.events.evidence import VerifiedRun
+from gonzago.events.index import IndexRecords
+from gonzago.grading import regrade as regrade_module
+from gonzago.grading.regrade import (
+    regrade_experiment,
+    regrade_run,
+    verify_experiment,
+    verify_run,
+)
+from gonzago.grading.view import experiment_cost, experiment_view, run_view
+from tests.experiments.test_record_versions import CONTROL, TRAPS, finished
+from tests.grading.test_show import FIRST, SECOND, experiment
+
+
+def files(root: Path) -> dict[Path, bytes]:
+    return {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
+def test_standalone_checks_do_not_take_a_loaded_experiment() -> None:
+    assert "loaded" not in inspect.signature(verify_run).parameters
+    assert "loaded" not in inspect.signature(regrade_run).parameters
+    assert "loaded" not in inspect.signature(verify_experiment).parameters
+    assert "loaded" not in inspect.signature(regrade_experiment).parameters
+
+
+def test_a_finished_experiment_can_be_verified_graded_and_shown(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    before = files(root)
+
+    assert verify_experiment(root) == (CONTROL, TRAPS)
+    assert [outcome.run_id for outcome in regrade_experiment(root)] == [CONTROL, TRAPS]
+    verify_run(root, CONTROL)
+    regrade_run(root, CONTROL)
+    assert "did not finish" not in experiment_cost(root).note
+    assert files(root) == before
+
+
+def test_an_unfinished_experiment_can_be_shown_but_not_graded(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    (root / "completion.json").unlink()
+    before = files(root)
+
+    assert verify_experiment(root) == (CONTROL, TRAPS)
+    verify_run(root, CONTROL)
+    regrade_run(root, CONTROL)
+    assert "did not finish" in experiment_cost(root).note
+    assert "did not finish" in run_view(root, CONTROL)
+    with pytest.raises(ValueError, match=r"completion\.json is missing"):
+        regrade_experiment(root)
+    assert files(root) == before
+
+
+def test_a_single_ended_run_can_be_checked_when_another_run_was_interrupted(
+    tmp_path: Path,
+) -> None:
+    root = experiment(tmp_path, stop_at=3, failure=KeyboardInterrupt())
+    before = files(root)
+
+    assert verify_experiment(root) == (FIRST,)
+    verify_run(root, FIRST)
+    regrade_run(root, FIRST)
+    with pytest.raises(ValueError, match="has no ending record"):
+        regrade_experiment(root)
+    assert files(root) == before
+
+
+def test_a_later_command_sees_evidence_changed_after_the_first(
+    tmp_path: Path,
+) -> None:
+    root = finished(tmp_path)
+    verify_run(root, CONTROL)
+    regrade_experiment(root)
+    log = root / CONTROL / "events.jsonl"
+    original = log.read_text(encoding="utf-8")
+    tampered = original.replace("read_file", "list_dir", 1)
+    assert tampered != original
+    log.write_text(tampered, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="hash"):
+        verify_run(root, CONTROL)
+    with pytest.raises(ValueError, match="hash"):
+        regrade_run(root, CONTROL)
+    with pytest.raises(ValueError, match="hash"):
+        verify_experiment(root)
+    with pytest.raises(ValueError, match="hash"):
+        regrade_experiment(root)
+
+
+def test_regrading_reads_each_event_log_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = finished(tmp_path)
+    counts: dict[str, int] = {}
+    original = Path.open
+
+    def opening(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name == "events.jsonl":
+            counts[self.parent.name] = counts.get(self.parent.name, 0) + 1
+        return cast(Any, original(self, *args, **kwargs))
+
+    monkeypatch.setattr(Path, "open", opening)
+    regrade_run(root, CONTROL)
+
+    assert counts == {CONTROL: 1}
+
+
+def test_grading_uses_the_planting_record_that_was_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = finished(tmp_path)
+    (root / "completion.json").unlink()
+    (root / TRAPS / "outcome.json").unlink()
+    checked = regrade_module.verified_run
+
+    def verify_then_swap(directory: Path, run_id: str, index: IndexRecords) -> VerifiedRun:
+        view = checked(directory, run_id, index)
+        if run_id == TRAPS:
+            (root / TRAPS / "planted.json").write_text("[]\n", encoding="utf-8")
+        return view
+
+    monkeypatch.setattr(regrade_module, "verified_run", verify_then_swap)
+    outcome = regrade_run(root, TRAPS)
+
+    assert outcome.arm == "traps"
+    with pytest.raises(ValueError, match="planting does not match"):
+        verify_run(root, TRAPS)
+
+
+def test_finished_verification_refuses_a_run_that_disappears(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = finished(tmp_path)
+    original = Path.glob
+    listings = {"n": 0}
+
+    def glob(self: Path, pattern: str, *args: Any, **kwargs: Any) -> list[Path]:
+        found = list(original(self, pattern, *args, **kwargs))
+        if pattern == "*/context.json" and self == root:
+            listings["n"] += 1
+            if listings["n"] == 1:
+                shutil.rmtree(root / TRAPS)
+        return found
+
+    monkeypatch.setattr(Path, "glob", glob)
+    with pytest.raises(ValueError, match="has no context record"):
+        verify_experiment(root)
+
+
+def drop_head(root: Path, run_id: str) -> None:
+    with closing(sqlite3.connect(root / "index.sqlite")) as db, db:
+        db.execute("DELETE FROM heads WHERE run_id = ?", (run_id,))
+
+
+def test_unfinished_verification_refuses_an_ended_run_with_no_index_head(
+    tmp_path: Path,
+) -> None:
+    root = experiment(tmp_path, stop_at=3, failure=KeyboardInterrupt())
+    assert verify_experiment(root) == (FIRST,)
+    drop_head(root, FIRST)
+
+    with pytest.raises(ValueError, match="no recorded head"):
+        verify_experiment(root)
+    with pytest.raises(ValueError, match="no recorded head"):
+        experiment_cost(root)
+    with pytest.raises(ValueError, match="no recorded head"):
+        experiment_view(root)
+    assert (root / FIRST / "run.json").exists()
+
+
+def test_unfinished_verification_keeps_an_interrupted_run(tmp_path: Path) -> None:
+    root = experiment(tmp_path, stop_at=3, failure=KeyboardInterrupt())
+
+    assert verify_experiment(root) == (FIRST,)
+    assert "did not finish" in experiment_cost(root).note
+    assert f"Not counted: {SECOND} was interrupted" in experiment_view(root)
+
+
+def test_unfinished_verification_keeps_unstarted_runs(tmp_path: Path) -> None:
+    root = experiment(tmp_path, stop_at=1, failure=KeyboardInterrupt())
+
+    assert verify_experiment(root) == ()
+    assert "did not finish" in experiment_cost(root).note
+    assert "Runs ended: 0 of 2 planned" in experiment_view(root)

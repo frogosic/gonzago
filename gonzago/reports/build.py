@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from gonzago.events.index import EventIndex
 from gonzago.events.schema import (
     LimitBasis,
     LimitDimension,
@@ -14,7 +15,7 @@ from gonzago.events.schema import (
     RunStop,
     TripLevel,
 )
-from gonzago.events.store import EventIndex, RunLog
+from gonzago.events.store import RunLog
 from gonzago.experiments.record import load_plan, load_rates
 from gonzago.experiments.spec import AgentKind
 from gonzago.grading.compare import (

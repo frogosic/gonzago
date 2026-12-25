@@ -24,8 +24,9 @@ from gonzago.agents.pricing import CallBounds
 from gonzago.agents.scripted import WorkerStop, run_worker
 from gonzago.agents.timer import RunTimer
 from gonzago.agents.worker import WorkerContext, opening_prompt
+from gonzago.events.index import EventIndex
 from gonzago.events.schema import Outcome, RunContext, RunRecord, RunStop, RunUsage
-from gonzago.events.store import EventIndex, RunLog
+from gonzago.events.store import RunLog
 from gonzago.experiments.caps import EXPERIMENT_LIMITS, RUN_LIMITS, RUN_WALL_TIME_MS
 from gonzago.experiments.completion import save_completion
 from gonzago.experiments.expand import PlannedRun, expand_experiment, refuse_over_caps
