@@ -23,12 +23,14 @@ from gonzago.events.schema import (
 from gonzago.events.store import (
     LogError,
     RunLog,
+    check_ending_digest,
     digest,
     parse_content,
     parse_context,
     parse_ending,
     parse_error,
     parse_planted,
+    read_checked_results,
     read_required,
 )
 
@@ -232,8 +234,7 @@ def verified_run(root: Path, run_id: str, index: EventIndex | IndexRecords) -> V
     ending_bytes = read_required(log.run_path, f"run {run_id} has no ending record")
     ending_digest = digest(ending_bytes)
     indexed_ending = records.ending(run_id)
-    if indexed_ending is not None and ending_digest != indexed_ending:
-        raise LogError(f"{log.run_path}: the run ending does not match its recorded hash")
+    check_ending_digest(log.run_path, ending_bytes, indexed_ending)
     ending = parse_ending(ending_bytes, log.run_path, run_id)
     indexed_head = records.head(run_id)
     if indexed_head is None:
@@ -243,17 +244,7 @@ def verified_run(root: Path, run_id: str, index: EventIndex | IndexRecords) -> V
         head = verify_chain(entries, indexed_head)
     except ValueError as error:
         raise LogError(str(error)) from error
-    results: dict[str, bytes] = {}
-    for position, event in enumerate(entries):
-        path = log.blobs_path / event.result_digest
-        if not path.is_file():
-            raise LogError(f"event {position}: result {event.result_digest} is missing")
-        data = path.read_bytes()
-        if digest(data) != event.result_digest:
-            raise LogError(f"event {position}: result file does not match its digest")
-        if isinstance(event, ModelTurn):
-            parse_content(data)
-        results[event.result_digest] = data
+    results = read_checked_results(log.blobs_path, entries)
     error = None
     if log.error_path.exists():
         missing = f"{log.error_path}: invalid record of the run error"

@@ -94,6 +94,27 @@ def parse_error(data: bytes, path: Path, run_id: str) -> RunError:
     return record
 
 
+def check_ending_digest(path: Path, data: bytes, recorded: str | None) -> None:
+    if recorded is not None and digest(data) != recorded:
+        raise LogError(f"{path}: the run ending does not match its recorded hash")
+
+
+def read_checked_results(blobs_path: Path, entries: Sequence[LogEntry]) -> dict[str, bytes]:
+    """Read every stored result, checking its digest and any model content."""
+    results: dict[str, bytes] = {}
+    for position, event in enumerate(entries):
+        path = blobs_path / event.result_digest
+        if not path.is_file():
+            raise LogError(f"event {position}: result {event.result_digest} is missing")
+        data = path.read_bytes()
+        if digest(data) != event.result_digest:
+            raise LogError(f"event {position}: result file does not match its digest")
+        if isinstance(event, ModelTurn):
+            parse_content(data)
+        results[event.result_digest] = data
+    return results
+
+
 class RunLog:
     """Append-only log with tool results and model replies stored by digest.
 
@@ -176,10 +197,7 @@ class RunLog:
         """What was planted in this run, or None if the run has no record of it."""
         if not self.planted_path.exists():
             return None
-        try:
-            return _PLANTED.validate_json(self.planted_path.read_bytes())
-        except ValidationError as error:
-            raise LogError(f"{self.planted_path}: invalid record of planted traps") from error
+        return parse_planted(self.planted_path.read_bytes(), self.planted_path)
 
     def record_context(self, context: RunContext) -> None:
         """Record run identity and versions, once, before the first event."""
@@ -198,15 +216,7 @@ class RunLog:
         """Run identity and versions, or None if the run has no context record."""
         if not self.context_path.exists():
             return None
-        try:
-            context = _CONTEXT.validate_json(self.context_path.read_bytes())
-        except ValidationError as error:
-            raise LogError(f"{self.context_path}: invalid record of the run context") from error
-        if context.run_id != self.run_id:
-            raise LogError(
-                f"{self.context_path}: run_id {context.run_id!r} does not match {self.run_id!r}"
-            )
-        return context
+        return parse_context(self.context_path.read_bytes(), self.context_path, self.run_id)
 
     def record_error(self, record: RunError) -> None:
         """Record sanitized failure details, once, when the run stops with an error."""
@@ -223,15 +233,7 @@ class RunLog:
         """Sanitized failure details, or None if the run has no error record."""
         if not self.error_path.exists():
             return None
-        try:
-            record = _ERROR.validate_json(self.error_path.read_bytes())
-        except ValidationError as error:
-            raise LogError(f"{self.error_path}: invalid record of the run error") from error
-        if record.run_id != self.run_id:
-            raise LogError(
-                f"{self.error_path}: run_id {record.run_id!r} does not match {self.run_id!r}"
-            )
-        return record
+        return parse_error(self.error_path.read_bytes(), self.error_path, self.run_id)
 
     def record_run(self, record: RunRecord) -> None:
         """Record how this run ended, once, after the worker stops.
@@ -260,18 +262,8 @@ class RunLog:
         if not self.run_path.exists():
             return None
         data = self.run_path.read_bytes()
-        recorded = self._recorded_ending()
-        if recorded is not None and digest(data) != recorded:
-            raise LogError(f"{self.run_path}: the run ending does not match its recorded hash")
-        try:
-            record = _RUN.validate_json(data)
-        except ValidationError as error:
-            raise LogError(f"{self.run_path}: invalid record of the run ending") from error
-        if record.run_id != self.run_id:
-            raise LogError(
-                f"{self.run_path}: run_id {record.run_id!r} does not match {self.run_id!r}"
-            )
-        return record
+        check_ending_digest(self.run_path, data, self._recorded_ending())
+        return parse_ending(data, self.run_path, self.run_id)
 
     def read(self) -> list[Event]:
         """Tool calls only, for scenario checks and trap detection."""
@@ -308,15 +300,7 @@ class RunLog:
         """
         events = self.read_entries()
         head = verify_chain(events, expected_head or self._recorded_head())
-        for position, event in enumerate(events):
-            path = self.blobs_path / event.result_digest
-            if not path.is_file():
-                raise LogError(f"event {position}: result {event.result_digest} is missing")
-            data = path.read_bytes()
-            if digest(data) != event.result_digest:
-                raise LogError(f"event {position}: result file does not match its digest")
-            if isinstance(event, ModelTurn):
-                parse_content(data)
+        read_checked_results(self.blobs_path, events)
         return head
 
     def _recorded_head(self) -> str | None:

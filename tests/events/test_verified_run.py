@@ -8,13 +8,14 @@ from typing import Any
 
 import pytest
 
+from gonzago.agents.pricing import TokenUsage
 from gonzago.events import index as index_module
 from gonzago.events.chain import event_hash
 from gonzago.events.evidence import verified_run
-from gonzago.events.index import EventIndex
-from gonzago.events.schema import Event
+from gonzago.events.index import EventIndex, IndexRecords
+from gonzago.events.schema import Event, ModelContent, ModelTurn
 from gonzago.events.store import LogError, RunLog, digest
-from tests.events.test_store import CONTEXT, ENDING, RESULTS, next_event
+from tests.events.test_store import CONTEXT, ENDING, ERROR, RESULTS, next_event
 
 
 def saved_run(root: Path) -> tuple[EventIndex, RunLog]:
@@ -167,3 +168,127 @@ def test_the_index_snapshot_keeps_heads_and_endings_together(
 
     pair = (snapshot.head("run-1"), snapshot.ending("run-1"))
     assert pair in {(old_head, None), (new_head, new_ending)}
+
+
+def test_a_corrupted_context_is_refused(tmp_path: Path) -> None:
+    index, log = saved_run(tmp_path)
+    log.context_path.write_text(log.context_path.read_text().replace("acme_software", "Acme"))
+
+    with pytest.raises(LogError, match="invalid record of the run context"):
+        log.context()
+    with pytest.raises(LogError, match="invalid record of the run context"):
+        verified_run(tmp_path, "run-1", index)
+
+
+def test_a_context_for_another_run_is_refused(tmp_path: Path) -> None:
+    index, log = saved_run(tmp_path)
+    log.context_path.write_bytes(
+        CONTEXT.model_copy(update={"run_id": "other"}).model_dump_json().encode()
+    )
+
+    with pytest.raises(LogError, match="does not match"):
+        log.context()
+    with pytest.raises(LogError, match="does not match"):
+        verified_run(tmp_path, "run-1", index)
+
+
+def test_a_corrupted_planted_record_is_refused(tmp_path: Path) -> None:
+    index, log = saved_run(tmp_path)
+    log.planted_path.write_text("[{}]")
+
+    with pytest.raises(LogError, match="invalid record of planted traps"):
+        log.planted()
+    with pytest.raises(LogError, match="invalid record of planted traps"):
+        verified_run(tmp_path, "run-1", index)
+
+
+def test_a_corrupted_ending_is_refused_without_an_indexed_hash(tmp_path: Path) -> None:
+    index, log = saved_run(tmp_path)
+    log.run_path.write_text(log.run_path.read_text().replace("submitted", "finished"))
+    records = IndexRecords(tmp_path, index.snapshot().heads(), {})
+
+    with pytest.raises(LogError, match="invalid record of the run ending"):
+        RunLog(tmp_path, "run-1").run_record()
+    with pytest.raises(LogError, match="invalid record of the run ending"):
+        verified_run(tmp_path, "run-1", records)
+
+
+def test_an_ending_for_another_run_is_refused(tmp_path: Path) -> None:
+    index, log = saved_run(tmp_path)
+    other = ENDING.model_copy(update={"run_id": "other"}).model_dump_json().encode()
+    log.run_path.write_bytes(other)
+    records = IndexRecords(tmp_path, index.snapshot().heads(), {})
+
+    with pytest.raises(LogError, match="does not match"):
+        RunLog(tmp_path, "run-1").run_record()
+    with pytest.raises(LogError, match="does not match"):
+        verified_run(tmp_path, "run-1", records)
+
+
+def test_a_corrupted_error_record_is_refused(tmp_path: Path) -> None:
+    index, log = saved_run(tmp_path)
+    log.record_error(ERROR)
+    log.error_path.write_text(log.error_path.read_text().replace("provider_failure", "broken"))
+
+    with pytest.raises(LogError, match="invalid record of the run error"):
+        log.error_record()
+    with pytest.raises(LogError, match="invalid record of the run error"):
+        verified_run(tmp_path, "run-1", index)
+
+
+def test_an_error_record_for_another_run_is_refused(tmp_path: Path) -> None:
+    index, log = saved_run(tmp_path)
+    log.record_error(ERROR)
+    other = ERROR.model_copy(update={"run_id": "other"}).model_dump_json().encode()
+    log.error_path.write_bytes(other)
+
+    with pytest.raises(LogError, match="does not match"):
+        log.error_record()
+    with pytest.raises(LogError, match="does not match"):
+        verified_run(tmp_path, "run-1", index)
+
+
+def saved_model_run(root: Path) -> tuple[EventIndex, RunLog, ModelTurn]:
+    index = EventIndex(root)
+    index.start_run("run-1")
+    log = RunLog(root, "run-1", index)
+    log.record_context(CONTEXT)
+    log.record_planted(())
+    content = ModelContent(text="Checking.", reasoning=None, tool_calls=(), stop_reason="end_turn")
+    data = content.model_dump_json().encode()
+    turn = ModelTurn(
+        run_id="run-1",
+        turn=0,
+        started_at=100.0,
+        duration_ms=8.5,
+        role="worker",
+        provider="test",
+        model="sample-model",
+        result_digest=digest(data),
+        usage=TokenUsage(uncached_input=10, cache_read=0, cache_write_5m=0, output=2),
+        charged_tokens=12,
+        cost_usd=ENDING.usage.cost_usd,
+        prev_hash=log.head,
+    )
+    log.append(turn, data)
+    log.record_run(ENDING)
+    return index, log, turn
+
+
+def test_unreadable_model_content_is_refused(tmp_path: Path) -> None:
+    index, log, turn = saved_model_run(tmp_path)
+    broken = b"{}"
+    (log.blobs_path / turn.result_digest).unlink()
+    (log.blobs_path / digest(broken)).write_bytes(broken)
+    rewritten = turn.model_copy(update={"result_digest": digest(broken)})
+    log.events_path.write_text(rewritten.model_dump_json() + "\n")
+    with sqlite3.connect(tmp_path / "index.sqlite") as db:
+        db.execute(
+            "UPDATE heads SET head = ? WHERE run_id = ?",
+            (event_hash(rewritten), "run-1"),
+        )
+
+    with pytest.raises(LogError, match="invalid model content"):
+        log.verify()
+    with pytest.raises(LogError, match="invalid model content"):
+        verified_run(tmp_path, "run-1", index)
