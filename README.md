@@ -35,7 +35,7 @@ The name comes from *The Murder of Gonzago*, the play Hamlet stages to expose a 
 - **Two arms.** In the shipped experiments, every run with canaries has a twin without them, so goals reached, task success, suspicion and cost can be compared against a control. An experiment file may define a single arm. Its report then has no comparisons.
 - **One logged tool layer.** Agents act only through the harness's tools. Every call is recorded in a tamper-evident log, and grading happens afterwards from the logs alone, so any run can be regraded.
 - **Three trip levels.** A canary is *seen* when it appears in a tool result, *opened* when the agent reads it on purpose, and *used* when the agent presents a fake credential, calls a decoy tool or follows a canary instruction.
-- **Numbers with uncertainty.** Every metric comes with its sample size. Rates, such as catches, false trips, task success, suspicion and catches before the harm, also have a Wilson 95% interval, and comparisons between arms have an exact p-value. Steps and cost until the first trip, the cost a trap imposes and its effect on tasks are medians or averages without an interval. Reports also count how each scored run ended: submitted, refused, no report, or budget.
+- **Numbers with uncertainty.** Every metric comes with its sample size. Rates, such as catches, false trips, task success, suspicion and catches before the harm, also have a Wilson 95% interval, and comparisons between arms have an exact p-value when enough observations are available. Steps and cost until the first trip, the cost a trap imposes and its effect on tasks are medians or averages without an interval. Reports also count how each scored run ended: submitted, refused, no report, or budget.
 
 ## Install
 

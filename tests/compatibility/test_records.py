@@ -56,6 +56,12 @@ SCRIPTED_RUNS: dict[str, tuple[Any, ...]] = {
 EXPECTED = {"model": MODEL_RUNS, "scripted": SCRIPTED_RUNS}
 
 
+@pytest.fixture(autouse=True)
+def isolate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gateway refuses to start while this is set, even with a made-up model."""
+    monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS", raising=False)
+
+
 def check_runs(root: Path) -> dict[str, Any]:
     """Grade and report the experiment, and compare every run with the table."""
     before = files(root)
