@@ -1,8 +1,10 @@
 """Finished experiments, unfinished summaries and single runs keep their own checks."""
 
+import gc
 import inspect
 import shutil
 import sqlite3
+import weakref
 from contextlib import closing
 from pathlib import Path
 from typing import Any, cast
@@ -95,6 +97,28 @@ def test_a_later_command_sees_evidence_changed_after_the_first(
         verify_experiment(root)
     with pytest.raises(ValueError, match="hash"):
         regrade_experiment(root)
+
+
+def test_verification_drops_each_run_before_loading_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = finished(tmp_path)
+    live: list[weakref.ref[VerifiedRun]] = []
+    original = regrade_module.verified_run
+
+    def tracking(directory: Path, run_id: str, index: IndexRecords) -> VerifiedRun:
+        gc.collect()
+        assert all(ref() is None for ref in live)
+        view = original(directory, run_id, index)
+        live.append(weakref.ref(view))
+        return view
+
+    monkeypatch.setattr(regrade_module, "verified_run", tracking)
+
+    assert verify_experiment(root) == (CONTROL, TRAPS)
+    assert regrade_experiment(root)
+    gc.collect()
+    assert all(ref() is None for ref in live)
 
 
 def test_regrading_reads_each_event_log_once(

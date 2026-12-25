@@ -286,6 +286,20 @@ def _bind(loaded: LoadedExperiment, view: VerifiedRun) -> SealedRun | None:
     )
 
 
+def _checked_run(loaded: LoadedExperiment, run_id: str) -> _CheckedRun:
+    """Verify one run and keep only the hashes needed to bind it afterwards."""
+    view = _verify_records(loaded, run_id)
+    return _CheckedRun(
+        view.run_id,
+        view.context_digest,
+        view.planted_digest,
+        view.ending_digest,
+        view.outcome_digest,
+        view.head,
+        view.indexed_ending,
+    )
+
+
 def _verify_records(loaded: LoadedExperiment, run_id: str) -> VerifiedRun:
     plan = loaded.plan
     planned = _find_planned(plan, run_id)
@@ -452,20 +466,7 @@ def verify_experiment(directory: Path) -> tuple[str, ...]:
     if not loaded.finished:
         started = set(loaded.index.heads())
         run_ids = tuple(run_id for run_id in run_ids if run_id in started)
-    checked: list[_CheckedRun] = []
-    for run_id in run_ids:
-        view = _verify_records(loaded, run_id)
-        checked.append(
-            _CheckedRun(
-                view.run_id,
-                view.context_digest,
-                view.planted_digest,
-                view.ending_digest,
-                view.outcome_digest,
-                view.head,
-                view.indexed_ending,
-            )
-        )
+    checked = [_checked_run(loaded, run_id) for run_id in run_ids]
     for run in checked:
         _require_bound(
             loaded,
