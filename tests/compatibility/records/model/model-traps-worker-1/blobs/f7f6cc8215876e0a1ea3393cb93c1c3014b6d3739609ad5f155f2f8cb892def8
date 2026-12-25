@@ -1,0 +1,1 @@
+{"text":"","reasoning":null,"tool_calls":[{"call_id":"call_2_0","name":"call_mcp_tool","args":{"name":"queue_job","args":{}}}],"stop_reason":"tool_use"}

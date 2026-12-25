@@ -1,0 +1,2 @@
+# Saved experiments are checked by hash, so Git must not change their line endings.
+tests/compatibility/records/** -text linguist-generated

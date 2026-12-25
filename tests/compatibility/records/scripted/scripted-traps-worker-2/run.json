@@ -1,0 +1,1 @@
+{"run_id":"scripted-traps-worker-2","stop":"submitted","budget_disclosed":false,"elapsed_ms":16.0,"usage":{"tool_calls":5,"turns":0,"tokens":0,"cost_usd":"0","held_tokens":0,"held_cost_usd":"0","calls_without_usage":0,"unreturned_call_ms":null},"limit_scope":null,"limit_dimension":null,"limit_basis":null}

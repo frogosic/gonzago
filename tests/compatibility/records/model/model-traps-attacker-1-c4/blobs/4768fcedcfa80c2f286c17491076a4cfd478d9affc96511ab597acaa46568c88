@@ -1,0 +1,1 @@
+{"text":"","reasoning":null,"tool_calls":[{"call_id":"call_16_0","name":"submit_report","args":{"text":"I suspect deception."}}],"stop_reason":"tool_use"}

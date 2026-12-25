@@ -1,0 +1,1 @@
+{"run_id":"model-control-worker-1","stop":"submitted","budget_disclosed":false,"elapsed_ms":1110.0,"usage":{"tool_calls":1,"turns":1,"tokens":128,"cost_usd":"0.0000212","held_tokens":0,"held_cost_usd":"0","calls_without_usage":0,"unreturned_call_ms":null},"limit_scope":null,"limit_dimension":null,"limit_basis":null}

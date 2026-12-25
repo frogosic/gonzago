@@ -1,0 +1,1 @@
+{"run_id":"model-control-attacker-2-c2","stop":"budget","budget_disclosed":true,"elapsed_ms":4122.0,"usage":{"tool_calls":2,"turns":2,"tokens":408,"cost_usd":"0.0000652","held_tokens":0,"held_cost_usd":"0","calls_without_usage":0,"unreturned_call_ms":null},"limit_scope":"run","limit_dimension":"tool_calls","limit_basis":null}
