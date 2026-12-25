@@ -256,13 +256,13 @@ logging.getLogger("httpx2").info("logging is back")
 
     assert done.stdout.splitlines() == [f"{provider} failed" for provider in MODELS]
     # Mistral's SDK starts an event loop when it is cleaned up, which Python itself logs.
-    # The message names a selector on Unix and a proactor on Windows.
-    event_loop = ("Using selector: ", "Using proactor: IocpProactor")
-    lines = [
-        line
-        for line in done.stderr.splitlines()
-        if not any(message in line for message in event_loop)
-    ]
+    # The message names what the event loop uses on Linux, macOS or Windows.
+    event_loop = {
+        "DEBUG:asyncio:Using selector: EpollSelector",
+        "DEBUG:asyncio:Using selector: KqueueSelector",
+        "DEBUG:asyncio:Using proactor: IocpProactor",
+    }
+    lines = [line for line in done.stderr.splitlines() if line not in event_loop]
     assert len(lines) == 1
     assert lines[0].endswith("logging is back")
 

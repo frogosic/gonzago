@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -13,6 +13,7 @@ from gonzago.events.store import EventIndex, RunLog
 from gonzago.experiments.record import load_rates
 from gonzago.grading.charges import RunCharges, reconcile_ending
 from gonzago.grading.regrade import (
+    is_finished,
     planned_run_ids,
     regrade_experiment,
     regrade_run,
@@ -21,6 +22,7 @@ from gonzago.grading.regrade import (
 )
 
 COST_NOTE = "Estimates based on the experiment's saved rates, not provider invoices."
+UNFINISHED_NOTE = "The experiment did not finish, or its completion record is missing."
 
 
 @dataclass(frozen=True)
@@ -154,10 +156,14 @@ def run_cost(directory: Path, run_id: str) -> CostEstimate:
 
 
 def experiment_cost(directory: Path) -> CostEstimate:
-    verify_experiment(directory)
+    """Total cost of the experiment's runs, or of those started if it did not finish."""
+    run_ids = verify_experiment(directory)
     index = _index(directory)
-    logs = [RunLog(directory, run_id, index) for run_id in _run_ids(directory)]
-    return cost_of(logs, load_rates(directory).price)
+    logs = [RunLog(directory, run_id, index) for run_id in run_ids]
+    cost = cost_of(logs, load_rates(directory).price)
+    if is_finished(directory):
+        return cost
+    return replace(cost, note=f"{COST_NOTE} {UNFINISHED_NOTE}")
 
 
 def reasoning_coverage(directory: Path) -> tuple[ReasoningCoverage, ...]:
@@ -216,6 +222,7 @@ def run_view(directory: Path, run_id: str) -> str:
             f"version {context.scenario_version}"
         ),
         _version_line(context),
+        *(() if is_finished(directory) else (UNFINISHED_NOTE,)),
         "",
     ]
     for entry in log.read_entries():

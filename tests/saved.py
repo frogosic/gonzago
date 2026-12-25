@@ -5,8 +5,10 @@ from contextlib import closing
 from pathlib import Path
 
 from gonzago.events.schema import RunContext
+from gonzago.events.store import EventIndex, digest
+from gonzago.experiments.completion import COMPLETION_FILE, save_completion
 from gonzago.experiments.expand import PlannedRun, expand_experiment
-from gonzago.experiments.record import ExperimentPlan, plan_for, rates_for
+from gonzago.experiments.record import ExperimentPlan, load_plan, plan_for, rates_for
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 
@@ -43,6 +45,17 @@ def context_for(plan: ExperimentPlan, run: PlannedRun) -> RunContext:
 
 
 def drop_ending_hashes(root: Path) -> None:
-    """Remove the recorded hashes, so an edited ending reaches the checks behind them."""
     with closing(sqlite3.connect(root / "index.sqlite")) as db, db:
         db.execute("DROP TABLE IF EXISTS endings")
+
+
+def renew_hashes(root: Path) -> None:
+    """Record the hashes again, so an edited file is judged by the checks besides them."""
+    with closing(sqlite3.connect(root / "index.sqlite")) as db, db:
+        for (run_id,) in db.execute("SELECT run_id FROM endings").fetchall():
+            ending = digest((root / run_id / "run.json").read_bytes())
+            db.execute("UPDATE endings SET digest = ? WHERE run_id = ?", (ending, run_id))
+    completion = root / COMPLETION_FILE
+    if completion.exists():
+        completion.unlink()
+        save_completion(root, load_plan(root), EventIndex(root))

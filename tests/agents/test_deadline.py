@@ -26,7 +26,7 @@ from gonzago.grading.view import experiment_cost
 from gonzago.reports.render import write_report
 from gonzago.sandbox.clock import FakeClock
 from gonzago.worker_check import check_worker
-from tests.saved import drop_ending_hashes
+from tests.saved import renew_hashes
 
 KEY = "invalid-test-placeholder"
 BASE = "http://127.0.0.1:11434/v1"
@@ -152,7 +152,7 @@ def edit_ending(root: Path, run_id: str = RUNS[0], /, **changes: object) -> None
         target = saved["usage"] if name in saved["usage"] else saved
         target[name] = value
     path.write_text(json.dumps(saved), encoding="utf-8")
-    drop_ending_hashes(root)
+    renew_hashes(root)
 
 
 @pytest.mark.parametrize("provider", MODELS)

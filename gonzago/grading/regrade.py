@@ -4,8 +4,14 @@ from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
 
-from gonzago.events.schema import Outcome, RunContext, RunRecord
-from gonzago.events.store import EventIndex, LogError, RunLog
+from gonzago.events.schema import ModelTurn, Outcome, RunContext, RunRecord
+from gonzago.events.store import EventIndex, LogError, RunLog, digest
+from gonzago.experiments.completion import (
+    COMPLETION_FILE,
+    SealedRun,
+    load_completion,
+    require_sealed,
+)
 from gonzago.experiments.record import (
     ExperimentPlan,
     ExperimentRates,
@@ -160,8 +166,28 @@ def _require_rates(plan: ExperimentPlan, planned: PlannedRunRecord, rates: Exper
         raise ValueError(f"run {planned.run_id} does not fit the saved rates: {error}") from error
 
 
-def _saved_index(root: Path) -> EventIndex | None:
-    return EventIndex(root) if (root / "index.sqlite").exists() else None
+def _require_agent_kind(log: RunLog, ending: RunRecord, plan: ExperimentPlan) -> None:
+    """The verified log and ending must be ones the planned kind of agent can leave.
+
+    A model acts only by replying, so its log starts with a reply. A script never gets a
+    reply, and only its tool-call limit can stop it.
+    """
+    entries = log.read_entries()
+    if plan.agent == "llm":
+        matches = not entries or isinstance(entries[0], ModelTurn)
+    else:
+        matches = ending.limit_dimension in (None, "tool_calls") and not any(
+            isinstance(entry, ModelTurn) for entry in entries
+        )
+    if not matches:
+        raise ValueError(f"run {log.run_id} was not made by the planned agent, {plan.agent}")
+
+
+def _saved_index(root: Path) -> EventIndex:
+    index = EventIndex(root)
+    if not index.path.exists():
+        raise ValueError(f"{index.path}: the experiment index is missing")
+    return index
 
 
 def verify_run(
@@ -172,12 +198,31 @@ def verify_run(
 ) -> RunRecord:
     """Check one run's records, verified log and ending without scoring it.
 
-    The plan and index saved in ``root`` are used when the caller does not pass them.
+    The plan and index saved in ``root`` are used when the caller does not pass them. In a
+    finished experiment, the run must also match the completion record.
     """
     plan = load_plan(root) if plan is None else plan
+    index = _saved_index(root) if index is None else index
+    ending = _verify_records(root, run_id, index, plan)
+    _require_bound(root, run_id, index, plan)
+    return ending
+
+
+def _require_bound(
+    root: Path, run_id: str, index: EventIndex, plan: ExperimentPlan
+) -> SealedRun | None:
+    """Check the run against the recorded hashes; None if the experiment did not finish."""
+    if index.ending(run_id) is None:
+        raise ValueError(f"run {run_id} has no recorded hash of its ending")
+    completion = load_completion(root)
+    if completion is None:
+        return None
+    return require_sealed(root, completion, plan, run_id, index)
+
+
+def _verify_records(root: Path, run_id: str, index: EventIndex, plan: ExperimentPlan) -> RunRecord:
     planned = _find_planned(plan, run_id)
     _require_rates(plan, planned, load_rates(root))
-    index = _saved_index(root) if index is None else index
     log = RunLog(root, run_id, index)
     context = log.context()
     if context is None:
@@ -194,13 +239,14 @@ def verify_run(
     scenario = _scenario(context.scenario)
     _require_supported_versions(context, scenario, plan, planned)
     _require_planting(log, planned, scenario)
-    expected_head = None if index is None else index.head(run_id)
-    if index is not None and expected_head is None:
+    expected_head = index.head(run_id)
+    if expected_head is None:
         raise ValueError(f"run {run_id} has no recorded head")
     try:
-        log.verify(expected_head if expected_head is not None else log.head)
+        log.verify(expected_head)
     except LogError as error:
         raise ValueError(str(error)) from error
+    _require_agent_kind(log, ending, plan)
     reconcile_run(root, log, ending, planned.budget)
     return ending
 
@@ -213,7 +259,8 @@ def regrade_run(
 ) -> Outcome:
     """Rebuild one run's outcome from its context and log, then check any saved record."""
     plan = load_plan(root) if plan is None else plan
-    ending = verify_run(root, run_id, index, plan)
+    index = _saved_index(root) if index is None else index
+    ending = _verify_records(root, run_id, index, plan)
     if ending.stop == "error":
         record = root / run_id / "error.json"
         if record.exists():
@@ -223,7 +270,6 @@ def regrade_run(
     context = log.context()
     if context is None:
         raise ValueError(f"run {run_id} has no context record")
-    expected_head = None if index is None else index.head(run_id)
     scenario = _scenario(context.scenario)
     try:
         rebuilt = grade_run(
@@ -234,13 +280,16 @@ def regrade_run(
             role=_role(context.role),
             model=context.model,
             tool_call_level=_find_planned(plan, run_id).tool_call_level,
-            expected_head=expected_head if expected_head is not None else log.head,
+            expected_head=index.head(run_id),
         )
     except LogError as error:
         raise ValueError(str(error)) from error
     saved = load_outcome(log)
     if saved is not None and rebuilt != saved:
         raise ValueError(f"run {run_id} outcome differs from the saved record")
+    sealed = _require_bound(root, run_id, index, plan)
+    if sealed is not None and digest(rebuilt.model_dump_json().encode()) != sealed.outcome:
+        raise ValueError(f"run {run_id} outcome differs from the completion record")
     return rebuilt
 
 
@@ -252,28 +301,58 @@ def _present_runs(directory: Path) -> set[str]:
     return {path.parent.name for path in directory.glob("*/context.json")}
 
 
-def _checked_plan(directory: Path) -> tuple[ExperimentPlan, EventIndex | None]:
+def is_finished(directory: Path) -> bool:
+    """Whether every run was done, as the completion record says."""
+    return load_completion(directory) is not None
+
+
+def _checked_plan(directory: Path, *, finished: bool) -> tuple[ExperimentPlan, EventIndex]:
+    """The plan and index, once the folder, the plan and the index name the same runs.
+
+    An unfinished experiment needs only the runs that were started.
+    """
     load_rates(directory)
     plan = load_plan(directory)
+    index = _saved_index(directory)
     expected = {run.run_id for run in plan.runs}
+    started = set(index.heads())
     present = _present_runs(directory)
-    missing = sorted(expected - present)
+    missing = sorted((expected if finished else expected & started) - present)
     extra = sorted(present - expected)
     if missing:
         raise ValueError(f"{directory}: planned runs are missing: {', '.join(missing)}")
     if extra:
         raise ValueError(f"{directory}: unplanned runs are present: {', '.join(extra)}")
-    return plan, _saved_index(directory)
+    unplanned = sorted(started - expected)
+    if unplanned:
+        raise ValueError(
+            f"{directory}: the index lists runs that are not in the plan: {', '.join(unplanned)}"
+        )
+    return plan, index
 
 
-def verify_experiment(directory: Path) -> None:
-    """Check every planned run's records and ending without scoring."""
-    plan, index = _checked_plan(directory)
-    for run in plan.runs:
-        verify_run(directory, run.run_id, index, plan)
+def verify_experiment(directory: Path) -> tuple[str, ...]:
+    """Check every run's records and ending without scoring, and return the run IDs.
+
+    An unfinished experiment is accepted, with only the runs that were started.
+    """
+    plan, index = _checked_plan(directory, finished=is_finished(directory))
+    present = _present_runs(directory)
+    run_ids = tuple(run.run_id for run in plan.runs if run.run_id in present)
+    for run_id in run_ids:
+        _verify_records(directory, run_id, index, plan)
+    for run_id in run_ids:
+        _require_bound(directory, run_id, index, plan)
+    return run_ids
 
 
 def regrade_experiment(directory: Path) -> tuple[Outcome, ...]:
-    """Rebuild every planned run from its context and verified log."""
-    plan, index = _checked_plan(directory)
-    return tuple(regrade_run(directory, run.run_id, index, plan) for run in plan.runs)
+    """Rebuild every planned run of a finished experiment from its context and verified log."""
+    plan, index = _checked_plan(directory, finished=True)
+    outcomes = tuple(regrade_run(directory, run.run_id, index, plan) for run in plan.runs)
+    if not is_finished(directory):
+        raise ValueError(
+            f"{directory / COMPLETION_FILE} is missing: the experiment did not finish, was "
+            "saved by an older version of Gonzago, or lost the record"
+        )
+    return outcomes

@@ -9,8 +9,9 @@ from anthropic import APITimeoutError
 
 from gonzago.agents.pricing import TokenUsage
 from gonzago.agents.scripted import WorkerTools
-from gonzago.events.schema import ModelContent, ModelTurn, RunRecord, RunUsage
+from gonzago.events.schema import ModelContent, ModelTurn, Outcome, RunRecord, RunUsage
 from gonzago.events.store import EventIndex, RunLog, digest
+from gonzago.experiments.completion import save_completion
 from gonzago.experiments.expand import expand_experiment
 from gonzago.experiments.record import load_plan, rates_for, save_plan, save_rates
 from gonzago.experiments.runner import run_experiment
@@ -27,7 +28,7 @@ from gonzago.reports.render import write_report
 from gonzago.sandbox.clock import FakeClock
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 from gonzago.scenarios.acme_software.workers import WORKERS
-from tests.saved import context_for, drop_ending_hashes, saved_plan
+from tests.saved import context_for, renew_hashes, saved_plan
 
 SCRIPTED = """\
 id: workers
@@ -170,14 +171,15 @@ def test_regrade_uses_the_saved_context_not_the_outcome_identity(tmp_path: Path)
     assert rebuilt[0].seed == 1
 
 
-def test_an_empty_finished_run_regrades_from_its_genesis_head(tmp_path: Path) -> None:
+def run_without_entries(tmp_path: Path) -> tuple[Path, Outcome]:
+    """A model run whose time was up before its first request, so its log is empty."""
     spec = ExperimentSpec.model_validate(
         {
             "id": "workers",
             "scenario": "acme_software",
             "provider": "anthropic",
             "model": "claude-haiku-5-5",
-            "agent": "scripted",
+            "agent": "llm",
             "seeds": [1],
             "cell_budget": {
                 "tool_calls": 8,
@@ -241,6 +243,12 @@ def test_an_empty_finished_run_regrades_from_its_genesis_head(tmp_path: Path) ->
         expected_head=index.head(run.run_id),
     )
     (log.directory / "outcome.json").write_text(outcome.model_dump_json(), encoding="utf-8")
+    save_completion(root, plan, index)
+    return root, outcome
+
+
+def test_an_empty_finished_run_regrades_from_its_genesis_head(tmp_path: Path) -> None:
+    root, outcome = run_without_entries(tmp_path)
 
     rebuilt = regrade_experiment(root)
 
@@ -262,7 +270,7 @@ def test_an_ending_cost_that_differs_from_the_log_is_refused(tmp_path: Path) -> 
     saved = json.loads(path.read_text())
     saved["usage"]["cost_usd"] = "0.02"
     path.write_text(json.dumps(saved), encoding="utf-8")
-    drop_ending_hashes(root)
+    renew_hashes(root)
 
     with pytest.raises(ValueError, match="ending does not match the verified log"):
         regrade_experiment(root)
@@ -300,22 +308,15 @@ def test_a_single_run_check_finds_the_saved_index(
 
 
 @pytest.mark.parametrize("check", [verify_run, regrade_run])
-def test_a_single_run_check_works_without_an_index(
+def test_a_single_run_check_needs_the_index(
     tmp_path: Path, check: Callable[[Path, str], object]
 ) -> None:
     root = run_scripted(tmp_path)
     (root / "index.sqlite").unlink()
 
-    check(root, "workers-control-worker-1")
+    with pytest.raises(ValueError, match="the experiment index is missing"):
+        check(root, "workers-control-worker-1")
     assert not (root / "index.sqlite").exists()
-
-
-def test_an_experiment_saved_without_ending_hashes_still_regrades(tmp_path: Path) -> None:
-    root = run_scripted(tmp_path)
-    before = regrade_experiment(root)
-    drop_ending_hashes(root)
-
-    assert regrade_experiment(root) == before
 
 
 def _priced_experiment(tmp_path: Path, *, turn_cost: Decimal) -> tuple[Path, Decimal]:
@@ -409,6 +410,7 @@ def _priced_experiment(tmp_path: Path, *, turn_cost: Decimal) -> tuple[Path, Dec
         expected_head=index.head(run.run_id),
     )
     (log.directory / "outcome.json").write_text(outcome.model_dump_json(), encoding="utf-8")
+    save_completion(root, plan, index)
     return root, priced
 
 
