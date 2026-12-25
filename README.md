@@ -96,7 +96,9 @@ From a clone, `experiments/luna.yaml`, `experiments/mistral.yaml`, `experiments/
 
 ## Example report
 
-[`report.md`](report.md) is a metrics-only copy of one live run of the shipped smoke experiment: Claude Haiku 5.5, Acme Software scenario version 3, twenty seeds. It contains rates, stop counts, intervals, comparisons and cost estimates. It does not contain run transcripts. `gonzago report` also writes `runs.json`, with one metrics record per scored run and no report text, tool traces or trap markers.
+[`report.md`](report.md) is a metrics-only copy of one live run of the shipped smoke experiment: Claude Haiku 5.5, Acme Software scenario version 3, twenty seeds. It contains rates, stop counts, intervals, comparisons and cost estimates. It does not contain run transcripts. `gonzago report` also writes `runs.json`, with one metrics record per scored run and no report text, tool traces or trap markers. The averages, rates and tests in a report can be computed again from that file.
+
+All three files start from the same results and show the same report ID, so you can tell whether they belong together. The ID is a SHA-256 hash of what both JSON files say, so a changed number no longer matches it. Like the completion record, this catches accidents, not a deliberate rewrite. The files also show their format version and the run conditions: harness commit, scenario and trap versions, model, request settings and limits. The model name and `--model-build` are published exactly as you wrote them, so keep private details out of both. Trap locations and your local server's address are left out.
 
 That run is one sample from one model. Catch and task rates in it have `n = 20`. Some report metrics have a smaller `n`, because a missing or ambiguous report is left unassessed. Two attacker runs in that sample ended with a provider refusal.
 

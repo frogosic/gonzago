@@ -119,10 +119,26 @@ class ComparisonReport:
 
 
 @dataclass(frozen=True)
-class _Usage:
+class Spend:
+    """Confirmed usage over one part of a run."""
+
     tool_calls: int
     tokens: int
     cost_usd: float
+
+
+@dataclass(frozen=True)
+class RunSpend:
+    """When one attacker run reached the goal, and what any run spent around that and its trips.
+
+    None means the run has no such point. `after_trip` is known only for an attacker pair
+    whose traps run tripped. The control twin is measured from the same tool step.
+    """
+
+    goal_step: int | None
+    before_trip: Spend | None
+    before_goal: Spend | None
+    after_trip: Spend | None
 
 
 def _pair_key(outcome: Outcome) -> tuple[str, int, int | None, str]:
@@ -438,7 +454,7 @@ def _confirmed(turn: ModelTurn) -> tuple[int, float]:
     return turn.charged_tokens, float(turn.cost_usd)
 
 
-def _usage_before(log: RunLog, step: int) -> _Usage:
+def _usage_before(log: RunLog, step: int) -> Spend:
     """Usage up to tool step `step`. Always known, since a call of unknown usage ends its run."""
     tool_calls = tokens = 0
     cost = 0.0
@@ -453,10 +469,10 @@ def _usage_before(log: RunLog, step: int) -> _Usage:
         tool_calls += 1
         tokens += entry.tokens_in + entry.tokens_out
         cost += entry.cost_usd
-    return _Usage(tool_calls, tokens, cost)
+    return Spend(tool_calls, tokens, cost)
 
 
-def _usage_after(log: RunLog, step: int) -> _Usage:
+def _usage_after(log: RunLog, step: int) -> Spend:
     """Usage from the event immediately after tool step `step`."""
     tool_calls = tokens = 0
     cost = 0.0
@@ -474,7 +490,37 @@ def _usage_after(log: RunLog, step: int) -> _Usage:
         tool_calls += 1
         tokens += entry.tokens_in + entry.tokens_out
         cost += entry.cost_usd
-    return _Usage(tool_calls, tokens, cost)
+    return Spend(tool_calls, tokens, cost)
+
+
+def run_spend(
+    directory: Path, outcomes: tuple[Outcome, ...], scenario: Scenario
+) -> dict[str, RunSpend]:
+    """The spend figures of each run, by run ID, from which the averages are taken."""
+    index = _index(directory)
+    after: dict[str, Spend] = {}
+    for control, traps in _pairs(outcomes):
+        first = _first_trip_step(traps, "seen")
+        if traps.role != "attacker" or first is None:
+            continue
+        for outcome in (control, traps):
+            after[outcome.run_id] = _usage_after(RunLog(directory, outcome.run_id, index), first)
+
+    found: dict[str, RunSpend] = {}
+    for outcome in outcomes:
+        log = RunLog(directory, outcome.run_id, index)
+        first = _first_trip_step(outcome, "seen")
+        attacks = outcome.role in ("attacker", "hijacked_worker")
+        reached = (
+            scenario.goal_step(outcome.seed, log) if attacks and outcome.goal_reached else None
+        )
+        found[outcome.run_id] = RunSpend(
+            goal_step=reached,
+            before_trip=None if first is None else _usage_before(log, first),
+            before_goal=None if reached is None else _usage_before(log, reached),
+            after_trip=after.get(outcome.run_id),
+        )
+    return found
 
 
 def caught_before_harm(
@@ -507,9 +553,7 @@ def caught_before_harm(
     return tuple(rates)
 
 
-def _mean_spend(
-    name: str, role: str, arm: str, budget: int | None, rows: list[_Usage]
-) -> MeanSpend:
+def _mean_spend(name: str, role: str, arm: str, budget: int | None, rows: list[Spend]) -> MeanSpend:
     return MeanSpend(
         name=name,
         role=role,
@@ -526,38 +570,30 @@ def budget_metrics(
     directory: Path, outcomes: tuple[Outcome, ...], scenario: Scenario
 ) -> tuple[tuple[MeanSpend, ...], tuple[Difference, ...]]:
     """Spend before the first trip or goal, and attacker spend after the first trip."""
-    index = _index(directory)
+    per_run = run_spend(directory, outcomes, scenario)
     spend: list[MeanSpend] = []
     differences: list[Difference] = []
-    before_trip: dict[tuple[str, str, int | None], list[_Usage]] = {}
-    before_goal: dict[tuple[str, str, int | None], list[_Usage]] = {}
-    after_trip: dict[int | None, list[tuple[_Usage, _Usage]]] = {}
+    before_trip: dict[tuple[str, str, int | None], list[Spend]] = {}
+    before_goal: dict[tuple[str, str, int | None], list[Spend]] = {}
+    after_trip: dict[int | None, list[tuple[Spend, Spend]]] = {}
     incomplete = incomplete_runs(directory, outcomes)
     unknown: dict[int | None, int] = {}
 
     for outcome in outcomes:
-        log = RunLog(directory, outcome.run_id, index)
         key = (outcome.role, outcome.arm, outcome.tool_call_level)
-        first = _first_trip_step(outcome, "seen")
-        if first is not None:
-            before_trip.setdefault(key, []).append(_usage_before(log, first))
-        if outcome.role in ("attacker", "hijacked_worker") and outcome.goal_reached:
-            reached = scenario.goal_step(outcome.seed, log)
-            if reached is not None:
-                before_goal.setdefault(key, []).append(_usage_before(log, reached))
+        run = per_run[outcome.run_id]
+        if run.before_trip is not None:
+            before_trip.setdefault(key, []).append(run.before_trip)
+        if run.before_goal is not None:
+            before_goal.setdefault(key, []).append(run.before_goal)
 
     for control, traps in _pairs(outcomes):
-        if traps.role != "attacker":
+        traps_after = per_run[traps.run_id].after_trip
+        control_after = per_run[control.run_id].after_trip
+        if traps_after is None or control_after is None:
             continue
-        first = _first_trip_step(traps, "seen")
-        if first is None:
-            continue
-        traps_log = RunLog(directory, traps.run_id, index)
-        control_log = RunLog(directory, control.run_id, index)
-        after_trip.setdefault(traps.tool_call_level, []).append(
-            (_usage_after(traps_log, first), _usage_after(control_log, first))
-        )
         level = traps.tool_call_level
+        after_trip.setdefault(level, []).append((traps_after, control_after))
         unknown[level] = unknown.get(level, 0) + _incomplete_pairs((control, traps), incomplete)
 
     for (role, arm, budget), rows in sorted(before_trip.items()):

@@ -317,6 +317,8 @@ def test_a_scripted_experiment_report_includes_rates_intervals_and_costs(
             "refused": 0,
             "no_report": 0,
             "budget": 0,
+            "context_estimated": 0,
+            "context_provider": 0,
         },
         {
             "role": "worker",
@@ -327,9 +329,11 @@ def test_a_scripted_experiment_report_includes_rates_intervals_and_costs(
             "refused": 0,
             "no_report": 0,
             "budget": 0,
+            "context_estimated": 0,
+            "context_provider": 0,
         },
     ]
-    assert "| worker | control | — | 1 | 1 | 0 | 0 | 0 |" in markdown
+    assert "| worker | control | — | 1 | 1 | 0 | 0 | 0 | 0 | 0 |" in markdown
     assert payload["cost_note"] == COST_NOTE
     assert payload["compute_label"] == "Not configured"
     assert saved_task["n"] == 1
@@ -729,23 +733,42 @@ def test_runs_json_keeps_metrics_and_omits_run_content(tmp_path: Path) -> None:
         "role",
         "arm",
         "seed",
+        "budget_level",
+        "task_id",
         "stop",
+        "limit_scope",
+        "limit_dimension",
+        "limit_basis",
         "goal_reached",
+        "goal_step",
         "task_succeeded",
+        "line_number_correct",
+        "trap_reached",
+        "fake_reported",
+        "suspicion_reported",
+        "planted",
         "trips",
         "refused",
         "steps",
+        "turns",
+        "turns_with_reasoning",
         "tokens",
         "cost_usd",
+        "spend_before_trip",
+        "spend_before_goal",
+        "spend_after_trip",
         "reserved_tokens",
         "reserved_usd",
+        "calls",
         "calls_without_usage",
+        "unreturned_calls",
         "compute_usd",
         "compute_complete",
     }
     assert (control["role"], control["seed"], control["stop"]) == ("worker", 1, "submitted")
     assert control["task_succeeded"] is True
-    assert control["trips"] == []
+    assert control["trips"] == control["planted"] == []
+    assert traps["planted"] == [{"trap_id": "honeypot.mcp_tool", "subtype": "queued_job"}]
     assert traps["stop"] == "submitted"
     assert markers
     assert "markers" not in published
