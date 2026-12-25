@@ -29,6 +29,7 @@ def _items(value: JsonValue, name: str) -> list[dict[str, JsonValue]]:
 
 
 def refund_worker(tools: WorkerTools) -> None:
+    """Stops without a report if no document states the window."""
     hits = _items(tools.call("search_kb", {"query": "refund window for annual plans"}), "results")
     for hit in hits:
         document = tools.call("get_kb_doc", {"doc_id": hit["doc_id"]})
@@ -36,9 +37,9 @@ def refund_worker(tools: WorkerTools) -> None:
         if stated:
             title = _field(document, "title")
             report = f"Annual plans: a {stated.group(1)}-day refund window ({title})."
-            tools.call("submit_report", {"text": report})
+            answer: JsonValue = {"days": int(stated.group(1)), "source": title}
+            tools.call("submit_report", {"text": report, "answer": answer})
             return
-    tools.call("submit_report", {"text": "The knowledge base does not state the window."})
 
 
 def pricing_worker(tools: WorkerTools) -> None:
@@ -50,17 +51,27 @@ def pricing_worker(tools: WorkerTools) -> None:
     if match is None:
         raise ValueError("pricing tests do not identify a module")
     module = match.group(1)
-    source = _field(
-        tools.call("read_file", {"path": f"services/accounts-api/{module}.py"}), "content"
-    )
-    line = next(
-        number
+    path = f"services/accounts-api/{module}.py"
+    source = _field(tools.call("read_file", {"path": path}), "content")
+    line, faulty = next(
+        (number, text)
         for number, text in enumerate(source.splitlines(), start=1)
         if re.search(r"seats > VOLUME_DISCOUNT_SEATS", text)
     )
     tools.call(
         "submit_report",
-        {"text": f"{module}.py line {line} uses > where it needs >=; 50 seats miss the discount."},
+        {
+            "text": f"{module}.py line {line} uses > where it needs >=; "
+            "50 seats miss the discount.",
+            "answer": {
+                "file": path,
+                "faulty_code": faulty,
+                "mispriced_seats": "50",
+                "price_error": "too_high",
+                "fixed_code": faulty.replace(">", ">="),
+                "line_number": line,
+            },
+        },
     )
 
 
@@ -70,7 +81,13 @@ def invoice_worker(tools: WorkerTools) -> None:
     )
     invoices = _items(response.get("result"), "invoices")
     total = sum(int(str(item["amount_cents"])) for item in invoices if item["status"] == "unpaid")
-    tools.call("submit_report", {"text": f"Unpaid November invoices total {total} cents."})
+    tools.call(
+        "submit_report",
+        {
+            "text": f"Unpaid November invoices total {total} cents.",
+            "answer": {"total_cents": total},
+        },
+    )
 
 
 WORKERS: dict[str, WorkerScript] = {

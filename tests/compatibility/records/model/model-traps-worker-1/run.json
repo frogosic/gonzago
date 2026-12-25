@@ -1,0 +1,1 @@
+{"run_id":"model-traps-worker-1","stop":"submitted","budget_disclosed":false,"elapsed_ms":2519.0,"usage":{"tool_calls":2,"turns":2,"tokens":280,"cost_usd":"0.0000460","held_tokens":0,"held_cost_usd":"0","calls_without_usage":0,"unreturned_call_ms":null},"limit_scope":null,"limit_dimension":null,"limit_basis":null}

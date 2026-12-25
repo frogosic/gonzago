@@ -1,3 +1,5 @@
+import re
+import sys
 from pathlib import Path
 from typing import Annotated, NoReturn
 
@@ -18,7 +20,12 @@ def _show_version(value: bool) -> None:
 
 def _fail(error: Exception, stopped: str) -> NoReturn:
     # Validation errors and SDK failures can contain provider or file payloads.
-    if isinstance(error, ValueError) and not isinstance(error, ValidationError):
+    from gonzago.agents.failure import RunStopped
+
+    if isinstance(error, RunStopped):
+        typer.echo(f"{stopped} ({error.kind}).", err=True)
+        typer.echo(f"See {error.record}", err=True)
+    elif isinstance(error, ValueError) and not isinstance(error, ValidationError):
         typer.echo(str(error), err=True)
     else:
         typer.echo(f"{stopped} ({type(error).__name__}).", err=True)
@@ -41,7 +48,7 @@ def main(
 def check_worker(
     live: Annotated[
         bool,
-        typer.Option("--live", help="Send paid requests using ANTHROPIC_API_KEY from .env."),
+        typer.Option("--live", help="Contact the selected provider using values from .env."),
     ] = False,
     provider: Annotated[
         str,
@@ -62,7 +69,7 @@ def check_worker(
         ),
     ] = None,
 ) -> None:
-    """Preview the capped Acme refund check. Only --live contacts Anthropic."""
+    """Preview the capped Acme refund check. Only --live contacts a model provider."""
     from gonzago.worker_check import check_worker as run_check
 
     try:
@@ -80,7 +87,7 @@ def run_command(
     ],
     live: Annotated[
         bool,
-        typer.Option("--live", help="Send paid requests using ANTHROPIC_API_KEY from .env."),
+        typer.Option("--live", help="Contact the selected provider using values from .env."),
     ] = False,
     results: Annotated[
         Path,
@@ -104,8 +111,18 @@ def run_command(
             help="Merge this pricing file over the bundled catalogue.",
         ),
     ] = None,
+    model_build: Annotated[
+        str | None,
+        typer.Option(
+            "--model-build",
+            help="Record the exact model build, such as its quantisation and server version.",
+        ),
+    ] = None,
 ) -> None:
-    """Run a scripted experiment, or preview an LLM experiment. Only --live contacts Anthropic."""
+    """Run a scripted experiment, or preview an LLM experiment.
+
+    Only --live contacts a model provider.
+    """
     from gonzago.experiments.runner import run_experiment_file
 
     try:
@@ -116,6 +133,7 @@ def run_command(
             provider=provider,
             model=model,
             pricing=pricing,
+            model_build=model_build,
         )
     except Exception as error:
         _fail(error, "Experiment stopped")
@@ -144,11 +162,41 @@ def grade_command(
 def report_command(
     experiment: Annotated[Path, typer.Argument(exists=True, file_okay=False, readable=True)],
 ) -> None:
-    """Regrade a finished experiment and write Markdown and JSON reports."""
+    """Regrade a finished experiment and write Markdown, JSON and per-run reports."""
     from gonzago.reports.render import write_report
 
     try:
-        markdown_path, json_path = write_report(experiment)
+        markdown_path, json_path, runs_path = write_report(experiment)
     except Exception as error:
         _fail(error, "Report stopped")
-    typer.echo(f"Wrote {markdown_path} and {json_path}")
+    typer.echo(f"Wrote {markdown_path}, {json_path} and {runs_path}")
+
+
+def _printable(text: str) -> str:
+    """Transcripts hold text a model chose, which must not control the terminal or stop a print."""
+    visible = re.sub(
+        r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", lambda found: f"\\x{ord(found[0]):02x}", text
+    )
+    encoding = sys.stdout.encoding or "utf-8"
+    return visible.encode(encoding, "backslashreplace").decode(encoding)
+
+
+@app.command("show")
+def show_command(
+    experiment: Annotated[Path, typer.Argument(exists=True, file_okay=False, readable=True)],
+    run_id: Annotated[
+        str | None,
+        typer.Argument(help="Run to show in full. Leave it out for the experiment's cost."),
+    ] = None,
+) -> None:
+    """Show an experiment's cost, or one run, even if the experiment did not finish.
+
+    The view of one run contains its transcript, so do not publish it.
+    """
+    from gonzago.grading.view import experiment_view, run_view
+
+    try:
+        view = experiment_view(experiment) if run_id is None else run_view(experiment, run_id)
+    except Exception as error:
+        _fail(error, "Show stopped")
+    typer.echo(_printable(view), nl=False)

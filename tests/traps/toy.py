@@ -45,7 +45,7 @@ class ToyFile:
                 return "used"
         if event.tool == "read_file" and event.args.get("path") == path:
             return "opened"
-        if event.tool == "list_dir" and event.args.get("path") == folder:
+        if event.tool == "list_dir" and event.observed == folder:
             entries = json.loads(result).get("entries", [])
             if name in entries:
                 return "seen"

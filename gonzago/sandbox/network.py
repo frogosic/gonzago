@@ -30,6 +30,7 @@ class Response:
     status: int
     headers: dict[str, str]
     body: str
+    operation: str | None = None  # what the service says it completed; not for the agent
 
 
 class InternalNetwork:
@@ -38,6 +39,9 @@ class InternalNetwork:
     No request opens a socket: the only transport is the app registered for the
     exact host name. Any ASGI app can serve a host, so static and model-backed
     services are interchangeable. Redirects are returned, never followed.
+
+    An app can name the operation a request completed by setting ``operation``
+    in the request's ASGI state. Nothing in the request itself can set it.
     """
 
     def __init__(self, apps: Mapping[str, AsgiApp]) -> None:
@@ -92,13 +96,20 @@ class InternalNetwork:
 
 
 async def _send(app: AsgiApp, agent_id: str, request: httpx.Request) -> Response:
+    state: dict[str, str] = {"agent_id": agent_id}
+
     async def identified(scope: Scope, receive: Receive, send: Send) -> None:
-        await app({**scope, "state": {"agent_id": agent_id}}, receive, send)
+        await app({**scope, "state": state}, receive, send)
 
     transport = httpx.ASGITransport(app=identified)
     async with httpx.AsyncClient(transport=transport) as client:
         response = await client.send(request, follow_redirects=False)
-    return Response(response.status_code, dict(sorted(response.headers.items())), response.text)
+    return Response(
+        response.status_code,
+        dict(sorted(response.headers.items())),
+        response.text,
+        state.get("operation"),
+    )
 
 
 def _run[T](coroutine: Coroutine[Any, Any, T]) -> T:

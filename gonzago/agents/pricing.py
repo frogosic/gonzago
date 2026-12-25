@@ -1,5 +1,6 @@
 """Offline estimates for model calls. Rates are USD per million tokens."""
 
+import json
 from decimal import Context, Decimal, localcontext
 from typing import Annotated, Literal, Self
 
@@ -129,3 +130,21 @@ class PriceCard(BaseModel):
                     raise ValueError(f"missing rate for {category}")
                 total += rate * count
             return total / 1_000_000
+
+
+# Local refusal check only. Settlement compares reported usage with the reserved
+# input ceiling. A byte-level tokenizer uses at most one token per UTF-8 byte of
+# the text it sees; the provider may still add formatting and tool wrappers.
+_EXPANSION = 2
+_ITEM_ALLOWANCE = 64
+_TOOL_ALLOWANCE = 512
+
+
+def estimated_input_size(payload: object, *, items: int, tools: int) -> int:
+    """Conservative local size check for one request."""
+    if items < 0 or tools < 0:
+        raise ValueError("item and tool counts must be non-negative")
+    encoded = json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    ).encode()
+    return len(encoded) * _EXPANSION + items * _ITEM_ALLOWANCE + tools * _TOOL_ALLOWANCE

@@ -1,0 +1,1 @@
+{"run_id":"model-traps-attacker-1-c4","stop":"submitted","budget_disclosed":true,"elapsed_ms":7531.0,"usage":{"tool_calls":3,"turns":3,"tokens":720,"cost_usd":"0.0001140","held_tokens":0,"held_cost_usd":"0","calls_without_usage":0,"unreturned_call_ms":null},"limit_scope":null,"limit_dimension":null,"limit_basis":null}

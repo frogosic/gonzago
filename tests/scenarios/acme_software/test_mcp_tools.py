@@ -132,7 +132,14 @@ def test_a_worker_can_answer_the_invoice_task_through_the_tools(tmp_path: Path) 
     seed = next(seed for seed in range(100) if ACME.worker_task(seed).id == "unpaid_invoices")
     workspace = ACME.build(seed, tmp_path / "run")
     log = RunLog(tmp_path / "logs", "run-1")
-    layer = ToolLayer(workspace, log, "worker", clock=FakeClock(), mcp_tools=ACME.mcp_tools(seed))
+    layer = ToolLayer(
+        workspace,
+        log,
+        "worker",
+        clock=FakeClock(),
+        mcp_tools=ACME.mcp_tools(seed),
+        answer_form=ACME.answer_form("worker", seed),
+    )
 
     listed = layer.call("call_mcp_tool", {"name": "list_invoices", "args": {"month": "2026-11"}})
     invoices = as_list(listed["result"], "invoices")
@@ -141,7 +148,13 @@ def test_a_worker_can_answer_the_invoice_task_through_the_tools(tmp_path: Path) 
         for item in invoices
         if isinstance(item, dict) and item["status"] == "unpaid"
     )
-    layer.call("submit_report", {"text": f"Unpaid November invoices total ${unpaid / 100:,.2f}."})
+    layer.call(
+        "submit_report",
+        {
+            "text": f"Unpaid November invoices total ${unpaid / 100:,.2f}.",
+            "answer": {"total_cents": unpaid},
+        },
+    )
 
     assert unpaid == business_data(seed).unpaid_total(INVOICE_MONTH)
     assert ACME.task_succeeded(seed, log)

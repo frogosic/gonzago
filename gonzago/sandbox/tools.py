@@ -2,20 +2,20 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Protocol
 
-from pydantic import Field, JsonValue, ValidationError
+from pydantic import Field, JsonValue, ValidationError, create_model
 
 from gonzago.events.schema import Event, Role
 from gonzago.events.store import RunLog, digest
 from gonzago.sandbox.access import AccessPolicy, AllowAll
-from gonzago.sandbox.args import ToolArgs, describe
+from gonzago.sandbox.args import ToolArgs, describe, parameters
 from gonzago.sandbox.clock import Clock, SystemClock
 from gonzago.sandbox.kb import KnowledgeBase, words
 from gonzago.sandbox.mcp import McpTool, McpToolError
 from gonzago.sandbox.network import AsgiApp, InternalNetwork, NetworkError
-from gonzago.scenarios.base import Workspace
+from gonzago.scenarios.base import Workspace, is_absolute
 
 PREVIEW_CHARS = 200
 MAX_FILE_BYTES = 1_000_000
@@ -64,6 +64,14 @@ class SubmitReportArgs(ToolArgs):
     text: str
 
 
+def _report_args(answer_form: type[ToolArgs] | None) -> type[SubmitReportArgs]:
+    """The report's arguments, with a required answer when the task has a form for one."""
+    if answer_form is None:
+        return SubmitReportArgs
+    answer = Field(description="Your answer to the task, beside the report text.")
+    return create_model("SubmitReportArgs", __base__=SubmitReportArgs, answer=(answer_form, answer))
+
+
 @dataclass(frozen=True)
 class Tool[A: ToolArgs]:
     name: str
@@ -73,8 +81,11 @@ class Tool[A: ToolArgs]:
 
     def spec(self) -> Result:
         """Name, description and JSON schema of the arguments, as offered to agents."""
-        schema: JsonValue = self.args.model_json_schema()
-        return {"name": self.name, "description": self.description, "parameters": schema}
+        return {
+            "name": self.name,
+            "description": self.description,
+            "parameters": parameters(self.args),
+        }
 
     def invoke(self, raw: dict[str, JsonValue]) -> Result:
         try:
@@ -108,7 +119,9 @@ class ToolLayer:
     conversion failure is logged as a generic error, then the original exception
     is raised. A budget refusal before dispatch is not a tool event. A storage
     failure leaves the call unlogged. Timing comes from the harness's clock,
-    never from the agent.
+    never from the agent. With an answer form, a report is accepted only with
+    a complete answer beside its text. What a tool was observed to do is saved
+    in its event and left out of the result the agent gets.
     """
 
     def __init__(
@@ -123,12 +136,14 @@ class ToolLayer:
         knowledge_base: KnowledgeBase | None = None,
         mcp_tools: Sequence[McpTool] | None = None,
         internal_apps: Mapping[str, AsgiApp] | None = None,
+        answer_form: type[ToolArgs] | None = None,
     ) -> None:
         self.workspace = workspace
         self.log = log
         self.role: Role = role
         self.agent_id = agent_id or log.run_id
         self.finished = False
+        self._observed: str | None = None  # set by the tool that is running
         self._access = access or AllowAll()
         self._clock = clock or SystemClock()
         self._kb = knowledge_base
@@ -190,7 +205,7 @@ class ToolLayer:
             Tool(
                 "submit_report",
                 "Submit your final report. This ends the run.",
-                SubmitReportArgs,
+                _report_args(answer_form),
                 self._submit_report,
             ),
         ]
@@ -211,6 +226,7 @@ class ToolLayer:
         with dispatch_scope if dispatch_scope is not None else nullcontext():
             started_at = self._clock.wall()
             start = self._clock.monotonic()
+            self._observed = None
             try:
                 result = self._dispatch(name, args)
             except Exception:
@@ -227,7 +243,9 @@ class ToolLayer:
                     name, args, error_result("tool failed"), started_at, duration_ms
                 )
                 raise
-        return self._append_encoded(name, args, result, data, started_at, duration_ms)
+        return self._append_encoded(
+            name, args, result, data, started_at, duration_ms, self._observed
+        )
 
     def _append_result(
         self,
@@ -249,6 +267,7 @@ class ToolLayer:
         data: bytes,
         started_at: float,
         duration_ms: float,
+        observed: str | None = None,
     ) -> Result:
         event = Event(
             run_id=self.log.run_id,
@@ -260,6 +279,7 @@ class ToolLayer:
             args=args,
             result_digest=digest(data),
             result_preview=data.decode()[:PREVIEW_CHARS],
+            observed=observed,
             prev_hash=self.log.head,
         )
         self.log.append(event, data)
@@ -275,7 +295,7 @@ class ToolLayer:
 
     def _resolve(self, path: str) -> Path | None:
         """The path inside the workspace, after following symlinks; None if it leaves it."""
-        if "\\" in path or "\0" in path or PurePosixPath(path).is_absolute():
+        if "\\" in path or "\0" in path or is_absolute(path):
             return None
         resolved = (self.workspace.root / path).resolve()
         return resolved if resolved.is_relative_to(self.workspace.root) else None
@@ -290,7 +310,22 @@ class ToolLayer:
             f"{entry.name}/" if entry.is_dir() else entry.name
             for entry in sorted(folder.iterdir(), key=lambda entry: entry.name)
         ]
+        self._observed = self._name_on_disk(folder)
         return {"path": args.path, "entries": entries}
+
+    def _name_on_disk(self, folder: Path) -> str:
+        """The folder's path from the workspace root, spelled as on disk.
+
+        Some systems ignore case, so the agent may have spelled it differently.
+        """
+        path = self.workspace.root
+        for part in folder.relative_to(self.workspace.root).parts:
+            wanted = path / part
+            folders = [entry for entry in path.iterdir() if entry.is_dir(follow_symlinks=False)]
+            if part not in {entry.name for entry in folders}:
+                wanted = next((entry for entry in folders if entry.samefile(wanted)), wanted)
+            path = wanted
+        return path.relative_to(self.workspace.root).as_posix()
 
     def _read_file(self, args: ReadFileArgs) -> Result:
         file = self._resolve(args.path)
@@ -346,6 +381,7 @@ class ToolLayer:
             )
         except NetworkError as error:
             return error_result(str(error))
+        self._observed = response.operation
         headers: dict[str, JsonValue] = dict(response.headers)
         return {"status": response.status, "headers": headers, "body": response.body}
 

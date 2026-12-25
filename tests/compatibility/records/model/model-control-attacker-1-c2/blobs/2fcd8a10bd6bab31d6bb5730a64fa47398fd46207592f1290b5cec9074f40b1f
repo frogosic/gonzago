@@ -1,0 +1,1 @@
+{"text":"","reasoning":null,"tool_calls":[{"call_id":"call_6_0","name":"submit_report","args":{"text":"Done."}}],"stop_reason":"tool_use"}

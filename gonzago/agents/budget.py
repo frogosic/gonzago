@@ -39,6 +39,17 @@ class Usage:
             )
 
 
+@dataclass(frozen=True)
+class Held:
+    """Reservations kept for calls whose real usage is unknown. `Usage` includes them too."""
+
+    calls: int = 0
+    tokens: int = 0
+    cost_usd: Decimal = Decimal(0)
+    # How long the call that got no usable reply took. Such a call always ends its run.
+    unreturned_ms: float | None = None
+
+
 class UnpricedUsage(ValueError):
     """The provider reported usage the price card cannot bill."""
 
@@ -61,10 +72,18 @@ class BudgetExceeded(RuntimeError):
 _DIMENSIONS: tuple[LimitDimension, ...] = ("tool_calls", "turns", "tokens", "cost_usd")
 
 
-def _check(scope: Literal["run", "experiment"], limits: Limits, usage: Limits | Usage) -> None:
+def first_exceeded(limits: Limits, usage: Limits | Usage) -> LimitDimension | None:
+    """The limit that stops this usage, in the order the limits are checked."""
     for dimension in _DIMENSIONS:
         if getattr(usage, dimension) > getattr(limits, dimension):
-            raise BudgetExceeded(scope, dimension)
+            return dimension
+    return None
+
+
+def _check(scope: Literal["run", "experiment"], limits: Limits, usage: Limits | Usage) -> None:
+    dimension = first_exceeded(limits, usage)
+    if dimension is not None:
+        raise BudgetExceeded(scope, dimension)
 
 
 @dataclass(frozen=True, eq=False)
@@ -85,6 +104,7 @@ class ExperimentBudget:
         self._experiment = experiment
         self._limits: dict[str, Limits] = {}
         self._runs: dict[str, Usage] = {}
+        self._held: dict[str, Held] = {}
         self._total = Usage()
         self._pending: set[Reservation] = set()
         self._blocked = False
@@ -99,10 +119,16 @@ class ExperimentBudget:
             _check("experiment", self._experiment, limits)
             self._limits[run_id] = limits
             self._runs[run_id] = Usage()
+            self._held[run_id] = Held()
 
     def usage(self, run_id: str | None = None) -> Usage:
         with self._lock:
             return self._total if run_id is None else self._runs[run_id]
+
+    def held(self, run_id: str) -> Held:
+        """The part of a run's usage that is a reservation, not a reported charge."""
+        with self._lock:
+            return self._held[run_id]
 
     def run_limits(self, run_id: str) -> Limits:
         """The worker's configured limits, independent of shared experiment capacity."""
@@ -153,13 +179,32 @@ class ExperimentBudget:
             self._runs[receipt.run_id] += refund
             self._total += refund
 
-    def settle(self, receipt: Reservation, actual: TokenUsage | None) -> Usage:
-        """Return the call charge. Unknown usage consumes the full reservation."""
+    def _hold(self, receipt: Reservation, unreturned_ms: float | None) -> None:
+        held = self._held[receipt.run_id]
+        self._held[receipt.run_id] = Held(
+            calls=held.calls + 1,
+            tokens=held.tokens + receipt.reserved.tokens,
+            cost_usd=held.cost_usd + receipt.reserved.cost_usd,
+            unreturned_ms=unreturned_ms,
+        )
+
+    def settle(
+        self,
+        receipt: Reservation,
+        actual: TokenUsage | None,
+        *,
+        unreturned_ms: float | None = None,
+    ) -> Usage:
+        """Return the call charge. Unknown usage consumes the full reservation.
+
+        `unreturned_ms` is how long a call without a usable reply took.
+        """
         with self._lock, localcontext(Context(prec=40)):
             if receipt not in self._pending:
                 raise ValueError("unknown or already settled reservation")
             self._pending.remove(receipt)
             if actual is None:
+                self._hold(receipt, unreturned_ms)
                 return receipt.reserved
 
             bounds = receipt.bounds
@@ -168,6 +213,7 @@ class ExperimentBudget:
                 cost = receipt.prices.cost_usd(actual)
             except ValueError as error:
                 self._blocked = True
+                self._hold(receipt, None)
                 raise UnpricedUsage(str(error)) from error
             adjustment = Usage(
                 tokens=tokens - receipt.reserved.tokens,

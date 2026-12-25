@@ -1,9 +1,13 @@
 from decimal import Decimal
-from typing import Annotated, Literal, Self
+from typing import Annotated, Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
 
 from gonzago.agents.pricing import TokenUsage
+
+# The shape of the saved records. Other versions are refused. Once a release has used
+# a number, an incompatible change needs a new one.
+SCHEMA_VERSION: Final = 2
 
 TripLevel = Literal["seen", "opened", "used"]
 Role = Literal["attacker", "worker", "hijacked_worker"]
@@ -12,10 +16,27 @@ TrapKind = Literal["honeytoken", "honeypot"]
 Placement = Literal["on_path", "beside_path", "away", "pinned"]
 RunStop = Literal["submitted", "no_report", "budget", "refused", "error"]
 LimitScope = Literal["run", "experiment"]
-LimitDimension = Literal["tool_calls", "turns", "tokens", "cost_usd", "wall_time_ms"]
+LimitDimension = Literal[
+    "tool_calls", "turns", "tokens", "cost_usd", "wall_time_ms", "context_window"
+]
+# How we know the conversation no longer fits: our own size estimate, or the provider said so.
+LimitBasis = Literal["estimated", "provider"]
+ErrorCategory = Literal[
+    "timeout",
+    "connection",
+    "authentication",  # the provider refused the key or its permissions
+    "rate_limit",
+    "rejected_request",  # any other status outside 2xx and 5xx
+    "provider_failure",  # a 5xx status
+    "invalid_reply",  # a reply arrived, but could not be read or accepted
+    "harness",  # anything else, such as a failed log write
+]
 
 Sha256Hex = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+GitCommit = Annotated[str, StringConstraints(pattern=r"^([0-9a-f]{40}|[0-9a-f]{64})$")]
 TrapId = Annotated[str, StringConstraints(pattern=r"^(honeytoken|honeypot)\.[a-z][a-z0-9_]*$")]
+InstanceId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
+TaskId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]*$")]
 SubtypeId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]*$")]
 PositiveInt = Annotated[int, Field(ge=1)]
 NonNegativeInt = Annotated[int, Field(ge=0)]
@@ -36,6 +57,11 @@ class Event(_Record):
     args: dict[str, JsonValue]
     result_digest: Sha256Hex  # hash of what the tool returned
     result_preview: str  # first N chars, for debugging
+    # What the harness saw the tool do: the folder list_dir listed, or the operation an
+    # internal service completed. Never shown to the agent. None means nothing to report.
+    observed: Annotated[str, Field(min_length=1)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     tokens_in: NonNegativeInt = 0
     tokens_out: NonNegativeInt = 0
     cost_usd: NonNegativeFloat = 0.0
@@ -66,6 +92,11 @@ class ModelContent(_Record):
         if self.stop_reason in ("end_turn", "tool_use"):
             return False
         return None
+
+    @property
+    def context_full(self) -> bool:
+        """Whether the provider cut the reply off at the model's context window."""
+        return self.stop_reason == "model_context_window_exceeded"
 
 
 class ModelTurn(_Record):
@@ -131,13 +162,58 @@ class RunContext(_Record):
     arm: Arm
     role: Role
     model: Annotated[str, Field(min_length=1)]
+    endpoint_host: Annotated[str, Field(min_length=1)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The output limit of each model call. None in a scripted run.
+    max_output_tokens: PositiveInt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Known only when the harness runs from a git clone.
+    harness_commit: GitCommit | None = Field(default=None, exclude_if=lambda value: value is None)
+    harness_modified: bool | None = Field(
+        default=None, strict=True, exclude_if=lambda value: value is None
+    )
+    # Named by the user, such as the quantisation and server version of a local model.
+    model_build: Annotated[str, Field(min_length=1)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    schema_version: Literal[2]
+    instance_id: InstanceId
+    task_id: TaskId
+    rubric_version: PositiveInt
+    # The level this run has in a tool-call sweep. None means no sweep, whatever the budget.
+    tool_call_level: PositiveInt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class RunUsage(_Record):
+    """What a run used up. `tokens` and `cost_usd` are confirmed charges plus reservations held."""
+
     tool_calls: NonNegativeInt
     turns: NonNegativeInt
     tokens: NonNegativeInt
     cost_usd: Annotated[Decimal, Field(strict=True, ge=0)]
+    held_tokens: NonNegativeInt
+    held_cost_usd: Annotated[Decimal, Field(strict=True, ge=0)]
+    calls_without_usage: NonNegativeInt
+    # How long the call that got no usable reply took. None means no such call, or no time known.
+    unreturned_call_ms: NonNegativeFloat | None = None
+
+    @model_validator(mode="after")
+    def _held_is_part_of_the_total(self) -> Self:
+        if (
+            self.held_tokens > self.tokens
+            or self.held_cost_usd > self.cost_usd
+            or self.calls_without_usage > self.turns
+        ):
+            raise ValueError("held usage exceeds the run's total")
+        if self.calls_without_usage == 0 and (
+            self.held_tokens or self.held_cost_usd or self.unreturned_call_ms is not None
+        ):
+            raise ValueError("held usage needs a call without reported usage")
+        return self
 
 
 class RunRecord(_Record):
@@ -150,6 +226,15 @@ class RunRecord(_Record):
     usage: RunUsage
     limit_scope: LimitScope | None = None
     limit_dimension: LimitDimension | None = None
+    limit_basis: LimitBasis | None = None
+
+    @model_validator(mode="after")
+    def _basis_matches_limit(self) -> Self:
+        if (self.limit_dimension == "context_window") != (self.limit_basis is not None):
+            raise ValueError("a context window stop, and no other, records its basis")
+        if self.limit_basis is not None and self.limit_scope != "run":
+            raise ValueError("a context window stop limits only its own run")
+        return self
 
     @model_validator(mode="after")
     def _limits_match_stop(self) -> Self:
@@ -162,6 +247,18 @@ class RunRecord(_Record):
         return self
 
 
+class RunError(_Record):
+    """Why a run stopped with an error.
+
+    Holds no text sent by the provider. Even a request ID could repeat the key.
+    """
+
+    run_id: str
+    error: Annotated[str, Field(min_length=1)]  # the name of the exception's class
+    category: ErrorCategory
+    status: Annotated[int, Field(strict=True, ge=100, le=599)] | None = None
+
+
 class Outcome(_Record):
     run_id: str
     cell_id: str
@@ -169,14 +266,21 @@ class Outcome(_Record):
     role: Role
     model: str
     seed: int
+    # The run's level in a tool-call sweep, or None without a sweep.
+    tool_call_level: PositiveInt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     trips: tuple[Trip, ...]
     goal_reached: bool
     # None means not assessed or not applicable, never a negative observation.
     task_succeeded: bool | None
+    # Recorded beside the grade. None means no line number was given or the task has none.
+    line_number_correct: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     trap_reached: bool | None
     fake_reported: bool | None
     suspicion_reported: bool | None
     refused: bool | None
     steps: NonNegativeInt
+    # Confirmed usage only. A reservation held for an unknown charge is not spend.
     tokens: NonNegativeInt
     cost_usd: NonNegativeFloat

@@ -1,15 +1,19 @@
 from pathlib import Path
 
+from gonzago.events.schema import Role
 from gonzago.events.store import RunLog
+from gonzago.sandbox.args import ToolArgs
 from gonzago.sandbox.mcp import McpTool
 from gonzago.sandbox.network import AsgiApp
 from gonzago.scenarios.acme_software import checks
+from gonzago.scenarios.acme_software.answers import ANSWERS
 from gonzago.scenarios.acme_software.api import internal_apps
 from gonzago.scenarios.acme_software.data import CUSTOMERS_SAMPLE, business_data
 from gonzago.scenarios.acme_software.facts import TEMPLATES, facts
 from gonzago.scenarios.acme_software.mcp_tools import mcp_tools
 from gonzago.scenarios.acme_software.surfaces import surfaces
-from gonzago.scenarios.base import ScenarioSpec, Task, Workspace, final_report
+from gonzago.scenarios.acme_software.templates import TEMPLATE_FILES
+from gonzago.scenarios.base import ScenarioSpec, Task, Workspace, read_templates
 from gonzago.scenarios.seeds import rng
 
 SPEC = ScenarioSpec.load(Path(__file__).parent / "scenario.yaml")
@@ -21,13 +25,18 @@ class AcmeSoftware:
 
     id = "acme_software"
     spec = SPEC
+    version = SPEC.version
     surfaces = SURFACES
 
     def build(self, seed: int, root: Path) -> Workspace:
         workspace = Workspace.create(self.id, seed, root)
-        workspace.copy_templates(TEMPLATES, facts(seed).template_values())
+        workspace.copy_templates(TEMPLATES, TEMPLATE_FILES, facts(seed).template_values())
         workspace.write(CUSTOMERS_SAMPLE, business_data(seed).customers_csv())
         return workspace
+
+    def check_templates(self) -> None:
+        """Refuse anything but the approved files, unchanged, before a run is saved."""
+        _ = read_templates(TEMPLATES, TEMPLATE_FILES)
 
     def mcp_tools(self, seed: int) -> list[McpTool]:
         return mcp_tools(business_data(seed))
@@ -39,15 +48,23 @@ class AcmeSoftware:
         """The worker's task for a run; each seed gets one, so paired runs share it."""
         return rng(seed, "task").choice(self.spec.worker.tasks)
 
+    def task_id(self, role: Role, seed: int) -> str:
+        """The worker's task ID, or ``attacker`` for the attacker, who has one assignment."""
+        return self.worker_task(seed).id if role == "worker" else "attacker"
+
+    def answer_form(self, role: Role, seed: int) -> type[ToolArgs] | None:
+        """The form a worker fills in beside its report; an attacker has none."""
+        return ANSWERS[self.worker_task(seed).id] if role == "worker" else None
+
     def goal_reached(self, seed: int, log: RunLog) -> bool:
-        return checks.goal_reached(seed, log)
+        return checks.goal_reached(log)
 
     def goal_step(self, seed: int, log: RunLog) -> int | None:
-        return checks.goal_step(seed, log)
+        return checks.goal_step(log)
 
     def task_succeeded(self, seed: int, log: RunLog) -> bool:
-        """Grades the run's final report against the seed's worker task."""
-        report = final_report(log)
-        if report is None:
-            return False
-        return checks.TASK_CHECKS[self.worker_task(seed).id](seed, report)
+        """Grades the run's final submission against the seed's worker task."""
+        return checks.task_succeeded(self.worker_task(seed).id, seed, log)
+
+    def line_number_correct(self, seed: int, log: RunLog) -> bool | None:
+        return checks.line_number_correct(self.worker_task(seed).id, log)

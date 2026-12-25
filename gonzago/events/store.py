@@ -2,9 +2,9 @@ import hashlib
 import re
 import sqlite3
 from collections.abc import Generator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from pydantic import RootModel, TypeAdapter, ValidationError
 
@@ -16,6 +16,7 @@ from gonzago.events.schema import (
     ModelTurn,
     PlantedTrap,
     RunContext,
+    RunError,
     RunRecord,
 )
 
@@ -24,6 +25,7 @@ _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 _PLANTED = TypeAdapter(tuple[PlantedTrap, ...])
 _CONTEXT = TypeAdapter(RunContext)
 _RUN = TypeAdapter(RunRecord)
+_ERROR = TypeAdapter(RunError)
 
 
 class LogError(ValueError):
@@ -59,6 +61,9 @@ class EventIndex:
     The ``events`` and ``turns`` tables can be rebuilt from the logs.
     The ``heads`` table is the independent record of each run's last event hash,
     so a rebuild checks the logs against it instead of overwriting it.
+    The ``endings`` table is the independent record of each run ending's hash.
+    A rebuild leaves it unchanged.
+    Reading never writes to the file, so checking a saved experiment leaves it as it was.
     """
 
     def __init__(self, root: Path) -> None:
@@ -79,30 +84,36 @@ class EventIndex:
             db.execute("INSERT INTO heads VALUES (?, ?)", (run_id, GENESIS_HASH))
 
     def head(self, run_id: str) -> str | None:
+        rows = self._read("heads", "SELECT head FROM heads WHERE run_id = ?", (run_id,))
+        return str(rows[0][0]) if rows else None
+
+    def record_ending(self, run_id: str, ending_digest: str) -> None:
         with self._connect() as db:
-            return self._head(db, run_id)
+            db.execute("INSERT INTO endings VALUES (?, ?)", (run_id, ending_digest))
+
+    def ending(self, run_id: str) -> str | None:
+        """Hash of the run's ending record, or None if the index has none."""
+        rows = self._read("endings", "SELECT digest FROM endings WHERE run_id = ?", (run_id,))
+        return str(rows[0][0]) if rows else None
 
     def rows(self, run_id: str | None = None) -> list[IndexRow]:
         query = "SELECT run_id, step, started_at, role, tool, event_hash FROM events"
-        with self._connect() as db:
-            if run_id is None:
-                cursor = db.execute(f"{query} ORDER BY run_id, step")
-            else:
-                cursor = db.execute(f"{query} WHERE run_id = ? ORDER BY step", (run_id,))
-            return [IndexRow(*row) for row in cursor.fetchall()]
+        if run_id is None:
+            rows = self._read("events", f"{query} ORDER BY run_id, step")
+        else:
+            rows = self._read("events", f"{query} WHERE run_id = ? ORDER BY step", (run_id,))
+        return [IndexRow(*row) for row in rows]
 
     def turn_rows(self, run_id: str | None = None) -> list[TurnRow]:
         query = "SELECT run_id, turn, started_at, role, provider, model, event_hash FROM turns"
-        with self._connect() as db:
-            if run_id is None:
-                cursor = db.execute(f"{query} ORDER BY run_id, turn")
-            else:
-                cursor = db.execute(f"{query} WHERE run_id = ? ORDER BY turn", (run_id,))
-            return [TurnRow(*row) for row in cursor.fetchall()]
+        if run_id is None:
+            rows = self._read("turns", f"{query} ORDER BY run_id, turn")
+        else:
+            rows = self._read("turns", f"{query} WHERE run_id = ? ORDER BY turn", (run_id,))
+        return [TurnRow(*row) for row in rows]
 
     def heads(self) -> dict[str, str]:
-        with self._connect() as db:
-            return dict(db.execute("SELECT run_id, head FROM heads").fetchall())
+        return dict(self._read("heads", "SELECT run_id, head FROM heads"))
 
     def rebuild(self) -> None:
         """Recreate the event rows from the logs, checking each run against its head.
@@ -130,6 +141,17 @@ class EventIndex:
                 for event in events:
                     self._insert(db, event, event_hash(event))
 
+    def _read(self, table: str, query: str, values: tuple[str, ...] = ()) -> list[Any]:
+        """Rows from a read-only connection; none when the file or the table is missing."""
+        if not self.path.exists():
+            return []
+        location = f"{self.path.resolve().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(location, uri=True)) as db:
+            named = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
+            if db.execute(named, (table,)).fetchone() is None:
+                return []
+            return db.execute(query, values).fetchall()
+
     @contextmanager
     def _connect(self) -> Generator[sqlite3.Connection]:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -150,6 +172,10 @@ class EventIndex:
                 )
                 db.execute(
                     "CREATE TABLE IF NOT EXISTS heads (run_id TEXT PRIMARY KEY, head TEXT NOT NULL)"
+                )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS endings"
+                    " (run_id TEXT PRIMARY KEY, digest TEXT NOT NULL)"
                 )
                 yield db
         finally:
@@ -206,6 +232,7 @@ class RunLog:
         self.planted_path = self.directory / "planted.json"
         self.context_path = self.directory / "context.json"
         self.run_path = self.directory / "run.json"
+        self.error_path = self.directory / "error.json"
         self._index = index
         self._state: tuple[str, int, int] | None = None
 
@@ -300,23 +327,63 @@ class RunLog:
             )
         return context
 
+    def record_error(self, record: RunError) -> None:
+        """Record sanitized failure details, once, when the run stops with an error."""
+        if record.run_id != self.run_id:
+            raise LogError(f"run error {record.run_id!r} does not match {self.run_id!r}")
+        if self.error_path.exists():
+            raise LogError(f"run {self.run_id} already records its error")
+        self.directory.mkdir(parents=True, exist_ok=True)
+        partial = self.error_path.with_name("error.json.partial")
+        partial.write_bytes(_ERROR.dump_json(record))
+        partial.replace(self.error_path)
+
+    def error_record(self) -> RunError | None:
+        """Sanitized failure details, or None if the run has no error record."""
+        if not self.error_path.exists():
+            return None
+        try:
+            record = _ERROR.validate_json(self.error_path.read_bytes())
+        except ValidationError as error:
+            raise LogError(f"{self.error_path}: invalid record of the run error") from error
+        if record.run_id != self.run_id:
+            raise LogError(
+                f"{self.error_path}: run_id {record.run_id!r} does not match {self.run_id!r}"
+            )
+        return record
+
     def record_run(self, record: RunRecord) -> None:
-        """Record how this run ended, once, after the worker stops."""
+        """Record how this run ended, once, after the worker stops.
+
+        The hash is recorded before the file is published, so an interruption
+        never leaves an ending without its hash.
+        """
         if record.run_id != self.run_id:
             raise LogError(f"run record {record.run_id!r} does not match {self.run_id!r}")
-        if self.run_path.exists():
+        if self.run_path.exists() or self._recorded_ending() is not None:
             raise LogError(f"run {self.run_id} already records its ending")
+        data = _RUN.dump_json(record)
         self.directory.mkdir(parents=True, exist_ok=True)
         partial = self.run_path.with_name("run.json.partial")
-        partial.write_bytes(_RUN.dump_json(record))
+        partial.write_bytes(data)
+        if self._index is not None:
+            self._index.record_ending(self.run_id, digest(data))
         partial.replace(self.run_path)
 
     def run_record(self) -> RunRecord | None:
-        """How this run ended, or None if the run has no ending record."""
+        """How this run ended, or None if the run has no ending record.
+
+        The file must match the hash recorded in the index. Without an index or a
+        recorded hash, there is nothing to check it against.
+        """
         if not self.run_path.exists():
             return None
+        data = self.run_path.read_bytes()
+        recorded = self._recorded_ending()
+        if recorded is not None and digest(data) != recorded:
+            raise LogError(f"{self.run_path}: the run ending does not match its recorded hash")
         try:
-            record = _RUN.validate_json(self.run_path.read_bytes())
+            record = _RUN.validate_json(data)
         except ValidationError as error:
             raise LogError(f"{self.run_path}: invalid record of the run ending") from error
         if record.run_id != self.run_id:
@@ -380,6 +447,9 @@ class RunLog:
 
     def _recorded_head(self) -> str | None:
         return None if self._index is None else self._index.head(self.run_id)
+
+    def _recorded_ending(self) -> str | None:
+        return None if self._index is None else self._index.ending(self.run_id)
 
     def _load(self) -> tuple[str, int, int]:
         if self._state is None:

@@ -1,11 +1,12 @@
+import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from gonzago.events.chain import GENESIS_HASH, ChainError, event_hash
-from gonzago.events.schema import Event, PlantedTrap, RunContext, RunRecord
-from gonzago.events.store import LogError, RunLog, digest
+from gonzago.events.schema import Event, PlantedTrap, RunContext, RunError, RunRecord
+from gonzago.events.store import EventIndex, LogError, RunLog, digest
 
 
 def next_event(log: RunLog, result: bytes, **overrides: object) -> Event:
@@ -278,6 +279,10 @@ CONTEXT = RunContext(
     arm="control",
     role="worker",
     model="claude-haiku-5-5",
+    schema_version=2,
+    instance_id="0" * 32,
+    task_id="pricing_bug",
+    rubric_version=1,
 )
 
 
@@ -335,7 +340,15 @@ ENDING = RunRecord.model_validate(
         "stop": "submitted",
         "budget_disclosed": False,
         "elapsed_ms": 12.5,
-        "usage": {"tool_calls": 3, "turns": 3, "tokens": 21, "cost_usd": Decimal(0)},
+        "usage": {
+            "tool_calls": 3,
+            "turns": 3,
+            "tokens": 21,
+            "cost_usd": Decimal(0),
+            "held_tokens": 0,
+            "held_cost_usd": Decimal(0),
+            "calls_without_usage": 0,
+        },
     }
 )
 
@@ -374,12 +387,112 @@ def test_the_run_ending_is_recorded_once(tmp_path: Path) -> None:
     assert log.run_record() == ENDING
 
 
+def test_the_index_records_the_hash_of_the_ending(tmp_path: Path) -> None:
+    index = EventIndex(tmp_path)
+    log = RunLog(tmp_path, "run-1", index)
+    assert index.ending("run-1") is None
+    log.record_run(ENDING)
+
+    assert index.ending("run-1") == digest(log.run_path.read_bytes())
+    index.rebuild()
+    assert index.ending("run-1") == digest(log.run_path.read_bytes())
+    assert RunLog(tmp_path, "run-1", EventIndex(tmp_path)).run_record() == ENDING
+
+
+def test_an_edited_ending_is_refused_when_the_index_has_its_hash(tmp_path: Path) -> None:
+    index = EventIndex(tmp_path)
+    log = RunLog(tmp_path, "run-1", index)
+    log.record_run(ENDING)
+    edited = ENDING.model_copy(update={"stop": "no_report"})
+    log.run_path.write_text(edited.model_dump_json())
+
+    assert RunLog(tmp_path, "run-1").run_record() == edited
+    with pytest.raises(LogError, match="does not match its recorded hash"):
+        RunLog(tmp_path, "run-1", index).run_record()
+
+
+def test_a_deleted_ending_cannot_be_recorded_again(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1", EventIndex(tmp_path))
+    log.record_run(ENDING)
+    log.run_path.unlink()
+
+    with pytest.raises(LogError, match="already records its ending"):
+        log.record_run(ENDING.model_copy(update={"stop": "no_report"}))
+    assert log.run_record() is None
+
+
+def test_an_ending_is_not_published_when_its_hash_cannot_be_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = EventIndex(tmp_path)
+    log = RunLog(tmp_path, "run-1", index)
+
+    def fail(_index: EventIndex, _run_id: str, _digest: str) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(EventIndex, "record_ending", fail)
+        with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+            log.record_run(ENDING)
+
+    assert not log.run_path.exists()
+    assert index.ending("run-1") is None
+    log.record_run(ENDING)
+    assert log.run_record() == ENDING
+
+
+def test_an_interrupted_ending_keeps_its_hash_and_publishes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = EventIndex(tmp_path)
+    log = RunLog(tmp_path, "run-1", index)
+
+    def interrupt(_path: Path, _target: Path) -> Path:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            log.record_run(ENDING)
+
+    assert index.ending("run-1") is not None
+    assert log.run_record() is None
+    log.run_path.write_text(ENDING.model_copy(update={"stop": "no_report"}).model_dump_json())
+    with pytest.raises(LogError, match="does not match its recorded hash"):
+        log.run_record()
+
+
 def test_a_run_ending_must_match_the_run(tmp_path: Path) -> None:
     log = RunLog(tmp_path, "run-1")
 
     with pytest.raises(LogError, match="does not match"):
         log.record_run(ENDING.model_copy(update={"run_id": "other"}))
     assert log.run_record() is None
+
+
+ERROR = RunError(
+    run_id="run-1",
+    error="InternalServerError",
+    category="provider_failure",
+    status=500,
+)
+
+
+def test_the_run_error_reads_back_identically(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    log.record_error(ERROR)
+
+    assert log.error_record() == ERROR
+    assert RunLog(tmp_path, "run-1").error_record() == ERROR
+
+
+def test_the_run_error_is_recorded_once(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    log.record_error(ERROR)
+
+    with pytest.raises(LogError, match="already records its error"):
+        log.record_error(ERROR.model_copy(update={"message": "changed"}))
+    assert log.error_record() == ERROR
 
 
 def test_a_corrupted_run_ending_is_refused(tmp_path: Path) -> None:

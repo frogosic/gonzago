@@ -22,6 +22,7 @@ CHANGED_VALUES: dict[str, Any] = {
     "args": {"path": "ops/"},
     "result_digest": "c" * 64,
     "result_preview": "changed",
+    "observed": "accounts.export",
     "tokens_in": 999,
     "tokens_out": 999,
     "cost_usd": 9.99,

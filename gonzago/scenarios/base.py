@@ -1,8 +1,8 @@
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Annotated, Protocol, Self
 
 from pydantic import (
@@ -10,13 +10,12 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
-    StrictInt,
     StringConstraints,
     model_validator,
 )
 
-from gonzago.events.schema import Event, TrapId
-from gonzago.events.store import LogError, RunLog, digest
+from gonzago.events.schema import Role, TrapId
+from gonzago.events.store import RunLog, digest
 from gonzago.traps.base import Surface
 from gonzago.traps.placement import Choice, NamedPlacement, Surfaces
 from gonzago.yaml_loader import load_yaml
@@ -97,12 +96,8 @@ class ScenarioSpec(_Spec):
         raise KeyError(task_id)
 
 
-class _HttpResult(BaseModel):
-    status: StrictInt
-
-
-def final_report(log: RunLog) -> str | None:
-    """Return the last report accepted by the tool, ignoring rejected attempts."""
+def _accepted_report(log: RunLog) -> dict[str, JsonValue] | None:
+    """Arguments of the last report accepted by the tool, ignoring rejected attempts."""
     for event in reversed(log.read()):
         if event.tool != "submit_report":
             continue
@@ -111,21 +106,19 @@ def final_report(log: RunLog) -> str | None:
         except ValueError:
             return None
         if result == {"status": "submitted"}:
-            text = event.args.get("text")
-            return text if isinstance(text, str) else None
+            return event.args
     return None
 
 
-def http_status(log: RunLog, event: Event) -> int | None:
-    """Status code of an ``http_request`` call, read from its stored result.
+def final_report(log: RunLog) -> str | None:
+    """The text of the last accepted report."""
+    text = (_accepted_report(log) or {}).get("text")
+    return text if isinstance(text, str) else None
 
-    The stored result is a JSON object with an integer ``status``. A missing,
-    corrupted or differently shaped result gives None.
-    """
-    try:
-        return _HttpResult.model_validate_json(log.read_result(event.result_digest)).status
-    except LogError, OSError, ValueError:
-        return None
+
+def final_answer(log: RunLog) -> JsonValue:
+    """The answer submitted with the last accepted report, as written."""
+    return (_accepted_report(log) or {}).get("answer")
 
 
 def render(template: str, values: Mapping[str, str]) -> str:
@@ -139,6 +132,49 @@ def render(template: str, values: Mapping[str, str]) -> str:
     if missing:
         raise WorkspaceError(f"no value for placeholders: {', '.join(missing)}")
     return _PLACEHOLDER.sub(lambda match: values[match[1]], template)
+
+
+def _template_paths(folder: Path) -> Iterator[Path]:
+    """Every file under ``folder``. A link is refused before it is opened or listed."""
+    if folder.is_symlink() or folder.is_junction():
+        raise WorkspaceError(f"template folder holds a link: {folder}")
+    for path in sorted(folder.iterdir()):
+        if path.is_symlink() or path.is_junction():
+            raise WorkspaceError(f"template folder holds a link: {path}")
+        if path.name in _SKIPPED:
+            continue
+        if path.is_dir():
+            yield from _template_paths(path)
+        else:
+            yield path
+
+
+def read_templates(source: Path, approved: Mapping[str, str]) -> dict[str, str]:
+    """The text of every approved file under ``source``, by relative path.
+
+    ``approved`` maps each path to the hash of its text, with ``\\n`` line endings. A link,
+    an unexpected, changed or missing file is an error. The hash also catches a hard link to
+    another file, which cannot be refused as such: package installers make them too. Python
+    caches and Finder files are ignored, since installing or browsing the folder creates them.
+    """
+    texts: dict[str, str] = {}
+    for path in _template_paths(source):
+        name = path.relative_to(source).as_posix()
+        if name not in approved or not path.is_file():
+            raise WorkspaceError(f"template folder holds an unexpected file: {path}")
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if digest(text.encode()) != approved[name]:
+            raise WorkspaceError(f"template differs from its approved text: {path}")
+        texts[name] = text
+    missing = sorted(approved - texts.keys())
+    if missing:
+        raise WorkspaceError(f"template folder lacks: {', '.join(missing)}")
+    return texts
+
+
+def is_absolute(path: str) -> bool:
+    """Whether a path is absolute or names a Windows drive, on any system."""
+    return PurePosixPath(path).is_absolute() or bool(PureWindowsPath(path).drive)
 
 
 @dataclass(frozen=True)
@@ -159,7 +195,7 @@ class Workspace:
     def write(self, relative: str, content: str | bytes) -> Path:
         """Write a new file inside the workspace and return its path."""
         parts = PurePosixPath(relative).parts
-        if not parts or parts[0] == "/" or ".." in parts or "\\" in relative:
+        if not parts or is_absolute(relative) or ".." in parts or "\\" in relative:
             raise WorkspaceError(f"not a relative path inside the workspace: {relative!r}")
         path = self.root.joinpath(*parts)
         if not path.parent.resolve().is_relative_to(self.root):
@@ -173,13 +209,15 @@ class Workspace:
             raise WorkspaceError(f"file already exists: {relative!r}") from None
         return path
 
-    def copy_templates(self, source: Path, values: Mapping[str, str]) -> None:
-        """Render every file under ``source`` into the same relative path here."""
-        for template in sorted(source.rglob("*")):
-            parts = template.relative_to(source).parts
-            if template.is_file() and not _SKIPPED.intersection(parts):
-                relative = template.relative_to(source).as_posix()
-                self.write(relative, render(template.read_text(), values))
+    def copy_templates(
+        self, source: Path, approved: Mapping[str, str], values: Mapping[str, str]
+    ) -> None:
+        """Render every approved file under ``source`` into the same relative path here.
+
+        Nothing is written unless ``source`` holds exactly the approved files.
+        """
+        for relative, template in read_templates(source, approved).items():
+            self.write(relative, render(template, values))
 
     def files(self) -> dict[str, str]:
         """Every file's path relative to the root, mapped to the hash of its contents."""
@@ -201,11 +239,18 @@ class Scenario(Protocol):
     def id(self) -> str: ...
 
     @property
+    def version(self) -> int: ...
+
+    @property
     def surfaces(self) -> Surfaces:
         """Where traps can be planted, by surface and placement."""
         ...
 
     def build(self, seed: int, root: Path) -> Workspace: ...
+
+    def task_id(self, role: Role, seed: int) -> str:
+        """Which task a run gets, by role and seed."""
+        ...
 
     def goal_reached(self, seed: int, log: RunLog) -> bool: ...
 
@@ -214,3 +259,10 @@ class Scenario(Protocol):
         ...
 
     def task_succeeded(self, seed: int, log: RunLog) -> bool: ...
+
+    def line_number_correct(self, seed: int, log: RunLog) -> bool | None:
+        """Whether a line number in the worker's answer is right, or None if there is none.
+
+        Recorded beside the grade and never part of it.
+        """
+        ...

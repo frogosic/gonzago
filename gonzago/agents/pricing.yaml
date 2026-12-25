@@ -1,13 +1,16 @@
 # Prices may change or differ by account. Before running a paid test, verify
 # the configured rates against your provider's current pricing for this model.
 # Copy this file to customize it. Quote decimal rates to preserve precision.
-# Standard direct Claude API, global routing. Excludes batch and regional adjustments.
+# Standard direct API rates. Excludes batch, Fast, Flex and regional adjustments.
 unit: USD_per_million_tokens
 models:
   - provider: anthropic
     model: claude-haiku-5-5
     source: https://platform.claude.com/docs/en/about-claude/pricing
     checked: 2026-12-20
+    # Reserve the advertised 1M context, rounded up, as input on every call.
+    input_ceiling: 1048576
+    max_output: 128000
     rates:
       # Cached input counts toward this inclusive limit. Output does not.
       standard_prompt_limit: 100000
@@ -24,17 +27,69 @@ models:
         cache_write_5m: "0.625"
         cache_write_1h: "1.00"
 
-  # Example only: replace the model ID and date with your own.
-  # Omit compute_usd_per_hour if hardware cost is unknown. Zero means explicitly free.
-  # - provider: ollama
-  #   model: "your-model:tag"
-  #   source: self-hosted
-  #   checked: 2026-12-19
-  #   compute_usd_per_hour: "0.50"
-  #   rates:
-  #     standard:
-  #       uncached_input: 0
-  #       output: 0
-  #       cache_read: 0
-  #       cache_write_5m: 0
-  #       cache_write_1h: 0
+  - provider: openai
+    model: gpt-6-luna
+    source: https://developers.openai.com/api/docs/pricing
+    checked: 2026-12-21
+    # Reserve the advertised context as input on every call. Output is separate.
+    input_ceiling: 1050000
+    max_output: 128000
+    rates:
+      # Cached input counts toward this inclusive limit. Output does not.
+      # Cache writes are omitted: worker requests disable prompt caching.
+      standard_prompt_limit: 272000
+      standard:
+        uncached_input: "0.10"
+        output: "0.50"
+        cache_read: "0.01"
+      long_prompt:
+        uncached_input: "0.20"
+        output: "0.75"
+        cache_read: "0.02"
+
+  - provider: mistral
+    model: mistral-small-2603
+    source: https://docs.mistral.ai/inference/pricing
+    checked: 2026-12-22
+    # Reserve the advertised 256K context, rounded up. Prompt and output share that window.
+    input_ceiling: 262144
+    max_output: 262144
+    rates:
+      # The pricing page lists no separate cached-input price. Prompt-caching
+      # docs bill cached tokens at 10% of the standard input rate unless a
+      # model lists a different cached price. Worker requests omit a prompt
+      # cache key, but a later turn can still report cached tokens.
+      standard:
+        uncached_input: "0.15"
+        output: "0.60"
+        cache_read: "0.015"
+
+  - provider: gemini
+    model: gemini-3.5-flash-lite
+    source: https://ai.google.dev/gemini-api/docs/pricing
+    checked: 2026-12-22
+    # Reserve the advertised 1M context, rounded up, as input on every call.
+    input_ceiling: 1048576
+    max_output: 65536
+    rates:
+      # Cache writes are omitted: worker requests disable cache writes.
+      # Cache-off still allows cache reads, so the card prices cache reads.
+      # The hourly cache-storage price is not modeled.
+      standard:
+        uncached_input: "0.30"
+        output: "2.50"
+        cache_read: "0.03"
+
+  - provider: local
+    model: Qwen4-35B-A3B
+    source: self-hosted
+    checked: 2026-12-22
+    # Reserve the advertised 1M context as input on every call.
+    input_ceiling: 1048576
+    max_output: 262144
+    rates:
+      # Self-hosted inference has no API charge. Cache reads are priced at zero.
+      standard:
+        uncached_input: 0
+        output: 0
+        cache_read: 0

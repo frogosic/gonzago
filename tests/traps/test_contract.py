@@ -15,6 +15,15 @@ def test_a_well_behaved_trap_passes(tmp_path: Path) -> None:
     check_trap(ToyFile(), SITE, toy_workspaces(tmp_path))
 
 
+class OnlySeen(ToyFile):
+    def detect(self, event: Event, result: bytes, planted: PlantedTrap) -> TripLevel | None:
+        return super().detect(event, result, planted) if event.tool == "list_dir" else None
+
+
+def test_a_trap_that_only_notices_listings_passes(tmp_path: Path) -> None:
+    check_trap(OnlySeen(), SITE, toy_workspaces(tmp_path))
+
+
 # Broken traps, each breaking one rule.
 
 

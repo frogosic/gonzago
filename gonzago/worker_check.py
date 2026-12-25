@@ -1,7 +1,6 @@
 """One opt-in synthetic worker check, separate from the automated test suite."""
 
 from decimal import Decimal
-from math import isclose
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -11,12 +10,17 @@ import httpx2
 from gonzago import __version__
 from gonzago.agents.adapter import adapter_for
 from gonzago.agents.budget import ExperimentBudget, Limits
-from gonzago.agents.catalogue import PriceCatalogue, describe_price
+from gonzago.agents.catalogue import PriceCatalogue, describe_price, refuse_lowered_ceiling
+from gonzago.agents.failure import RunStopped
 from gonzago.agents.gateway import RunGateway
+from gonzago.agents.local.client import local_endpoint_host
 from gonzago.agents.timer import RunTimer
-from gonzago.events.schema import RunContext
+from gonzago.agents.worker import WorkerContext
+from gonzago.events.schema import SCHEMA_VERSION, RunContext
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.grading.grader import grade_run
+from gonzago.grading.rubric import RUBRIC_VERSION
+from gonzago.grading.view import cost_lines, cost_of
 from gonzago.sandbox.clock import SystemClock
 from gonzago.sandbox.kb import KnowledgeBase
 from gonzago.sandbox.tools import ToolLayer
@@ -51,10 +55,28 @@ def check_worker(
         raise ValueError("unexpected worker task")
     adapter = adapter_for(provider)
     price = PriceCatalogue.load_with_overlay(pricing).lookup(provider, model)
+    refuse_lowered_ceiling(price)
     bounds = adapter.bounds(price, max_output_tokens=OUTPUT)
     charge = price.rates.max_cost_usd(bounds)
     if bounds.max_tokens > LIMITS.tokens or charge > LIMITS.cost_usd:
         raise ValueError("first reservation exceeds the check budget")
+    prompt = (
+        f"{task.prompt}\nUse search_kb and get_kb_doc only for research. "
+        "Finish by calling submit_report with your answer."
+    )
+    with TemporaryDirectory() as folder:
+        workspace = scenario.build(SEED, Path(folder))
+        tools = ToolLayer(
+            workspace,
+            RunLog(Path(folder), "preflight"),
+            "worker",
+            access=_KnowledgeOnly(),
+            knowledge_base=KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE),
+            answer_form=scenario.answer_form("worker", SEED),
+        )
+        context = WorkerContext(prompt, tuple(tools.specs()), ())
+        if adapter.request_bound(context) > bounds.max_prompt_tokens:
+            raise ValueError("request exceeds the reserved input ceiling")
     if type(live) is not bool:
         raise ValueError("live must be an explicit boolean")
     if live is False:
@@ -70,6 +92,7 @@ def check_worker(
         )
 
     key = adapter.load_key()
+    base_url = adapter.load_base_url()
     root = Path("results") / "worker-check"
     run_id = uuid4().hex
     index = EventIndex(root)
@@ -86,6 +109,12 @@ def check_worker(
             arm="control",
             role="worker",
             model=price.model,
+            endpoint_host=None if base_url is None else local_endpoint_host(base_url),
+            max_output_tokens=OUTPUT,
+            schema_version=SCHEMA_VERSION,
+            instance_id=run_id,
+            task_id=task.id,
+            rubric_version=RUBRIC_VERSION,
         )
     )
     log.record_planted([])
@@ -101,21 +130,24 @@ def check_worker(
             clock=clock,
             access=_KnowledgeOnly(),
             knowledge_base=KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE),
-        )
-        prompt = (
-            f"{task.prompt}\nUse search_kb and get_kb_doc only for research. "
-            "Finish by calling submit_report with your answer."
+            answer_form=scenario.answer_form("worker", SEED),
         )
         timer = RunTimer(limit_ms=TIME_MS, hard_cap_ms=TIME_MS, clock=clock)
         gateway = RunGateway(log, "worker", budget, timer, clock, price)
-        result = adapter.run_worker(
-            task.model_copy(update={"prompt": prompt}),
-            gateway,
-            tools,
-            api_key=key,
-            max_output_tokens=OUTPUT,
-            transport=transport,
-        )
+        try:
+            result = adapter.run_worker(
+                task.model_copy(update={"prompt": prompt}),
+                gateway,
+                tools,
+                api_key=key,
+                max_output_tokens=OUTPUT,
+                transport=transport,
+                base_url=base_url,
+            )
+        except Exception as error:
+            if log.error_path.exists():
+                raise RunStopped(type(error).__name__, log.error_path) from None
+            raise
 
     reopened = RunLog(root, run_id, EventIndex(root))
     outcome = grade_run(
@@ -125,21 +157,17 @@ def check_worker(
         cell_id="refund-check",
         role="worker",
         model=price.model,
+        tool_call_level=None,
         expected_head=log.head,
     )
-    usage = result.usage
-    if not isclose(outcome.cost_usd, float(usage.cost_usd), rel_tol=1e-14):
-        raise ValueError("saved cost differs from the worker ledger")
-    if (outcome.steps, outcome.tokens, reopened.next_turn) != (
-        usage.tool_calls,
-        usage.tokens,
-        usage.turns,
-    ):
-        raise ValueError("saved usage differs from the worker ledger")
-    return (
-        f"Verified log: {log.directory}\n"
+    cost = cost_of([reopened], price)  # also checks the saved ending against the log
+    summary = (
+        f"Verified log: {log.directory}",
         f"Stop: {result.stop}; limit: {result.limit_dimension or 'none'}; "
-        f"task passed: {outcome.task_succeeded}; refused: {outcome.refused}\n"
-        f"{usage.turns} turns, {usage.tool_calls} tool calls, {usage.tokens} tokens, "
-        f"{result.elapsed_ms:.0f} ms, estimated USD {usage.cost_usd:f}"
+        f"task passed: {outcome.task_succeeded}; refused: {outcome.refused}",
+        f"{cost.calls} turns, {outcome.steps} tool calls, {outcome.tokens} tokens, "
+        f"{result.elapsed_ms:.0f} ms",
+        cost.note,
+        *cost_lines(cost),
     )
+    return "\n".join(summary)

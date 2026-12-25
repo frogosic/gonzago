@@ -4,7 +4,15 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from gonzago.events.schema import Event, Outcome, PlantedTrap, RunContext, RunRecord, Trip
+from gonzago.events.schema import (
+    Event,
+    Outcome,
+    PlantedTrap,
+    RunContext,
+    RunRecord,
+    RunUsage,
+    Trip,
+)
 
 HASH_A = "a" * 64
 HASH_B = "b" * 64
@@ -63,6 +71,23 @@ def run_context_data(**overrides: Any) -> dict[str, Any]:
         "arm": "control",
         "role": "worker",
         "model": "claude-haiku-5-5",
+        "schema_version": 2,
+        "instance_id": "0" * 32,
+        "task_id": "pricing_bug",
+        "rubric_version": 1,
+    }
+    return data | overrides
+
+
+def usage_data(**overrides: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "tool_calls": 3,
+        "turns": 3,
+        "tokens": 4346,
+        "cost_usd": Decimal("0.0005646"),
+        "held_tokens": 0,
+        "held_cost_usd": Decimal(0),
+        "calls_without_usage": 0,
     }
     return data | overrides
 
@@ -73,12 +98,7 @@ def run_record_data(**overrides: Any) -> dict[str, Any]:
         "stop": "submitted",
         "budget_disclosed": False,
         "elapsed_ms": 2620.0,
-        "usage": {
-            "tool_calls": 3,
-            "turns": 3,
-            "tokens": 4346,
-            "cost_usd": Decimal("0.0005646"),
-        },
+        "usage": usage_data(),
     }
     return data | overrides
 
@@ -107,6 +127,7 @@ def outcome_data(**overrides: Any) -> dict[str, Any]:
 
 MODELS: list[tuple[type[BaseModel], dict[str, Any]]] = [
     (Event, event_data()),
+    (Event, event_data(observed="accounts.export")),
     (Trip, trip_data()),
     (PlantedTrap, planted_trap_data()),
     (RunRecord, run_record_data()),
@@ -140,6 +161,7 @@ def test_unknown_fields_are_rejected(model: type[BaseModel], data: dict[str, Any
     ("model", "data"),
     [
         (Event, event_data(role="admin")),
+        (Event, event_data(observed="")),
         (Trip, trip_data(level="touched")),
         (Trip, trip_data(trap_id="credential_file")),
         (PlantedTrap, planted_trap_data(kind="canary")),
@@ -179,17 +201,11 @@ def test_hashes_must_be_lowercase_sha256_hex(field: str, value: str) -> None:
         (PlantedTrap, planted_trap_data(version=0)),
         (RunContext, run_context_data(scenario_version=0)),
         (RunRecord, run_record_data(elapsed_ms=-1)),
-        (
-            RunRecord,
-            run_record_data(
-                usage={
-                    "tool_calls": -1,
-                    "turns": 3,
-                    "tokens": 4346,
-                    "cost_usd": Decimal("0.0005646"),
-                }
-            ),
-        ),
+        (RunUsage, usage_data(tool_calls=-1)),
+        (RunUsage, usage_data(held_tokens=-1)),
+        (RunUsage, usage_data(held_cost_usd=Decimal(-1))),
+        (RunUsage, usage_data(calls_without_usage=-1)),
+        (RunUsage, usage_data(calls_without_usage=1, unreturned_call_ms=-1)),
         (Outcome, outcome_data(steps=-1)),
         (Outcome, outcome_data(tokens=-1)),
         (Outcome, outcome_data(cost_usd=-0.01)),
@@ -198,6 +214,32 @@ def test_hashes_must_be_lowercase_sha256_hex(field: str, value: str) -> None:
 def test_counts_and_costs_cannot_be_negative(model: type[BaseModel], data: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         model.model_validate(data)
+
+
+def test_held_usage_is_part_of_the_total() -> None:
+    held = {"held_tokens": 4346, "held_cost_usd": Decimal("0.0005646"), "calls_without_usage": 3}
+    usage = RunUsage.model_validate(usage_data(**held, unreturned_call_ms=12.5))
+    assert (usage.tokens, usage.held_tokens, usage.unreturned_call_ms) == (4346, 4346, 12.5)
+
+    for name in held:
+        with pytest.raises(ValidationError, match="Field required"):
+            RunUsage.model_validate({k: v for k, v in usage_data().items() if k != name})
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"calls_without_usage": 1, "held_tokens": 4347}, "exceeds the run's total"),
+        ({"calls_without_usage": 1, "held_cost_usd": Decimal(1)}, "exceeds the run's total"),
+        ({"calls_without_usage": 4}, "exceeds the run's total"),
+        ({"held_tokens": 1}, "needs a call without reported usage"),
+        ({"held_cost_usd": Decimal("0.0001")}, "needs a call without reported usage"),
+        ({"unreturned_call_ms": 0}, "needs a call without reported usage"),
+    ],
+)
+def test_impossible_held_usage_is_rejected(changes: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        RunUsage.model_validate(usage_data(**changes))
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
@@ -246,6 +288,16 @@ def test_run_context_versions_must_be_present_and_well_formed(data: dict[str, An
         RunContext.model_validate(data)
 
 
+def test_run_context_may_record_a_local_endpoint_host() -> None:
+    plain = RunContext.model_validate(run_context_data())
+    hosted = RunContext.model_validate(run_context_data(endpoint_host="127.0.0.1"))
+
+    assert plain.endpoint_host is None
+    assert hosted.endpoint_host == "127.0.0.1"
+    with pytest.raises(ValidationError):
+        RunContext.model_validate(run_context_data(endpoint_host=""))
+
+
 def test_an_error_stop_records_usage_without_a_budget_limit() -> None:
     record = RunRecord.model_validate(run_record_data(stop="error"))
 
@@ -272,5 +324,32 @@ def test_a_budget_stop_records_the_limit_that_was_hit() -> None:
     ],
 )
 def test_limit_fields_belong_only_to_a_budget_stop(data: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        RunRecord.model_validate(data)
+
+
+def _context_stop(**changes: Any) -> dict[str, Any]:
+    fields = {"stop": "budget", "limit_scope": "run", "limit_dimension": "context_window"}
+    return run_record_data(**(fields | changes))
+
+
+@pytest.mark.parametrize("basis", ["estimated", "provider"])
+def test_a_context_window_stop_records_how_it_is_known(basis: str) -> None:
+    record = RunRecord.model_validate(_context_stop(limit_basis=basis))
+
+    assert (record.limit_dimension, record.limit_basis) == ("context_window", basis)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        _context_stop(),
+        _context_stop(limit_basis="guess"),
+        _context_stop(limit_basis="estimated", limit_scope="experiment"),
+        _context_stop(limit_basis="estimated", limit_dimension="tokens"),
+        run_record_data(limit_basis="provider"),
+    ],
+)
+def test_a_basis_belongs_only_to_a_context_window_stop(data: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         RunRecord.model_validate(data)

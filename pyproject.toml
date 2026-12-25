@@ -1,6 +1,6 @@
 [project]
 name = "gonzago"
-version = "0.1.0"
+version = "0.2.0"
 description = "Open-source benchmark for AI-agent deception: measures how often canaries catch attacker and hijacked agents, how often legitimate agents trip them by mistake, and whether they keep working across model releases."
 readme = "README.md"
 license = "Apache-2.0"
@@ -19,8 +19,12 @@ classifiers = [
 dependencies = [
     "anthropic>=2.23.0",
     "fastapi>=0.168.3",
+    "google-genai>=3.12.0",
+    "httpcore2>=2.18.1",
     "httpx>=0.29.0",
     "httpx2>=2.18.1",
+    "mistralai>=3.13.0",
+    "openai>=3.74.1",
     "pydantic>=2.14.4",
     "python-dotenv>=1.2.4",
     "pyyaml>=6.0.5",
@@ -62,11 +66,13 @@ venv = ".venv"
 
 [tool.pytest]
 testpaths = ["tests"]
+addopts = ["-n", "auto"]
 
 [dependency-groups]
 dev = [
     "pyright>=1.1.414",
     "pytest>=9.2.0",
+    "pytest-xdist>=3.9.0",
     "ruff>=0.17.7",
     "types-pyyaml>=6.0.12.20261217",
 ]
