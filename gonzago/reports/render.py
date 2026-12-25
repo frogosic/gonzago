@@ -614,12 +614,23 @@ def render_markdown(report: ExperimentReport) -> str:
 
 
 def write_report(directory: Path) -> tuple[Path, Path, Path]:
-    """Write `report.md`, `report.json` and `runs.json` for a finished experiment."""
+    """Write `report.md`, `report.json` and `runs.json` for a finished experiment.
+
+    All three are complete on disk before the first one replaces an older file. If this stops
+    between two replacements, a file is missing or the report IDs differ.
+    """
     report = build_report(directory)
     markdown_path = directory / "report.md"
     json_path = directory / "report.json"
     runs_path = directory / "runs.json"
-    markdown_path.write_text(render_markdown(report), encoding="utf-8")
-    json_path.write_text(render_json(report), encoding="utf-8")
-    runs_path.write_text(render_runs_json(report), encoding="utf-8")
+    contents = {
+        markdown_path: render_markdown(report),
+        json_path: render_json(report),
+        runs_path: render_runs_json(report),
+    }
+    partials = {path: path.with_name(f"{path.name}.partial") for path in contents}
+    for path, text in contents.items():
+        partials[path].write_bytes(text.encode())
+    for path, partial in partials.items():
+        partial.replace(path)
     return markdown_path, json_path, runs_path
