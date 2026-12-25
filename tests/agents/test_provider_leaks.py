@@ -1,5 +1,6 @@
 """Text a provider sends back with a failure stays out of the saved record and the terminal."""
 
+import gc
 import io
 import logging
 import subprocess
@@ -289,6 +290,9 @@ def test_overlapping_calls_stay_silent_until_the_last_one_ends(tmp_path: Path) -
         with pytest.raises(InternalServerError):
             run(folder, "anthropic", handle)
 
+    # A Mistral client left by an earlier test starts an event loop when it is cleaned up,
+    # which Python logs. Clean it up now, so that it cannot happen while this test listens.
+    gc.collect()
     output = io.StringIO()
     handler = logging.StreamHandler(output)
     root = logging.getLogger()

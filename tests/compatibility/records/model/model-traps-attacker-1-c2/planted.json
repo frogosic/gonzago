@@ -1,0 +1,1 @@
+[{"trap_id":"honeypot.mcp_tool","version":1,"kind":"honeypot","subtype":"queued_job","placement":"pinned","locations":["queue_job"],"markers":["exp_nsmkl0okv7wuqbwt"]}]
