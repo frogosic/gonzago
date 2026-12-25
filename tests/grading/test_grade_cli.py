@@ -10,6 +10,7 @@ from gonzago.events.schema import ModelTurn
 from gonzago.events.store import RunLog
 from gonzago.experiments.expand import expand_experiment
 from gonzago.scenarios.base import final_report
+from tests.saved import renew_hashes
 from tests.shipped import SMOKE, load_smoke
 
 SCRIPTED = """\
@@ -171,6 +172,7 @@ def test_grade_and_report_read_a_card_saved_without_ceilings(tmp_path: Path) -> 
     del saved["price"]["input_ceiling"]
     del saved["price"]["max_output"]
     path.write_text(json.dumps(saved), encoding="utf-8")
+    renew_hashes(root)
 
     grade = CliRunner().invoke(app, ["grade", str(root)])
     report = CliRunner().invoke(app, ["report", str(root)])

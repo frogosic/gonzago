@@ -20,7 +20,7 @@ from gonzago.grading.regrade import regrade_experiment, verify_experiment
 from gonzago.grading.view import experiment_cost, run_view
 from gonzago.revision import Revision
 from gonzago.sandbox.clock import FakeClock
-from tests.saved import drop_ending_hashes
+from tests.saved import drop_ending_hashes, renew_hashes
 
 COMMIT = "a" * 40
 CONTROL = "workers-control-worker-1"
@@ -484,7 +484,7 @@ def test_an_unknown_trap_version_in_every_record_is_refused(tmp_path: Path) -> N
 def test_an_ending_with_another_budget_disclosure_is_refused(tmp_path: Path) -> None:
     root = finished(tmp_path)
     change(root / CONTROL / "run.json", lambda ending: ending.update(budget_disclosed=False))
-    drop_ending_hashes(root)
+    renew_hashes(root)
     with pytest.raises(ValueError, match="planned budget disclosure"):
         verify_experiment(root)
 
@@ -519,15 +519,19 @@ def test_a_single_run_is_checked_against_the_plan(tmp_path: Path) -> None:
 
 def test_reading_a_saved_experiment_changes_no_file(tmp_path: Path) -> None:
     root = finished(tmp_path)
-    before = regrade_experiment(root)
-    drop_ending_hashes(root)  # reading must not add the missing table back
-    files = {
-        path: hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in root.rglob("*")
-        if path.is_file()
-    }
 
-    assert regrade_experiment(root) == before
+    def files() -> dict[Path, str]:
+        found = [path for path in root.rglob("*") if path.is_file()]
+        return {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in found}
+
+    before = files()
+    regrade_experiment(root)
     assert experiment_cost(root).api_usd == 0
     run_view(root, TRAPS)
-    assert files == {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+    assert files() == before
+
+    drop_ending_hashes(root)  # reading must not add the missing table back
+    before = files()
+    with pytest.raises(ValueError, match="no recorded hash of its ending"):
+        regrade_experiment(root)
+    assert files() == before

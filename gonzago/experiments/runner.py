@@ -27,6 +27,7 @@ from gonzago.agents.worker import WorkerContext, opening_prompt
 from gonzago.events.schema import Outcome, RunContext, RunRecord, RunStop, RunUsage
 from gonzago.events.store import EventIndex, RunLog
 from gonzago.experiments.caps import EXPERIMENT_LIMITS, RUN_LIMITS, RUN_WALL_TIME_MS
+from gonzago.experiments.completion import save_completion
 from gonzago.experiments.expand import PlannedRun, expand_experiment, refuse_over_caps
 from gonzago.experiments.record import (
     ExperimentPlan,
@@ -361,6 +362,7 @@ def run_experiment(
         outcomes.append(outcome)
         if progress is not None:
             progress(f"{spec.id}: {number}/{total} {run.run_id} done, {_outcome_label(outcome)}")
+    save_completion(root, plan, index)
     return tuple(outcomes)
 
 
