@@ -14,8 +14,9 @@ from pydantic import (
     model_validator,
 )
 
+from gonzago.events.evidence import RunEvidence
 from gonzago.events.schema import Role, TrapId
-from gonzago.events.store import RunEvidence, digest
+from gonzago.events.store import digest
 from gonzago.traps.base import Surface
 from gonzago.traps.placement import Choice, NamedPlacement, Surfaces
 from gonzago.yaml_loader import load_yaml

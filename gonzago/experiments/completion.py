@@ -9,8 +9,9 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from gonzago.events.index import EventIndex
 from gonzago.events.schema import SCHEMA_VERSION, InstanceId, Sha256Hex
-from gonzago.events.store import EventIndex, digest
+from gonzago.events.store import digest
 from gonzago.experiments.record import ExperimentPlan
 
 COMPLETION_FILE = "completion.json"

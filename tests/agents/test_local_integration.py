@@ -13,8 +13,9 @@ from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.gateway import RunGateway
 from gonzago.agents.local.worker import run_local_worker
 from gonzago.agents.timer import RunTimer
+from gonzago.events.index import EventIndex
 from gonzago.events.schema import Event, ModelTurn
-from gonzago.events.store import EventIndex, RunLog
+from gonzago.events.store import RunLog
 from gonzago.grading.grader import grade_run
 from gonzago.sandbox.clock import FakeClock
 from gonzago.sandbox.tools import ToolLayer

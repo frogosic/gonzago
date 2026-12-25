@@ -5,8 +5,9 @@ import pytest
 from pydantic import JsonValue
 
 from gonzago.agents.pricing import TokenUsage
+from gonzago.events.evidence import RunEvidence
 from gonzago.events.schema import Event, ModelContent, ModelTurn, Outcome, Trip
-from gonzago.events.store import RunEvidence, RunLog, digest
+from gonzago.events.store import RunLog, digest
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.compare import (

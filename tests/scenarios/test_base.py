@@ -6,8 +6,9 @@ import pytest
 import yaml
 from pydantic import JsonValue, ValidationError
 
+from gonzago.events.evidence import RunEvidence
 from gonzago.events.schema import Event, Role
-from gonzago.events.store import RunEvidence, RunLog, digest
+from gonzago.events.store import RunLog, digest
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import (
     Scenario,

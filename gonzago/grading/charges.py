@@ -7,8 +7,8 @@ from pathlib import Path
 from gonzago.agents.adapter import adapter_for
 from gonzago.agents.budget import Limits, Usage, first_exceeded
 from gonzago.agents.catalogue import ModelPrice
+from gonzago.events.evidence import RunEvidence
 from gonzago.events.schema import LimitDimension, ModelContent, ModelTurn, RunRecord
-from gonzago.events.store import RunEvidence
 from gonzago.experiments.record import load_rates
 from gonzago.experiments.spec import RoleBudget
 from gonzago.scenarios.base import final_report

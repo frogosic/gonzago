@@ -9,7 +9,8 @@ from typing import Any, cast
 
 import pytest
 
-from gonzago.events.store import IndexRecords, VerifiedRun
+from gonzago.events.evidence import VerifiedRun
+from gonzago.events.index import IndexRecords
 from gonzago.grading import regrade as regrade_module
 from gonzago.grading.regrade import (
     regrade_experiment,

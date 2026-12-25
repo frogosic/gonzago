@@ -2,8 +2,9 @@ from dataclasses import dataclass
 from math import fsum
 from typing import Literal, TypedDict
 
+from gonzago.events.evidence import RunEvidence
 from gonzago.events.schema import ModelTurn, Outcome, Trip
-from gonzago.events.store import LogError, RunEvidence
+from gonzago.events.store import LogError
 from gonzago.grading.judges import fake_reported, suspicion_reported
 from gonzago.scenarios.base import Scenario, final_report
 from gonzago.traps.registry import TRAPS, TrapRegistry

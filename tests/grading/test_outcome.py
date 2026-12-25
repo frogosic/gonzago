@@ -3,7 +3,8 @@ from pathlib import Path
 import pytest
 
 from gonzago.events.chain import ChainError
-from gonzago.events.store import LogError, RunEvidence, RunLog
+from gonzago.events.evidence import RunEvidence
+from gonzago.events.store import LogError, RunLog
 from gonzago.grading.grader import grade_run
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware

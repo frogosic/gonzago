@@ -5,15 +5,10 @@ from typing import NamedTuple
 
 from pydantic import TypeAdapter, ValidationError
 
+from gonzago.events.evidence import VerifiedRun, verified_run
+from gonzago.events.index import EventIndex, IndexRecords
 from gonzago.events.schema import ModelTurn, Outcome, PlantedTrap, RunContext, RunRecord
-from gonzago.events.store import (
-    EventIndex,
-    IndexRecords,
-    LogError,
-    VerifiedRun,
-    digest,
-    verified_run,
-)
+from gonzago.events.store import LogError, digest
 from gonzago.experiments.completion import (
     COMPLETION_FILE,
     SealedRun,

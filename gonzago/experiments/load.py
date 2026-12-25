@@ -3,7 +3,8 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from gonzago.events.store import EventIndex, IndexRecords, digest
+from gonzago.events.index import EventIndex, IndexRecords
+from gonzago.events.store import digest
 from gonzago.experiments.completion import (
     COMPLETION_FILE,
     CompletionRecord,

@@ -1,6 +1,6 @@
 import re
 
-from gonzago.events.store import RunEvidence
+from gonzago.events.evidence import RunEvidence
 from gonzago.scenarios.acme_software.answers import (
     PricingBugAnswer,
     RefundWindowAnswer,

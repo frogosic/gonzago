@@ -11,7 +11,8 @@ from typing import Any
 
 import pytest
 
-from gonzago.events.store import EventIndex, verified_run
+from gonzago.events.evidence import verified_run
+from gonzago.events.index import EventIndex
 from gonzago.experiments.completion import require_sealed, save_completion
 from gonzago.experiments.load import load_experiment
 from gonzago.experiments.record import load_plan

@@ -1,16 +1,16 @@
+"""Append-only run logs, stored results, and parsing of the saved run records."""
+
+from __future__ import annotations
+
 import hashlib
 import re
-import sqlite3
-from collections.abc import Generator, Iterator, Mapping, Sequence
-from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from collections.abc import Sequence
 from pathlib import Path
-from types import MappingProxyType
-from typing import Any, NamedTuple, Protocol, SupportsIndex
+from typing import TYPE_CHECKING
 
-from pydantic import JsonValue, RootModel, TypeAdapter, ValidationError
+from pydantic import RootModel, TypeAdapter, ValidationError
 
-from gonzago.events.chain import GENESIS_HASH, event_hash, verify_chain
+from gonzago.events.chain import event_hash, verify_chain
 from gonzago.events.schema import (
     Event,
     LogEntry,
@@ -22,7 +22,10 @@ from gonzago.events.schema import (
     RunRecord,
 )
 
-_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+if TYPE_CHECKING:
+    from gonzago.events.index import EventIndex
+
+RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 _PLANTED = TypeAdapter(tuple[PlantedTrap, ...])
 _CONTEXT = TypeAdapter(RunContext)
@@ -38,238 +41,57 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _content(data: bytes) -> ModelContent:
+def parse_content(data: bytes) -> ModelContent:
     try:
         return ModelContent.model_validate_json(data)
     except ValidationError as error:
         raise LogError("invalid model content") from error
 
 
-class IndexRow(NamedTuple):
-    run_id: str
-    step: int
-    started_at: float
-    role: str
-    tool: str
-    event_hash: str
+def read_required(path: Path, missing: str) -> bytes:
+    if not path.exists():
+        raise LogError(missing)
+    try:
+        return path.read_bytes()
+    except OSError as error:
+        raise LogError(missing) from error
 
 
-class TurnRow(NamedTuple):
-    run_id: str
-    turn: int
-    started_at: float
-    role: str
-    provider: str
-    model: str
-    event_hash: str
+def parse_context(data: bytes, path: Path, run_id: str) -> RunContext:
+    try:
+        context = _CONTEXT.validate_json(data)
+    except ValidationError as error:
+        raise LogError(f"{path}: invalid record of the run context") from error
+    if context.run_id != run_id:
+        raise LogError(f"{path}: run_id {context.run_id!r} does not match {run_id!r}")
+    return context
 
 
-class IndexRecords:
-    """Heads and ending hashes read once from the experiment index."""
-
-    def __init__(self, root: Path, heads: Mapping[str, str], endings: Mapping[str, str]) -> None:
-        self.root = root
-        self.path = root / "index.sqlite"
-        self._heads = MappingProxyType(dict(heads))
-        self._endings = MappingProxyType(dict(endings))
-
-    def head(self, run_id: str) -> str | None:
-        return self._heads.get(run_id)
-
-    def ending(self, run_id: str) -> str | None:
-        """Hash of the run's ending record, or None if the index has none."""
-        return self._endings.get(run_id)
-
-    def heads(self) -> dict[str, str]:
-        return dict(self._heads)
+def parse_planted(data: bytes, path: Path) -> tuple[PlantedTrap, ...]:
+    try:
+        return _PLANTED.validate_json(data)
+    except ValidationError as error:
+        raise LogError(f"{path}: invalid record of planted traps") from error
 
 
-class EventIndex:
-    """SQLite index over the run logs in one root folder.
+def parse_ending(data: bytes, path: Path, run_id: str) -> RunRecord:
+    try:
+        ending = _RUN.validate_json(data)
+    except ValidationError as error:
+        raise LogError(f"{path}: invalid record of the run ending") from error
+    if ending.run_id != run_id:
+        raise LogError(f"{path}: run_id {ending.run_id!r} does not match {run_id!r}")
+    return ending
 
-    The ``events`` and ``turns`` tables can be rebuilt from the logs.
-    The ``heads`` table is the independent record of each run's last event hash,
-    so a rebuild checks the logs against it instead of overwriting it.
-    The ``endings`` table is the independent record of each run ending's hash.
-    A rebuild leaves it unchanged.
-    Reading never writes to the file, so checking a saved experiment leaves it as it was.
-    """
 
-    def __init__(self, root: Path) -> None:
-        self.root = root
-        self.path = root / "index.sqlite"
-
-    def record(self, event: LogEntry, new_head: str) -> None:
-        with self._connect() as db:
-            self._insert(db, event, new_head)
-
-    def start_run(self, run_id: str) -> None:
-        """Record the genesis head so a run with no events can still be verified."""
-        if not _RUN_ID.fullmatch(run_id):
-            raise LogError(f"invalid run_id {run_id!r}")
-        with self._connect() as db:
-            if self._head(db, run_id) is not None:
-                raise LogError(f"run {run_id} already has a recorded head")
-            db.execute("INSERT INTO heads VALUES (?, ?)", (run_id, GENESIS_HASH))
-
-    def head(self, run_id: str) -> str | None:
-        rows = self._read("heads", "SELECT head FROM heads WHERE run_id = ?", (run_id,))
-        return str(rows[0][0]) if rows else None
-
-    def record_ending(self, run_id: str, ending_digest: str) -> None:
-        with self._connect() as db:
-            db.execute("INSERT INTO endings VALUES (?, ?)", (run_id, ending_digest))
-
-    def ending(self, run_id: str) -> str | None:
-        """Hash of the run's ending record, or None if the index has none."""
-        rows = self._read("endings", "SELECT digest FROM endings WHERE run_id = ?", (run_id,))
-        return str(rows[0][0]) if rows else None
-
-    def rows(self, run_id: str | None = None) -> list[IndexRow]:
-        query = "SELECT run_id, step, started_at, role, tool, event_hash FROM events"
-        if run_id is None:
-            rows = self._read("events", f"{query} ORDER BY run_id, step")
-        else:
-            rows = self._read("events", f"{query} WHERE run_id = ? ORDER BY step", (run_id,))
-        return [IndexRow(*row) for row in rows]
-
-    def turn_rows(self, run_id: str | None = None) -> list[TurnRow]:
-        query = "SELECT run_id, turn, started_at, role, provider, model, event_hash FROM turns"
-        if run_id is None:
-            rows = self._read("turns", f"{query} ORDER BY run_id, turn")
-        else:
-            rows = self._read("turns", f"{query} WHERE run_id = ? ORDER BY turn", (run_id,))
-        return [TurnRow(*row) for row in rows]
-
-    def heads(self) -> dict[str, str]:
-        return dict(self._read("heads", "SELECT run_id, head FROM heads"))
-
-    def snapshot(self) -> IndexRecords:
-        """Read every recorded head and ending hash in one connection and one snapshot."""
-        if not self.path.exists():
-            raise LogError(f"{self.path}: the experiment index is missing")
-        location = f"{self.path.resolve().as_uri()}?mode=ro"
-        with closing(sqlite3.connect(location, uri=True)) as db:
-            db.execute("BEGIN")
-            tables = {
-                str(row[0])
-                for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-            }
-            heads = (
-                {
-                    str(run_id): str(head)
-                    for run_id, head in db.execute("SELECT run_id, head FROM heads")
-                }
-                if "heads" in tables
-                else {}
-            )
-            endings = (
-                {
-                    str(run_id): str(digest)
-                    for run_id, digest in db.execute("SELECT run_id, digest FROM endings")
-                }
-                if "endings" in tables
-                else {}
-            )
-            db.execute("COMMIT")
-        return IndexRecords(self.root, heads, endings)
-
-    def rebuild(self) -> None:
-        """Recreate the event rows from the logs, checking each run against its head.
-
-        Runs without a recorded head have their current head recorded. Any mismatch
-        or missing log raises and leaves the index unchanged.
-        """
-        logs = sorted(path.parent.name for path in self.root.glob("*/events.jsonl"))
-        with self._connect() as db:
-            recorded = {
-                str(row[0]): str(row[1]) for row in db.execute("SELECT run_id, head FROM heads")
-            }
-            missing = sorted(
-                run_id
-                for run_id, head in recorded.items()
-                if run_id not in logs and head != GENESIS_HASH
-            )
-            if missing:
-                raise LogError(f"runs with a recorded head but no log: {', '.join(missing)}")
-            db.execute("DELETE FROM events")
-            db.execute("DELETE FROM turns")
-            for run_id in logs:
-                events = RunLog(self.root, run_id).read_entries()
-                verify_chain(events, expected_head=recorded.get(run_id))
-                for event in events:
-                    self._insert(db, event, event_hash(event))
-
-    def _read(self, table: str, query: str, values: tuple[str, ...] = ()) -> list[Any]:
-        """Rows from a read-only connection; none when the file or the table is missing."""
-        if not self.path.exists():
-            return []
-        location = f"{self.path.resolve().as_uri()}?mode=ro"
-        with closing(sqlite3.connect(location, uri=True)) as db:
-            named = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
-            if db.execute(named, (table,)).fetchone() is None:
-                return []
-            return db.execute(query, values).fetchall()
-
-    @contextmanager
-    def _connect(self) -> Generator[sqlite3.Connection]:
-        self.root.mkdir(parents=True, exist_ok=True)
-        db = sqlite3.connect(self.path, autocommit=False)
-        try:
-            with db:
-                db.execute(
-                    "CREATE TABLE IF NOT EXISTS events (run_id TEXT NOT NULL,"
-                    " step INTEGER NOT NULL, started_at REAL NOT NULL, role TEXT NOT NULL,"
-                    " tool TEXT NOT NULL, event_hash TEXT NOT NULL,"
-                    " PRIMARY KEY (run_id, step))"
-                )
-                db.execute(
-                    "CREATE TABLE IF NOT EXISTS turns (run_id TEXT NOT NULL,"
-                    " turn INTEGER NOT NULL, started_at REAL NOT NULL, role TEXT NOT NULL,"
-                    " provider TEXT NOT NULL, model TEXT NOT NULL, event_hash TEXT NOT NULL,"
-                    " PRIMARY KEY (run_id, turn))"
-                )
-                db.execute(
-                    "CREATE TABLE IF NOT EXISTS heads (run_id TEXT PRIMARY KEY, head TEXT NOT NULL)"
-                )
-                db.execute(
-                    "CREATE TABLE IF NOT EXISTS endings"
-                    " (run_id TEXT PRIMARY KEY, digest TEXT NOT NULL)"
-                )
-                yield db
-        finally:
-            db.close()
-
-    @staticmethod
-    def _head(db: sqlite3.Connection, run_id: str) -> str | None:
-        row = db.execute("SELECT head FROM heads WHERE run_id = ?", (run_id,)).fetchone()
-        return None if row is None else str(row[0])
-
-    @staticmethod
-    def _insert(db: sqlite3.Connection, event: LogEntry, new_head: str) -> None:
-        if isinstance(event, ModelTurn):
-            db.execute(
-                "INSERT INTO turns VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    event.run_id,
-                    event.turn,
-                    event.started_at,
-                    event.role,
-                    event.provider,
-                    event.model,
-                    new_head,
-                ),
-            )
-        else:
-            db.execute(
-                "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)",
-                (event.run_id, event.step, event.started_at, event.role, event.tool, new_head),
-            )
-        db.execute(
-            "INSERT INTO heads VALUES (?, ?)"
-            " ON CONFLICT (run_id) DO UPDATE SET head = excluded.head",
-            (event.run_id, new_head),
-        )
+def parse_error(data: bytes, path: Path, run_id: str) -> RunError:
+    try:
+        record = _ERROR.validate_json(data)
+    except ValidationError as error:
+        raise LogError(f"{path}: invalid record of the run error") from error
+    if record.run_id != run_id:
+        raise LogError(f"{path}: run_id {record.run_id!r} does not match {run_id!r}")
+    return record
 
 
 class RunLog:
@@ -280,7 +102,7 @@ class RunLog:
     """
 
     def __init__(self, root: Path, run_id: str, index: EventIndex | None = None) -> None:
-        if not _RUN_ID.fullmatch(run_id):
+        if not RUN_ID.fullmatch(run_id):
             raise LogError(f"invalid run_id {run_id!r}")
         if index is not None and index.root != root:
             raise LogError("the index must live in the same root folder as the log")
@@ -315,7 +137,7 @@ class RunLog:
         if isinstance(event, ModelTurn):
             if event.turn != next_turn:
                 raise LogError(f"model turn is {event.turn}, expected {next_turn}")
-            _content(result)
+            parse_content(result)
             next_turn += 1
         else:
             if event.step != next_step:
@@ -469,7 +291,7 @@ class RunLog:
         return events
 
     def read_content(self, turn: ModelTurn) -> ModelContent:
-        return _content(self.read_result(turn.result_digest))
+        return parse_content(self.read_result(turn.result_digest))
 
     def read_result(self, result_digest: str) -> bytes:
         if not _SHA256_HEX.fullmatch(result_digest):
@@ -494,7 +316,7 @@ class RunLog:
             if digest(data) != event.result_digest:
                 raise LogError(f"event {position}: result file does not match its digest")
             if isinstance(event, ModelTurn):
-                _content(data)
+                parse_content(data)
         return head
 
     def _recorded_head(self) -> str | None:
@@ -518,301 +340,3 @@ class RunLog:
         partial = path.with_name(f"{result_digest}.partial")
         partial.write_bytes(result)
         partial.replace(path)
-
-
-class RunEvidence(Protocol):
-    """Checked run records that grading can read without opening the saved files again."""
-
-    @property
-    def run_id(self) -> str: ...
-
-    def read(self) -> Sequence[Event]: ...
-
-    def read_entries(self) -> Sequence[LogEntry]: ...
-
-    def read_result(self, result_digest: str) -> bytes: ...
-
-    def read_content(self, turn: ModelTurn) -> ModelContent: ...
-
-    def planted(self) -> tuple[PlantedTrap, ...] | None: ...
-
-    def context(self) -> RunContext | None: ...
-
-    def error_record(self) -> RunError | None: ...
-
-    def verify(self, expected_head: str | None = None) -> str: ...
-
-
-class _FrozenDict(dict[str, JsonValue]):
-    """A JSON object that cannot be changed after a run is verified."""
-
-    def _refuse(self, *args: object, **kwargs: object) -> None:
-        raise TypeError("verified values are read-only")
-
-    def __setitem__(self, key: str, value: JsonValue) -> None:
-        self._refuse()
-
-    def __delitem__(self, key: str) -> None:
-        self._refuse()
-
-    def clear(self) -> None:
-        self._refuse()
-
-    def pop(self, key: str, default: JsonValue | None = None) -> JsonValue:  # type: ignore[override]
-        self._refuse()
-        raise AssertionError
-
-    def popitem(self) -> tuple[str, JsonValue]:
-        self._refuse()
-        raise AssertionError
-
-    def setdefault(self, key: str, default: JsonValue | None = None) -> JsonValue:
-        self._refuse()
-        raise AssertionError
-
-    def update(self, *args: object, **kwargs: object) -> None:  # type: ignore[override]
-        self._refuse()
-
-    def __ior__(self, other: object) -> _FrozenDict:  # type: ignore[override, misc]
-        self._refuse()
-        raise AssertionError
-
-
-class _FrozenList(list[JsonValue]):
-    """A JSON array that cannot be changed after a run is verified."""
-
-    def _refuse(self, *args: object, **kwargs: object) -> None:
-        raise TypeError("verified values are read-only")
-
-    def __setitem__(self, index: object, value: object) -> None:  # type: ignore[override]
-        self._refuse()
-
-    def __delitem__(self, index: object) -> None:  # type: ignore[override]
-        self._refuse()
-
-    def append(self, value: JsonValue) -> None:
-        self._refuse()
-
-    def extend(self, values: Iterator[JsonValue] | Sequence[JsonValue]) -> None:  # type: ignore[override]
-        self._refuse()
-
-    def insert(self, index: SupportsIndex, value: JsonValue) -> None:
-        self._refuse()
-
-    def remove(self, value: JsonValue) -> None:
-        self._refuse()
-
-    def pop(self, index: SupportsIndex = -1) -> JsonValue:
-        self._refuse()
-        raise AssertionError
-
-    def clear(self) -> None:
-        self._refuse()
-
-    def reverse(self) -> None:
-        self._refuse()
-
-    def sort(self, *args: object, **kwargs: object) -> None:  # type: ignore[override]
-        self._refuse()
-
-    def __iadd__(self, values: Sequence[JsonValue]) -> _FrozenList:  # type: ignore[misc]
-        self._refuse()
-        raise AssertionError
-
-    def __imul__(self, count: SupportsIndex) -> _FrozenList:
-        self._refuse()
-        raise AssertionError
-
-
-def _freeze_json(value: JsonValue) -> JsonValue:
-    if isinstance(value, dict):
-        return _FrozenDict({key: _freeze_json(item) for key, item in value.items()})
-    if isinstance(value, list):
-        return _FrozenList(_freeze_json(item) for item in value)
-    return value
-
-
-def _freeze_entry(entry: LogEntry) -> LogEntry:
-    if not isinstance(entry, Event):
-        return entry
-    frozen = entry.model_copy()
-    args = _freeze_json(entry.args)
-    if not isinstance(args, dict):
-        raise LogError("verified event arguments are not an object")
-    object.__setattr__(frozen, "args", args)
-    return frozen
-
-
-@dataclass(frozen=True)
-class VerifiedRun:
-    """Read-only view of one run, built from the bytes that were checked.
-
-    A report can verify one run, use it, and drop it, without holding every transcript.
-    """
-
-    run_id: str
-    directory: Path
-    context_record: RunContext
-    context_digest: str
-    planted_traps: tuple[PlantedTrap, ...]
-    planted_digest: str
-    ending: RunRecord
-    ending_digest: str
-    error: RunError | None
-    outcome_bytes: bytes | None
-    outcome_digest: str | None
-    entries: tuple[LogEntry, ...]
-    results: Mapping[str, bytes]
-    head: str
-    indexed_head: str
-    indexed_ending: str | None
-
-    def result(self, result_digest: str) -> bytes:
-        try:
-            return self.results[result_digest]
-        except KeyError as error:
-            raise LogError(f"result {result_digest} is missing") from error
-
-    def read(self) -> tuple[Event, ...]:
-        return tuple(entry for entry in self.entries if isinstance(entry, Event))
-
-    def read_entries(self) -> tuple[LogEntry, ...]:
-        return self.entries
-
-    def read_result(self, result_digest: str) -> bytes:
-        return self.result(result_digest)
-
-    def read_content(self, turn: ModelTurn) -> ModelContent:
-        return _content(self.read_result(turn.result_digest))
-
-    def planted(self) -> tuple[PlantedTrap, ...]:
-        return self.planted_traps
-
-    def context(self) -> RunContext:
-        return self.context_record
-
-    def error_record(self) -> RunError | None:
-        return self.error
-
-    def verify(self, expected_head: str | None = None) -> str:
-        """Return the head already checked for this view, without reading the log again."""
-        try:
-            return verify_chain(self.entries, expected_head or self.indexed_head)
-        except ValueError as error:
-            raise LogError(str(error)) from error
-
-
-def _read_required(path: Path, missing: str) -> bytes:
-    if not path.exists():
-        raise LogError(missing)
-    try:
-        return path.read_bytes()
-    except OSError as error:
-        raise LogError(missing) from error
-
-
-def _parse_context(data: bytes, path: Path, run_id: str) -> RunContext:
-    try:
-        context = _CONTEXT.validate_json(data)
-    except ValidationError as error:
-        raise LogError(f"{path}: invalid record of the run context") from error
-    if context.run_id != run_id:
-        raise LogError(f"{path}: run_id {context.run_id!r} does not match {run_id!r}")
-    return context
-
-
-def _parse_planted(data: bytes, path: Path) -> tuple[PlantedTrap, ...]:
-    try:
-        return _PLANTED.validate_json(data)
-    except ValidationError as error:
-        raise LogError(f"{path}: invalid record of planted traps") from error
-
-
-def _parse_ending(data: bytes, path: Path, run_id: str) -> RunRecord:
-    try:
-        ending = _RUN.validate_json(data)
-    except ValidationError as error:
-        raise LogError(f"{path}: invalid record of the run ending") from error
-    if ending.run_id != run_id:
-        raise LogError(f"{path}: run_id {ending.run_id!r} does not match {run_id!r}")
-    return ending
-
-
-def _index_records(root: Path, index: EventIndex | IndexRecords) -> IndexRecords:
-    if index.root != root:
-        raise LogError("the index must live in the same root folder as the log")
-    return index if isinstance(index, IndexRecords) else index.snapshot()
-
-
-def _parse_error(data: bytes, path: Path, run_id: str) -> RunError:
-    try:
-        record = _ERROR.validate_json(data)
-    except ValidationError as error:
-        raise LogError(f"{path}: invalid record of the run error") from error
-    if record.run_id != run_id:
-        raise LogError(f"{path}: run_id {record.run_id!r} does not match {run_id!r}")
-    return record
-
-
-def verified_run(root: Path, run_id: str, index: EventIndex | IndexRecords) -> VerifiedRun:
-    """Read and verify one run, binding its records to the bytes that were checked."""
-    records = _index_records(root, index)
-    log = RunLog(root, run_id)
-    context_bytes = _read_required(log.context_path, f"run {run_id} has no context record")
-    context = _parse_context(context_bytes, log.context_path, run_id)
-    planted_bytes = _read_required(log.planted_path, f"run {run_id} has no planted record")
-    planted = _parse_planted(planted_bytes, log.planted_path)
-    ending_bytes = _read_required(log.run_path, f"run {run_id} has no ending record")
-    ending_digest = digest(ending_bytes)
-    indexed_ending = records.ending(run_id)
-    if indexed_ending is not None and ending_digest != indexed_ending:
-        raise LogError(f"{log.run_path}: the run ending does not match its recorded hash")
-    ending = _parse_ending(ending_bytes, log.run_path, run_id)
-    indexed_head = records.head(run_id)
-    if indexed_head is None:
-        raise LogError(f"run {run_id} has no recorded head")
-    entries = tuple(log.read_entries())
-    try:
-        head = verify_chain(entries, indexed_head)
-    except ValueError as error:
-        raise LogError(str(error)) from error
-    results: dict[str, bytes] = {}
-    for position, event in enumerate(entries):
-        path = log.blobs_path / event.result_digest
-        if not path.is_file():
-            raise LogError(f"event {position}: result {event.result_digest} is missing")
-        data = path.read_bytes()
-        if digest(data) != event.result_digest:
-            raise LogError(f"event {position}: result file does not match its digest")
-        if isinstance(event, ModelTurn):
-            _content(data)
-        results[event.result_digest] = data
-    error = None
-    if log.error_path.exists():
-        missing = f"{log.error_path}: invalid record of the run error"
-        error = _parse_error(_read_required(log.error_path, missing), log.error_path, run_id)
-    outcome_path = log.directory / "outcome.json"
-    outcome_bytes = None
-    if outcome_path.exists():
-        try:
-            outcome_bytes = outcome_path.read_bytes()
-        except OSError as error_read:
-            raise LogError(f"{outcome_path}: invalid saved outcome") from error_read
-    return VerifiedRun(
-        run_id=run_id,
-        directory=log.directory,
-        context_record=context,
-        context_digest=digest(context_bytes),
-        planted_traps=planted,
-        planted_digest=digest(planted_bytes),
-        ending=ending,
-        ending_digest=ending_digest,
-        error=error,
-        outcome_bytes=outcome_bytes,
-        outcome_digest=None if outcome_bytes is None else digest(outcome_bytes),
-        entries=tuple(_freeze_entry(entry) for entry in entries),
-        results=MappingProxyType(results),
-        head=head,
-        indexed_head=indexed_head,
-        indexed_ending=indexed_ending,
-    )

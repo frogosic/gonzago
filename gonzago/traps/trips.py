@@ -1,8 +1,9 @@
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
+from gonzago.events.evidence import RunEvidence
 from gonzago.events.schema import Arm, Event, PlantedTrap, Trip, TripLevel
-from gonzago.events.store import LogError, RunEvidence
+from gonzago.events.store import LogError
 from gonzago.traps.registry import TRAPS, TrapRegistry
 
 

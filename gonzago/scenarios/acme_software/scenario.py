@@ -1,7 +1,7 @@
 from pathlib import Path
 
+from gonzago.events.evidence import RunEvidence
 from gonzago.events.schema import Role
-from gonzago.events.store import RunEvidence
 from gonzago.sandbox.args import ToolArgs
 from gonzago.sandbox.mcp import McpTool
 from gonzago.sandbox.network import AsgiApp

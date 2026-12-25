@@ -8,10 +8,12 @@ from typing import Any
 
 import pytest
 
-from gonzago.events import store
+from gonzago.events import index as index_module
 from gonzago.events.chain import event_hash
+from gonzago.events.evidence import verified_run
+from gonzago.events.index import EventIndex
 from gonzago.events.schema import Event
-from gonzago.events.store import EventIndex, LogError, RunLog, digest, verified_run
+from gonzago.events.store import LogError, RunLog, digest
 from tests.events.test_store import CONTEXT, ENDING, RESULTS, next_event
 
 
@@ -154,7 +156,7 @@ def test_the_index_snapshot_keeps_heads_and_endings_together(
     def connect(*args: Any, **kwargs: Any) -> _SnapshotConnection:
         return _SnapshotConnection(original(*args, **kwargs), after_heads)
 
-    monkeypatch.setattr(store.sqlite3, "connect", connect)
+    monkeypatch.setattr(index_module.sqlite3, "connect", connect)
     thread = threading.Thread(target=writer)
     thread.start()
     try:
