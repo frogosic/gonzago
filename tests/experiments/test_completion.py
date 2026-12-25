@@ -11,8 +11,9 @@ from typing import Any
 
 import pytest
 
-from gonzago.events.store import EventIndex
-from gonzago.experiments.completion import save_completion
+from gonzago.events.store import EventIndex, verified_run
+from gonzago.experiments.completion import require_sealed, save_completion
+from gonzago.experiments.load import load_experiment
 from gonzago.experiments.record import load_plan
 from gonzago.grading.regrade import regrade_experiment, regrade_run, verify_experiment
 from gonzago.grading.view import UNFINISHED_NOTE, experiment_cost, run_view
@@ -136,6 +137,42 @@ def test_a_log_and_its_index_head_cannot_change_together(tmp_path: Path) -> None
     change(root / COMPLETION, lambda record: record["runs"][0].update(log_head="0" * 64))
 
     refused_everywhere(root, f"{CHANGED}: {CONTROL}/events.jsonl$")
+
+
+def test_completion_is_checked_against_the_loaded_run_bytes(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    loaded = load_experiment(root)
+    assert loaded.completion is not None
+    view = verified_run(root, CONTROL, loaded.index)
+    sealed = require_sealed(
+        root,
+        loaded.completion,
+        loaded.plan,
+        CONTROL,
+        plan_digest=loaded.plan_digest,
+        pricing_digest=loaded.pricing_digest,
+        context_digest=view.context_digest,
+        planted_digest=view.planted_digest,
+        ending_digest=view.ending_digest,
+        outcome_digest=view.outcome_digest,
+        log_head=view.head,
+    )
+    assert sealed.run_id == CONTROL
+
+    with pytest.raises(ValueError, match=rf"{CHANGED}: {CONTROL}/context\.json$"):
+        require_sealed(
+            root,
+            loaded.completion,
+            loaded.plan,
+            CONTROL,
+            plan_digest=loaded.plan_digest,
+            pricing_digest=loaded.pricing_digest,
+            context_digest="0" * 64,
+            planted_digest=view.planted_digest,
+            ending_digest=view.ending_digest,
+            outcome_digest=view.outcome_digest,
+            log_head=view.head,
+        )
 
 
 def leave_out_a_run(record: Any) -> None:

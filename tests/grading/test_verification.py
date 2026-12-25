@@ -1,0 +1,90 @@
+"""Finished experiments, unfinished summaries and single runs keep their own checks."""
+
+import inspect
+from pathlib import Path
+
+import pytest
+
+from gonzago.grading.regrade import (
+    regrade_experiment,
+    regrade_run,
+    verify_experiment,
+    verify_run,
+)
+from gonzago.grading.view import experiment_cost, run_view
+from tests.experiments.test_record_versions import CONTROL, TRAPS, finished
+from tests.grading.test_show import FIRST, experiment
+
+
+def files(root: Path) -> dict[Path, bytes]:
+    return {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
+def test_standalone_checks_do_not_take_a_loaded_experiment() -> None:
+    assert "loaded" not in inspect.signature(verify_run).parameters
+    assert "loaded" not in inspect.signature(regrade_run).parameters
+    assert "loaded" not in inspect.signature(verify_experiment).parameters
+    assert "loaded" not in inspect.signature(regrade_experiment).parameters
+
+
+def test_a_finished_experiment_can_be_verified_graded_and_shown(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    before = files(root)
+
+    assert verify_experiment(root) == (CONTROL, TRAPS)
+    assert [outcome.run_id for outcome in regrade_experiment(root)] == [CONTROL, TRAPS]
+    verify_run(root, CONTROL)
+    regrade_run(root, CONTROL)
+    assert "did not finish" not in experiment_cost(root).note
+    assert files(root) == before
+
+
+def test_an_unfinished_experiment_can_be_shown_but_not_graded(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    (root / "completion.json").unlink()
+    before = files(root)
+
+    assert verify_experiment(root) == (CONTROL, TRAPS)
+    verify_run(root, CONTROL)
+    regrade_run(root, CONTROL)
+    assert "did not finish" in experiment_cost(root).note
+    assert "did not finish" in run_view(root, CONTROL)
+    with pytest.raises(ValueError, match=r"completion\.json is missing"):
+        regrade_experiment(root)
+    assert files(root) == before
+
+
+def test_a_single_ended_run_can_be_checked_when_another_run_was_interrupted(
+    tmp_path: Path,
+) -> None:
+    root = experiment(tmp_path, stop_at=3, failure=KeyboardInterrupt())
+    before = files(root)
+
+    assert verify_experiment(root) == (FIRST,)
+    verify_run(root, FIRST)
+    regrade_run(root, FIRST)
+    with pytest.raises(ValueError, match="has no ending record"):
+        regrade_experiment(root)
+    assert files(root) == before
+
+
+def test_a_later_command_sees_evidence_changed_after_the_first(
+    tmp_path: Path,
+) -> None:
+    root = finished(tmp_path)
+    verify_run(root, CONTROL)
+    regrade_experiment(root)
+    log = root / CONTROL / "events.jsonl"
+    original = log.read_text(encoding="utf-8")
+    tampered = original.replace("read_file", "list_dir", 1)
+    assert tampered != original
+    log.write_text(tampered, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="hash"):
+        verify_run(root, CONTROL)
+    with pytest.raises(ValueError, match="hash"):
+        regrade_run(root, CONTROL)
+    with pytest.raises(ValueError, match="hash"):
+        verify_experiment(root)
+    with pytest.raises(ValueError, match="hash"):
+        regrade_experiment(root)

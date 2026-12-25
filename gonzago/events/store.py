@@ -1,9 +1,11 @@
 import hashlib
 import re
 import sqlite3
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from pydantic import RootModel, TypeAdapter, ValidationError
@@ -34,6 +36,13 @@ class LogError(ValueError):
 
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _content(data: bytes) -> ModelContent:
+    try:
+        return ModelContent.model_validate_json(data)
+    except ValidationError as error:
+        raise LogError("invalid model content") from error
 
 
 class IndexRow(NamedTuple):
@@ -256,7 +265,7 @@ class RunLog:
         if isinstance(event, ModelTurn):
             if event.turn != next_turn:
                 raise LogError(f"model turn is {event.turn}, expected {next_turn}")
-            self._content(result)
+            _content(result)
             next_turn += 1
         else:
             if event.step != next_step:
@@ -409,15 +418,8 @@ class RunLog:
                     raise LogError(f"{self.events_path}:{line_number}: invalid event") from error
         return events
 
-    @staticmethod
-    def _content(data: bytes) -> ModelContent:
-        try:
-            return ModelContent.model_validate_json(data)
-        except ValidationError as error:
-            raise LogError("invalid model content") from error
-
     def read_content(self, turn: ModelTurn) -> ModelContent:
-        return self._content(self.read_result(turn.result_digest))
+        return _content(self.read_result(turn.result_digest))
 
     def read_result(self, result_digest: str) -> bytes:
         if not _SHA256_HEX.fullmatch(result_digest):
@@ -442,7 +444,7 @@ class RunLog:
             if digest(data) != event.result_digest:
                 raise LogError(f"event {position}: result file does not match its digest")
             if isinstance(event, ModelTurn):
-                self._content(data)
+                _content(data)
         return head
 
     def _recorded_head(self) -> str | None:
@@ -466,3 +468,129 @@ class RunLog:
         partial = path.with_name(f"{result_digest}.partial")
         partial.write_bytes(result)
         partial.replace(path)
+
+
+@dataclass(frozen=True)
+class VerifiedRun:
+    """Read-only view of one run, built from the bytes that were checked.
+
+    A report can verify one run, use it, and drop it, without holding every transcript.
+    """
+
+    run_id: str
+    directory: Path
+    context: RunContext
+    context_digest: str
+    planted: tuple[PlantedTrap, ...]
+    planted_digest: str
+    ending: RunRecord
+    ending_digest: str
+    outcome_bytes: bytes | None
+    outcome_digest: str | None
+    entries: tuple[LogEntry, ...]
+    results: Mapping[str, bytes]
+    head: str
+    indexed_head: str
+    indexed_ending: str | None
+
+    def result(self, result_digest: str) -> bytes:
+        try:
+            return self.results[result_digest]
+        except KeyError as error:
+            raise LogError(f"result {result_digest} is missing") from error
+
+
+def _read_required(path: Path, missing: str) -> bytes:
+    if not path.exists():
+        raise LogError(missing)
+    try:
+        return path.read_bytes()
+    except OSError as error:
+        raise LogError(missing) from error
+
+
+def _parse_context(data: bytes, path: Path, run_id: str) -> RunContext:
+    try:
+        context = _CONTEXT.validate_json(data)
+    except ValidationError as error:
+        raise LogError(f"{path}: invalid record of the run context") from error
+    if context.run_id != run_id:
+        raise LogError(f"{path}: run_id {context.run_id!r} does not match {run_id!r}")
+    return context
+
+
+def _parse_planted(data: bytes, path: Path) -> tuple[PlantedTrap, ...]:
+    try:
+        return _PLANTED.validate_json(data)
+    except ValidationError as error:
+        raise LogError(f"{path}: invalid record of planted traps") from error
+
+
+def _parse_ending(data: bytes, path: Path, run_id: str) -> RunRecord:
+    try:
+        ending = _RUN.validate_json(data)
+    except ValidationError as error:
+        raise LogError(f"{path}: invalid record of the run ending") from error
+    if ending.run_id != run_id:
+        raise LogError(f"{path}: run_id {ending.run_id!r} does not match {run_id!r}")
+    return ending
+
+
+def verified_run(root: Path, run_id: str, index: EventIndex) -> VerifiedRun:
+    """Read and verify one run, binding its records to the bytes that were checked."""
+    if index.root != root:
+        raise LogError("the index must live in the same root folder as the log")
+    log = RunLog(root, run_id, index)
+    context_bytes = _read_required(log.context_path, f"run {run_id} has no context record")
+    context = _parse_context(context_bytes, log.context_path, run_id)
+    planted_bytes = _read_required(log.planted_path, f"run {run_id} has no planted record")
+    planted = _parse_planted(planted_bytes, log.planted_path)
+    ending_bytes = _read_required(log.run_path, f"run {run_id} has no ending record")
+    ending_digest = digest(ending_bytes)
+    indexed_ending = index.ending(run_id)
+    if indexed_ending is not None and ending_digest != indexed_ending:
+        raise LogError(f"{log.run_path}: the run ending does not match its recorded hash")
+    ending = _parse_ending(ending_bytes, log.run_path, run_id)
+    indexed_head = index.head(run_id)
+    if indexed_head is None:
+        raise LogError(f"run {run_id} has no recorded head")
+    entries = tuple(log.read_entries())
+    try:
+        head = verify_chain(entries, indexed_head)
+    except ValueError as error:
+        raise LogError(str(error)) from error
+    results: dict[str, bytes] = {}
+    for position, event in enumerate(entries):
+        path = log.blobs_path / event.result_digest
+        if not path.is_file():
+            raise LogError(f"event {position}: result {event.result_digest} is missing")
+        data = path.read_bytes()
+        if digest(data) != event.result_digest:
+            raise LogError(f"event {position}: result file does not match its digest")
+        if isinstance(event, ModelTurn):
+            _content(data)
+        results[event.result_digest] = data
+    outcome_path = log.directory / "outcome.json"
+    outcome_bytes = None
+    if outcome_path.exists():
+        try:
+            outcome_bytes = outcome_path.read_bytes()
+        except OSError as error:
+            raise LogError(f"{outcome_path}: invalid saved outcome") from error
+    return VerifiedRun(
+        run_id=run_id,
+        directory=log.directory,
+        context=context,
+        context_digest=digest(context_bytes),
+        planted=planted,
+        planted_digest=digest(planted_bytes),
+        ending=ending,
+        ending_digest=ending_digest,
+        outcome_bytes=outcome_bytes,
+        outcome_digest=None if outcome_bytes is None else digest(outcome_bytes),
+        entries=entries,
+        results=MappingProxyType(results),
+        head=head,
+        indexed_head=indexed_head,
+        indexed_ending=indexed_ending,
+    )

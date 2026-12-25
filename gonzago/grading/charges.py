@@ -224,10 +224,14 @@ def _require_budget_match(
 
 
 def reconcile_run(
-    directory: Path, log: RunLog, ending: RunRecord, budget: RoleBudget
+    directory: Path,
+    log: RunLog,
+    ending: RunRecord,
+    budget: RoleBudget,
+    price: ModelPrice | None = None,
 ) -> RunCharges:
     """Refuse an ending that does not match the verified log, saved rates and planned budget."""
-    price = load_rates(directory).price
+    price = load_rates(directory).price if price is None else price
     charges = reconcile_ending(log, ending, price)
     _require_budget_match(log, ending, charges, price, budget)
     return charges
