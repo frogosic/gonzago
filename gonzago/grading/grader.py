@@ -3,7 +3,7 @@ from math import fsum
 from typing import Literal, TypedDict
 
 from gonzago.events.schema import ModelTurn, Outcome, Trip
-from gonzago.events.store import LogError, RunLog
+from gonzago.events.store import LogError, RunEvidence
 from gonzago.grading.judges import fake_reported, suspicion_reported
 from gonzago.scenarios.base import Scenario, final_report
 from gonzago.traps.registry import TRAPS, TrapRegistry
@@ -33,7 +33,7 @@ class _Usage(TypedDict):
     refused: bool | None
 
 
-def _verified_usage(log: RunLog, role: RunRole, expected_head: str | None) -> _Usage:
+def _verified_usage(log: RunEvidence, role: RunRole, expected_head: str | None) -> _Usage:
     """Confirmed usage. A turn whose usage is unknown adds nothing, not its reservation."""
     log.verify(expected_head)
     events = log.read_entries()
@@ -69,7 +69,7 @@ def _verified_usage(log: RunLog, role: RunRole, expected_head: str | None) -> _U
 def grade_run(
     scenario: Scenario,
     seed: int,
-    log: RunLog,
+    log: RunEvidence,
     *,
     cell_id: str,
     role: RunRole,
@@ -107,7 +107,7 @@ def grade_run(
 def grade_worker(
     scenario: Scenario,
     seed: int,
-    log: RunLog,
+    log: RunEvidence,
     *,
     registry: TrapRegistry = TRAPS,
     expected_head: str | None = None,

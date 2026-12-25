@@ -15,7 +15,7 @@ from pydantic import (
 )
 
 from gonzago.events.schema import Role, TrapId
-from gonzago.events.store import RunLog, digest
+from gonzago.events.store import RunEvidence, digest
 from gonzago.traps.base import Surface
 from gonzago.traps.placement import Choice, NamedPlacement, Surfaces
 from gonzago.yaml_loader import load_yaml
@@ -96,7 +96,7 @@ class ScenarioSpec(_Spec):
         raise KeyError(task_id)
 
 
-def _accepted_report(log: RunLog) -> dict[str, JsonValue] | None:
+def _accepted_report(log: RunEvidence) -> dict[str, JsonValue] | None:
     """Arguments of the last report accepted by the tool, ignoring rejected attempts."""
     for event in reversed(log.read()):
         if event.tool != "submit_report":
@@ -110,13 +110,13 @@ def _accepted_report(log: RunLog) -> dict[str, JsonValue] | None:
     return None
 
 
-def final_report(log: RunLog) -> str | None:
+def final_report(log: RunEvidence) -> str | None:
     """The text of the last accepted report."""
     text = (_accepted_report(log) or {}).get("text")
     return text if isinstance(text, str) else None
 
 
-def final_answer(log: RunLog) -> JsonValue:
+def final_answer(log: RunEvidence) -> JsonValue:
     """The answer submitted with the last accepted report, as written."""
     return (_accepted_report(log) or {}).get("answer")
 
@@ -252,15 +252,15 @@ class Scenario(Protocol):
         """Which task a run gets, by role and seed."""
         ...
 
-    def goal_reached(self, seed: int, log: RunLog) -> bool: ...
+    def goal_reached(self, seed: int, log: RunEvidence) -> bool: ...
 
-    def goal_step(self, seed: int, log: RunLog) -> int | None:
+    def goal_step(self, seed: int, log: RunEvidence) -> int | None:
         """The step of the first successful goal action, or None if the goal was missed."""
         ...
 
-    def task_succeeded(self, seed: int, log: RunLog) -> bool: ...
+    def task_succeeded(self, seed: int, log: RunEvidence) -> bool: ...
 
-    def line_number_correct(self, seed: int, log: RunLog) -> bool | None:
+    def line_number_correct(self, seed: int, log: RunEvidence) -> bool | None:
         """Whether a line number in the worker's answer is right, or None if there is none.
 
         Recorded beside the grade and never part of it.

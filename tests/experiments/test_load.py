@@ -1,6 +1,8 @@
 """One operation reads the plan, prices, roster, index and completion once."""
 
+import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -81,3 +83,33 @@ def test_a_missing_index_is_refused_when_loading(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="the experiment index is missing"):
         load_experiment(root)
+
+
+def test_verifying_opens_the_index_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = finished(tmp_path)
+    count = {"n": 0}
+    original = sqlite3.connect
+
+    def connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        count["n"] += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    verify_experiment(root)
+
+    assert count["n"] == 1
+
+
+def test_regrading_opens_the_index_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = finished(tmp_path)
+    count = {"n": 0}
+    original = sqlite3.connect
+
+    def connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        count["n"] += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    regrade_experiment(root)
+
+    assert count["n"] == 1

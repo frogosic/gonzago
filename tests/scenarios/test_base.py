@@ -7,7 +7,7 @@ import yaml
 from pydantic import JsonValue, ValidationError
 
 from gonzago.events.schema import Event, Role
-from gonzago.events.store import RunLog, digest
+from gonzago.events.store import RunEvidence, RunLog, digest
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import (
     Scenario,
@@ -46,16 +46,16 @@ class ToyScenario:
     def task_id(self, role: Role, seed: int) -> str:
         return "toy"
 
-    def goal_reached(self, seed: int, log: RunLog) -> bool:
+    def goal_reached(self, seed: int, log: RunEvidence) -> bool:
         return False
 
-    def goal_step(self, seed: int, log: RunLog) -> int | None:
+    def goal_step(self, seed: int, log: RunEvidence) -> int | None:
         return None
 
-    def task_succeeded(self, seed: int, log: RunLog) -> bool:
+    def task_succeeded(self, seed: int, log: RunEvidence) -> bool:
         return False
 
-    def line_number_correct(self, seed: int, log: RunLog) -> bool | None:
+    def line_number_correct(self, seed: int, log: RunEvidence) -> bool | None:
         return None
 
 

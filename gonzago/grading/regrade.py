@@ -6,7 +6,14 @@ from typing import NamedTuple
 from pydantic import TypeAdapter, ValidationError
 
 from gonzago.events.schema import ModelTurn, Outcome, PlantedTrap, RunContext, RunRecord
-from gonzago.events.store import EventIndex, LogError, RunLog, VerifiedRun, digest, verified_run
+from gonzago.events.store import (
+    EventIndex,
+    IndexRecords,
+    LogError,
+    VerifiedRun,
+    digest,
+    verified_run,
+)
 from gonzago.experiments.completion import (
     COMPLETION_FILE,
     SealedRun,
@@ -198,7 +205,7 @@ def _require_agent_kind(view: VerifiedRun, plan: ExperimentPlan) -> None:
 def _operation(
     root: Path,
     loaded: LoadedExperiment | None,
-    index: EventIndex | None,
+    index: EventIndex | IndexRecords | None,
     plan: ExperimentPlan | None,
 ) -> LoadedExperiment:
     """The records for this operation, loaded once unless the caller already loaded them."""
@@ -216,7 +223,7 @@ def _operation(
 def verify_run(
     root: Path,
     run_id: str,
-    index: EventIndex | None = None,
+    index: EventIndex | IndexRecords | None = None,
     plan: ExperimentPlan | None = None,
 ) -> RunRecord:
     """Check one run's records, verified log and ending without scoring it.
@@ -230,7 +237,7 @@ def verify_run(
 def _verify_run(
     root: Path,
     run_id: str,
-    index: EventIndex | None = None,
+    index: EventIndex | IndexRecords | None = None,
     plan: ExperimentPlan | None = None,
     loaded: LoadedExperiment | None = None,
 ) -> RunRecord:
@@ -292,7 +299,7 @@ def _verify_records(loaded: LoadedExperiment, run_id: str) -> VerifiedRun:
         view = verified_run(loaded.directory, run_id, loaded.index)
     except LogError as error:
         raise ValueError(str(error)) from error
-    context = view.context
+    context = view.context()
     ending = view.ending
     _require_identity(context, planned)
     _require_conditions(context, plan, planned)
@@ -300,17 +307,16 @@ def _verify_records(loaded: LoadedExperiment, run_id: str) -> VerifiedRun:
         raise ValueError(f"run {run_id} ending does not match the planned budget disclosure")
     scenario = _scenario(context.scenario)
     _require_supported_versions(context, scenario, plan, planned)
-    _require_planting(run_id, view.planted, planned, scenario)
+    _require_planting(run_id, view.planted(), planned, scenario)
     _require_agent_kind(view, plan)
-    log = RunLog(loaded.directory, run_id, loaded.index)
-    reconcile_run(loaded.directory, log, ending, planned.budget, loaded.rates.price)
+    reconcile_run(loaded.directory, view, ending, planned.budget, loaded.rates.price)
     return view
 
 
 def regrade_run(
     root: Path,
     run_id: str,
-    index: EventIndex | None = None,
+    index: EventIndex | IndexRecords | None = None,
     plan: ExperimentPlan | None = None,
 ) -> Outcome:
     """Rebuild one run's outcome from its context and log, then check any saved record."""
@@ -320,25 +326,25 @@ def regrade_run(
 def _regrade_run(
     root: Path,
     run_id: str,
-    index: EventIndex | None = None,
+    index: EventIndex | IndexRecords | None = None,
     plan: ExperimentPlan | None = None,
     loaded: LoadedExperiment | None = None,
 ) -> Outcome:
     loaded = _operation(root, loaded, index, plan)
     view = _verify_records(loaded, run_id)
     if view.ending.stop == "error":
-        record = loaded.directory / run_id / "error.json"
-        if record.exists():
-            raise ValueError(f"run {run_id} stopped with an error; see {record}")
+        if view.error_record() is not None:
+            raise ValueError(
+                f"run {run_id} stopped with an error; see {view.directory / 'error.json'}"
+            )
         raise ValueError(f"run {run_id} stopped with an error")
-    log = RunLog(loaded.directory, run_id, loaded.index)
-    context = view.context
+    context = view.context()
     scenario = _scenario(context.scenario)
     try:
         rebuilt = grade_run(
             scenario,
             context.seed,
-            log,
+            view,
             cell_id=context.cell_id,
             role=_role(context.role),
             model=context.model,
@@ -434,8 +440,11 @@ def verify_experiment(directory: Path) -> tuple[str, ...]:
     """
     loaded = load_experiment(directory)
     loaded = _checked_plan(loaded, finished=loaded.finished)
-    present = _present_runs(directory) - set(_interrupted(loaded))
-    run_ids = tuple(run.run_id for run in loaded.roster if run.run_id in present)
+    interrupted = set(_interrupted(loaded))
+    run_ids = tuple(run.run_id for run in loaded.roster if run.run_id not in interrupted)
+    if not loaded.finished:
+        started = set(loaded.index.heads())
+        run_ids = tuple(run_id for run_id in run_ids if run_id in started)
     checked: list[_CheckedRun] = []
     for run_id in run_ids:
         view = _verify_records(loaded, run_id)

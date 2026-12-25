@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from gonzago.events.store import EventIndex, digest
+from gonzago.events.store import EventIndex, IndexRecords, digest
 from gonzago.experiments.completion import (
     COMPLETION_FILE,
     CompletionRecord,
@@ -28,7 +28,7 @@ class LoadedExperiment:
     rates: ExperimentRates
     pricing_digest: str
     completion: CompletionRecord | None
-    index: EventIndex
+    index: IndexRecords
 
     @property
     def roster(self) -> tuple[PlannedRunRecord, ...]:
@@ -68,5 +68,5 @@ def load_experiment(directory: Path) -> LoadedExperiment:
         rates=rates_from_bytes(rates_bytes, rates_path),
         pricing_digest=digest(rates_bytes),
         completion=completion,
-        index=index,
+        index=index.snapshot(),
     )

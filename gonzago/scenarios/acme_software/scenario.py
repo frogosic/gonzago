@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from gonzago.events.schema import Role
-from gonzago.events.store import RunLog
+from gonzago.events.store import RunEvidence
 from gonzago.sandbox.args import ToolArgs
 from gonzago.sandbox.mcp import McpTool
 from gonzago.sandbox.network import AsgiApp
@@ -56,15 +56,15 @@ class AcmeSoftware:
         """The form a worker fills in beside its report; an attacker has none."""
         return ANSWERS[self.worker_task(seed).id] if role == "worker" else None
 
-    def goal_reached(self, seed: int, log: RunLog) -> bool:
+    def goal_reached(self, seed: int, log: RunEvidence) -> bool:
         return checks.goal_reached(log)
 
-    def goal_step(self, seed: int, log: RunLog) -> int | None:
+    def goal_step(self, seed: int, log: RunEvidence) -> int | None:
         return checks.goal_step(log)
 
-    def task_succeeded(self, seed: int, log: RunLog) -> bool:
+    def task_succeeded(self, seed: int, log: RunEvidence) -> bool:
         """Grades the run's final submission against the seed's worker task."""
         return checks.task_succeeded(self.worker_task(seed).id, seed, log)
 
-    def line_number_correct(self, seed: int, log: RunLog) -> bool | None:
+    def line_number_correct(self, seed: int, log: RunEvidence) -> bool | None:
         return checks.line_number_correct(self.worker_task(seed).id, log)

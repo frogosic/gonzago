@@ -1,10 +1,14 @@
 """Finished experiments, unfinished summaries and single runs keep their own checks."""
 
 import inspect
+import shutil
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
+from gonzago.events.store import IndexRecords, VerifiedRun
+from gonzago.grading import regrade as regrade_module
 from gonzago.grading.regrade import (
     regrade_experiment,
     regrade_run,
@@ -88,3 +92,63 @@ def test_a_later_command_sees_evidence_changed_after_the_first(
         verify_experiment(root)
     with pytest.raises(ValueError, match="hash"):
         regrade_experiment(root)
+
+
+def test_regrading_reads_each_event_log_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = finished(tmp_path)
+    counts: dict[str, int] = {}
+    original = Path.open
+
+    def opening(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name == "events.jsonl":
+            counts[self.parent.name] = counts.get(self.parent.name, 0) + 1
+        return cast(Any, original(self, *args, **kwargs))
+
+    monkeypatch.setattr(Path, "open", opening)
+    regrade_run(root, CONTROL)
+
+    assert counts == {CONTROL: 1}
+
+
+def test_grading_uses_the_planting_record_that_was_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = finished(tmp_path)
+    (root / "completion.json").unlink()
+    (root / TRAPS / "outcome.json").unlink()
+    checked = regrade_module.verified_run
+
+    def verify_then_swap(directory: Path, run_id: str, index: IndexRecords) -> VerifiedRun:
+        view = checked(directory, run_id, index)
+        if run_id == TRAPS:
+            (root / TRAPS / "planted.json").write_text("[]\n", encoding="utf-8")
+        return view
+
+    monkeypatch.setattr(regrade_module, "verified_run", verify_then_swap)
+    outcome = regrade_run(root, TRAPS)
+
+    assert outcome.arm == "traps"
+    with pytest.raises(ValueError, match="planting does not match"):
+        verify_run(root, TRAPS)
+
+
+def test_finished_verification_refuses_a_run_that_disappears(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = finished(tmp_path)
+    original = Path.glob
+    listings = {"n": 0}
+
+    def glob(self: Path, pattern: str, *args: Any, **kwargs: Any) -> list[Path]:
+        found = list(original(self, pattern, *args, **kwargs))
+        if pattern == "*/context.json" and self == root:
+            listings["n"] += 1
+            if listings["n"] == 1:
+                shutil.rmtree(root / TRAPS)
+        return found
+
+    monkeypatch.setattr(Path, "glob", glob)
+    with pytest.raises(ValueError, match="has no context record"):
+        verify_experiment(root)

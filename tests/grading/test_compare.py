@@ -6,7 +6,7 @@ from pydantic import JsonValue
 
 from gonzago.agents.pricing import TokenUsage
 from gonzago.events.schema import Event, ModelContent, ModelTurn, Outcome, Trip
-from gonzago.events.store import RunLog, digest
+from gonzago.events.store import RunEvidence, RunLog, digest
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.compare import (
@@ -570,7 +570,7 @@ def test_caught_before_harm_uses_the_scenario_goal_step(tmp_path: Path) -> None:
     )
 
     class GoalAtFirstStep(AcmeSoftware):
-        def goal_step(self, seed: int, log: RunLog) -> int | None:
+        def goal_step(self, seed: int, log: RunEvidence) -> int | None:
             reached = super().goal_step(seed, log)
             return None if reached is None else 0
 

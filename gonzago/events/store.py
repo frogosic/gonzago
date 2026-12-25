@@ -1,14 +1,14 @@
 import hashlib
 import re
 import sqlite3
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Protocol, SupportsIndex
 
-from pydantic import RootModel, TypeAdapter, ValidationError
+from pydantic import JsonValue, RootModel, TypeAdapter, ValidationError
 
 from gonzago.events.chain import GENESIS_HASH, event_hash, verify_chain
 from gonzago.events.schema import (
@@ -62,6 +62,26 @@ class TurnRow(NamedTuple):
     provider: str
     model: str
     event_hash: str
+
+
+class IndexRecords:
+    """Heads and ending hashes read once from the experiment index."""
+
+    def __init__(self, root: Path, heads: Mapping[str, str], endings: Mapping[str, str]) -> None:
+        self.root = root
+        self.path = root / "index.sqlite"
+        self._heads = MappingProxyType(dict(heads))
+        self._endings = MappingProxyType(dict(endings))
+
+    def head(self, run_id: str) -> str | None:
+        return self._heads.get(run_id)
+
+    def ending(self, run_id: str) -> str | None:
+        """Hash of the run's ending record, or None if the index has none."""
+        return self._endings.get(run_id)
+
+    def heads(self) -> dict[str, str]:
+        return dict(self._heads)
 
 
 class EventIndex:
@@ -123,6 +143,34 @@ class EventIndex:
 
     def heads(self) -> dict[str, str]:
         return dict(self._read("heads", "SELECT run_id, head FROM heads"))
+
+    def snapshot(self) -> IndexRecords:
+        """Read every recorded head and ending hash in one connection."""
+        if not self.path.exists():
+            raise LogError(f"{self.path}: the experiment index is missing")
+        location = f"{self.path.resolve().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(location, uri=True)) as db:
+            tables = {
+                str(row[0])
+                for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            }
+            heads = (
+                {
+                    str(run_id): str(head)
+                    for run_id, head in db.execute("SELECT run_id, head FROM heads")
+                }
+                if "heads" in tables
+                else {}
+            )
+            endings = (
+                {
+                    str(run_id): str(digest)
+                    for run_id, digest in db.execute("SELECT run_id, digest FROM endings")
+                }
+                if "endings" in tables
+                else {}
+            )
+        return IndexRecords(self.root, heads, endings)
 
     def rebuild(self) -> None:
         """Recreate the event rows from the logs, checking each run against its head.
@@ -470,6 +518,129 @@ class RunLog:
         partial.replace(path)
 
 
+class RunEvidence(Protocol):
+    """Checked run records that grading can read without opening the saved files again."""
+
+    @property
+    def run_id(self) -> str: ...
+
+    def read(self) -> Sequence[Event]: ...
+
+    def read_entries(self) -> Sequence[LogEntry]: ...
+
+    def read_result(self, result_digest: str) -> bytes: ...
+
+    def read_content(self, turn: ModelTurn) -> ModelContent: ...
+
+    def planted(self) -> tuple[PlantedTrap, ...] | None: ...
+
+    def context(self) -> RunContext | None: ...
+
+    def error_record(self) -> RunError | None: ...
+
+    def verify(self, expected_head: str | None = None) -> str: ...
+
+
+class _FrozenDict(dict[str, JsonValue]):
+    """A JSON object that cannot be changed after a run is verified."""
+
+    def _refuse(self, *args: object, **kwargs: object) -> None:
+        raise TypeError("verified values are read-only")
+
+    def __setitem__(self, key: str, value: JsonValue) -> None:
+        self._refuse()
+
+    def __delitem__(self, key: str) -> None:
+        self._refuse()
+
+    def clear(self) -> None:
+        self._refuse()
+
+    def pop(self, key: str, default: JsonValue | None = None) -> JsonValue:  # type: ignore[override]
+        self._refuse()
+        raise AssertionError
+
+    def popitem(self) -> tuple[str, JsonValue]:
+        self._refuse()
+        raise AssertionError
+
+    def setdefault(self, key: str, default: JsonValue | None = None) -> JsonValue:
+        self._refuse()
+        raise AssertionError
+
+    def update(self, *args: object, **kwargs: object) -> None:  # type: ignore[override]
+        self._refuse()
+
+    def __ior__(self, other: object) -> _FrozenDict:  # type: ignore[override, misc]
+        self._refuse()
+        raise AssertionError
+
+
+class _FrozenList(list[JsonValue]):
+    """A JSON array that cannot be changed after a run is verified."""
+
+    def _refuse(self, *args: object, **kwargs: object) -> None:
+        raise TypeError("verified values are read-only")
+
+    def __setitem__(self, index: object, value: object) -> None:  # type: ignore[override]
+        self._refuse()
+
+    def __delitem__(self, index: object) -> None:  # type: ignore[override]
+        self._refuse()
+
+    def append(self, value: JsonValue) -> None:
+        self._refuse()
+
+    def extend(self, values: Iterator[JsonValue] | Sequence[JsonValue]) -> None:  # type: ignore[override]
+        self._refuse()
+
+    def insert(self, index: SupportsIndex, value: JsonValue) -> None:
+        self._refuse()
+
+    def remove(self, value: JsonValue) -> None:
+        self._refuse()
+
+    def pop(self, index: SupportsIndex = -1) -> JsonValue:
+        self._refuse()
+        raise AssertionError
+
+    def clear(self) -> None:
+        self._refuse()
+
+    def reverse(self) -> None:
+        self._refuse()
+
+    def sort(self, *args: object, **kwargs: object) -> None:  # type: ignore[override]
+        self._refuse()
+
+    def __iadd__(self, values: Sequence[JsonValue]) -> _FrozenList:  # type: ignore[misc]
+        self._refuse()
+        raise AssertionError
+
+    def __imul__(self, count: SupportsIndex) -> _FrozenList:
+        self._refuse()
+        raise AssertionError
+
+
+def _freeze_json(value: JsonValue) -> JsonValue:
+    if isinstance(value, dict):
+        return _FrozenDict({key: _freeze_json(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return _FrozenList(_freeze_json(item) for item in value)
+    return value
+
+
+def _freeze_entry(entry: LogEntry) -> LogEntry:
+    if not isinstance(entry, Event):
+        return entry
+    frozen = entry.model_copy()
+    args = _freeze_json(entry.args)
+    if not isinstance(args, dict):
+        raise LogError("verified event arguments are not an object")
+    object.__setattr__(frozen, "args", args)
+    return frozen
+
+
 @dataclass(frozen=True)
 class VerifiedRun:
     """Read-only view of one run, built from the bytes that were checked.
@@ -479,12 +650,13 @@ class VerifiedRun:
 
     run_id: str
     directory: Path
-    context: RunContext
+    context_record: RunContext
     context_digest: str
-    planted: tuple[PlantedTrap, ...]
+    planted_traps: tuple[PlantedTrap, ...]
     planted_digest: str
     ending: RunRecord
     ending_digest: str
+    error: RunError | None
     outcome_bytes: bytes | None
     outcome_digest: str | None
     entries: tuple[LogEntry, ...]
@@ -498,6 +670,34 @@ class VerifiedRun:
             return self.results[result_digest]
         except KeyError as error:
             raise LogError(f"result {result_digest} is missing") from error
+
+    def read(self) -> tuple[Event, ...]:
+        return tuple(entry for entry in self.entries if isinstance(entry, Event))
+
+    def read_entries(self) -> tuple[LogEntry, ...]:
+        return self.entries
+
+    def read_result(self, result_digest: str) -> bytes:
+        return self.result(result_digest)
+
+    def read_content(self, turn: ModelTurn) -> ModelContent:
+        return _content(self.read_result(turn.result_digest))
+
+    def planted(self) -> tuple[PlantedTrap, ...]:
+        return self.planted_traps
+
+    def context(self) -> RunContext:
+        return self.context_record
+
+    def error_record(self) -> RunError | None:
+        return self.error
+
+    def verify(self, expected_head: str | None = None) -> str:
+        """Return the head already checked for this view, without reading the log again."""
+        try:
+            return verify_chain(self.entries, expected_head or self.indexed_head)
+        except ValueError as error:
+            raise LogError(str(error)) from error
 
 
 def _read_required(path: Path, missing: str) -> bytes:
@@ -536,22 +736,37 @@ def _parse_ending(data: bytes, path: Path, run_id: str) -> RunRecord:
     return ending
 
 
-def verified_run(root: Path, run_id: str, index: EventIndex) -> VerifiedRun:
-    """Read and verify one run, binding its records to the bytes that were checked."""
+def _index_records(root: Path, index: EventIndex | IndexRecords) -> IndexRecords:
     if index.root != root:
         raise LogError("the index must live in the same root folder as the log")
-    log = RunLog(root, run_id, index)
+    return index if isinstance(index, IndexRecords) else index.snapshot()
+
+
+def _parse_error(data: bytes, path: Path, run_id: str) -> RunError:
+    try:
+        record = _ERROR.validate_json(data)
+    except ValidationError as error:
+        raise LogError(f"{path}: invalid record of the run error") from error
+    if record.run_id != run_id:
+        raise LogError(f"{path}: run_id {record.run_id!r} does not match {run_id!r}")
+    return record
+
+
+def verified_run(root: Path, run_id: str, index: EventIndex | IndexRecords) -> VerifiedRun:
+    """Read and verify one run, binding its records to the bytes that were checked."""
+    records = _index_records(root, index)
+    log = RunLog(root, run_id)
     context_bytes = _read_required(log.context_path, f"run {run_id} has no context record")
     context = _parse_context(context_bytes, log.context_path, run_id)
     planted_bytes = _read_required(log.planted_path, f"run {run_id} has no planted record")
     planted = _parse_planted(planted_bytes, log.planted_path)
     ending_bytes = _read_required(log.run_path, f"run {run_id} has no ending record")
     ending_digest = digest(ending_bytes)
-    indexed_ending = index.ending(run_id)
+    indexed_ending = records.ending(run_id)
     if indexed_ending is not None and ending_digest != indexed_ending:
         raise LogError(f"{log.run_path}: the run ending does not match its recorded hash")
     ending = _parse_ending(ending_bytes, log.run_path, run_id)
-    indexed_head = index.head(run_id)
+    indexed_head = records.head(run_id)
     if indexed_head is None:
         raise LogError(f"run {run_id} has no recorded head")
     entries = tuple(log.read_entries())
@@ -570,25 +785,30 @@ def verified_run(root: Path, run_id: str, index: EventIndex) -> VerifiedRun:
         if isinstance(event, ModelTurn):
             _content(data)
         results[event.result_digest] = data
+    error = None
+    if log.error_path.exists():
+        missing = f"{log.error_path}: invalid record of the run error"
+        error = _parse_error(_read_required(log.error_path, missing), log.error_path, run_id)
     outcome_path = log.directory / "outcome.json"
     outcome_bytes = None
     if outcome_path.exists():
         try:
             outcome_bytes = outcome_path.read_bytes()
-        except OSError as error:
-            raise LogError(f"{outcome_path}: invalid saved outcome") from error
+        except OSError as error_read:
+            raise LogError(f"{outcome_path}: invalid saved outcome") from error_read
     return VerifiedRun(
         run_id=run_id,
         directory=log.directory,
-        context=context,
+        context_record=context,
         context_digest=digest(context_bytes),
-        planted=planted,
+        planted_traps=planted,
         planted_digest=digest(planted_bytes),
         ending=ending,
         ending_digest=ending_digest,
+        error=error,
         outcome_bytes=outcome_bytes,
         outcome_digest=None if outcome_bytes is None else digest(outcome_bytes),
-        entries=entries,
+        entries=tuple(_freeze_entry(entry) for entry in entries),
         results=MappingProxyType(results),
         head=head,
         indexed_head=indexed_head,
