@@ -5,8 +5,9 @@ from pathlib import Path
 import pytest
 
 from gonzago.events.chain import GENESIS_HASH, ChainError, event_hash
+from gonzago.events.index import EventIndex
 from gonzago.events.schema import Event, PlantedTrap, RunContext, RunError, RunRecord
-from gonzago.events.store import EventIndex, LogError, RunLog, digest
+from gonzago.events.store import LogError, RunLog, digest
 
 
 def next_event(log: RunLog, result: bytes, **overrides: object) -> Event:

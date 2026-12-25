@@ -6,8 +6,9 @@ from pathlib import Path
 from statistics import median
 from typing import Literal
 
+from gonzago.events.index import EventIndex
 from gonzago.events.schema import ModelTurn, Outcome, TripLevel
-from gonzago.events.store import EventIndex, RunLog
+from gonzago.events.store import RunLog
 from gonzago.grading.regrade import experiment_scenario, regrade_experiment
 from gonzago.grading.stats import fisher_exact, mcnemar_exact, wilson_interval
 from gonzago.scenarios.base import Scenario

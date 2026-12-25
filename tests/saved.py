@@ -4,8 +4,9 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from gonzago.events.index import EventIndex
 from gonzago.events.schema import RunContext
-from gonzago.events.store import EventIndex, digest
+from gonzago.events.store import digest
 from gonzago.experiments.completion import COMPLETION_FILE, save_completion
 from gonzago.experiments.expand import PlannedRun, expand_experiment
 from gonzago.experiments.record import ExperimentPlan, load_plan, plan_for, rates_for

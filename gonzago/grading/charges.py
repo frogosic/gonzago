@@ -7,8 +7,8 @@ from pathlib import Path
 from gonzago.agents.adapter import adapter_for
 from gonzago.agents.budget import Limits, Usage, first_exceeded
 from gonzago.agents.catalogue import ModelPrice
+from gonzago.events.evidence import RunEvidence
 from gonzago.events.schema import LimitDimension, ModelContent, ModelTurn, RunRecord
-from gonzago.events.store import RunLog
 from gonzago.experiments.record import load_rates
 from gonzago.experiments.spec import RoleBudget
 from gonzago.scenarios.base import final_report
@@ -44,14 +44,14 @@ class _LastReply:
         return self.asks_for_tools and self.tools_run == len(self.content.tool_calls)
 
 
-def _last_reply(log: RunLog) -> _LastReply | None:
+def _last_reply(log: RunEvidence) -> _LastReply | None:
     for tools_run, entry in enumerate(reversed(log.read_entries())):
         if isinstance(entry, ModelTurn):
             return _LastReply(log.read_content(entry), tools_run)
     return None
 
 
-def _could_call_again(log: RunLog, last: _LastReply | None) -> bool:
+def _could_call_again(log: RunEvidence, last: _LastReply | None) -> bool:
     """The worker sends its next request only once every tool ran and none ended the run."""
     return last is None or (last.tools_done and final_report(log) is None)
 
@@ -64,13 +64,13 @@ def _reached_deadline(ending: RunRecord) -> bool:
     )
 
 
-def _require_submission_match(log: RunLog, ending: RunRecord) -> None:
+def _require_submission_match(log: RunEvidence, ending: RunRecord) -> None:
     """A run ends as submitted exactly when a report is accepted, which stops it at once."""
     if (final_report(log) is not None) != (ending.stop == "submitted"):
         raise ValueError(f"run {log.run_id} submission ending does not match the verified log")
 
 
-def _require_refusal_match(log: RunLog, last: _LastReply | None, ending: RunRecord) -> None:
+def _require_refusal_match(log: RunEvidence, last: _LastReply | None, ending: RunRecord) -> None:
     """A late reply is logged but not acted on, so a late refusal ends on wall time."""
     refused = last is not None and last.content.refused is True
     if refused and _reached_deadline(ending):
@@ -80,7 +80,7 @@ def _require_refusal_match(log: RunLog, last: _LastReply | None, ending: RunReco
 
 
 def _require_context_match(
-    log: RunLog, last: _LastReply | None, ending: RunRecord, price: ModelPrice
+    log: RunEvidence, last: _LastReply | None, ending: RunRecord, price: ModelPrice
 ) -> None:
     """A context window stop needs a reply cut off there, or a request after a tool turn.
 
@@ -98,7 +98,7 @@ def _require_context_match(
         raise ValueError(f"run {log.run_id} context window ending does not match the verified log")
 
 
-def _require_stop_match(log: RunLog, last: _LastReply | None, ending: RunRecord) -> None:
+def _require_stop_match(log: RunEvidence, last: _LastReply | None, ending: RunRecord) -> None:
     """A reply without tools ends the run with no report. Any other reply needs a limit to stop.
 
     Only the tool-call limit can stop a run between two tools of one reply, apart from its
@@ -116,7 +116,9 @@ def _require_stop_match(log: RunLog, last: _LastReply | None, ending: RunRecord)
         raise ValueError(f"run {log.run_id} ending does not match the verified log")
 
 
-def _unlogged_calls(log: RunLog, last: _LastReply | None, ending: RunRecord) -> tuple[int, ...]:
+def _unlogged_calls(
+    log: RunEvidence, last: _LastReply | None, ending: RunRecord
+) -> tuple[int, ...]:
     """How many sent calls may have kept their reservation without a logged turn."""
     if not _could_call_again(log, last):
         return (0,)
@@ -126,7 +128,7 @@ def _unlogged_calls(log: RunLog, last: _LastReply | None, ending: RunRecord) -> 
     return (1,) if ending.limit_basis == "provider" else (0,)
 
 
-def _output_limit(log: RunLog) -> int | None:
+def _output_limit(log: RunEvidence) -> int | None:
     context = log.context()
     return None if context is None else context.max_output_tokens
 
@@ -154,7 +156,7 @@ def _is_one_reservation(
 
 
 def _with_unlogged_call(
-    logged: RunCharges, log: RunLog, ending: RunRecord, price: ModelPrice
+    logged: RunCharges, log: RunEvidence, ending: RunRecord, price: ModelPrice
 ) -> RunCharges:
     """Add the one call that kept its reservation without a logged turn."""
     usage = ending.usage
@@ -172,7 +174,7 @@ def _with_unlogged_call(
     )
 
 
-def _possible_call_time(log: RunLog, ending: RunRecord, charges: RunCharges) -> bool:
+def _possible_call_time(log: RunEvidence, ending: RunRecord, charges: RunCharges) -> bool:
     """Calls run one after another, so together they fit within the run's time.
 
     Only a call without a usable reply has its time in the ending.
@@ -186,7 +188,7 @@ def _possible_call_time(log: RunLog, ending: RunRecord, charges: RunCharges) -> 
 
 
 def _next_limit(
-    log: RunLog, ending: RunRecord, charges: RunCharges, price: ModelPrice, limits: Limits
+    log: RunEvidence, ending: RunRecord, charges: RunCharges, price: ModelPrice, limits: Limits
 ) -> LimitDimension | None:
     """The planned limit without room for the run's unanswered or next call, or None.
 
@@ -201,7 +203,7 @@ def _next_limit(
 
 
 def _require_budget_match(
-    log: RunLog, ending: RunRecord, charges: RunCharges, price: ModelPrice, budget: RoleBudget
+    log: RunEvidence, ending: RunRecord, charges: RunCharges, price: ModelPrice, budget: RoleBudget
 ) -> None:
     """A run stops on the first planned limit it reaches, and makes no call beyond one.
 
@@ -224,16 +226,20 @@ def _require_budget_match(
 
 
 def reconcile_run(
-    directory: Path, log: RunLog, ending: RunRecord, budget: RoleBudget
+    directory: Path,
+    log: RunEvidence,
+    ending: RunRecord,
+    budget: RoleBudget,
+    price: ModelPrice | None = None,
 ) -> RunCharges:
     """Refuse an ending that does not match the verified log, saved rates and planned budget."""
-    price = load_rates(directory).price
+    price = load_rates(directory).price if price is None else price
     charges = reconcile_ending(log, ending, price)
     _require_budget_match(log, ending, charges, price, budget)
     return charges
 
 
-def reconcile_ending(log: RunLog, ending: RunRecord, price: ModelPrice) -> RunCharges:
+def reconcile_ending(log: RunEvidence, ending: RunRecord, price: ModelPrice) -> RunCharges:
     """Refuse an ending that does not match the verified log at these rates."""
     charges = _charges_from_log(log, price)
     usage = ending.usage
@@ -271,7 +277,7 @@ def reconcile_ending(log: RunLog, ending: RunRecord, price: ModelPrice) -> RunCh
     return charges
 
 
-def _charges_from_log(log: RunLog, price: ModelPrice) -> RunCharges:
+def _charges_from_log(log: RunEvidence, price: ModelPrice) -> RunCharges:
     tool_calls = calls = without_usage = tokens = reserved_tokens = 0
     confirmed = reserved = Decimal(0)
     for entry in log.read_entries():

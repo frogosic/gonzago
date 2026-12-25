@@ -165,12 +165,20 @@ def save_rates(directory: Path, record: ExperimentRates) -> None:
     partial.replace(path)
 
 
+def rates_from_bytes(data: bytes, path: Path) -> ExperimentRates:
+    try:
+        return _RATES.validate_json(data)
+    except ValidationError as error:
+        raise ValueError(f"{path}: invalid record of the experiment rates") from error
+
+
 def load_rates(directory: Path) -> ExperimentRates:
     path = directory / "pricing.json"
     try:
-        return _RATES.validate_json(path.read_bytes())
-    except (OSError, ValidationError) as error:
+        data = path.read_bytes()
+    except OSError as error:
         raise ValueError(f"{path}: invalid record of the experiment rates") from error
+    return rates_from_bytes(data, path)
 
 
 def first_reservation(price: ModelPrice, budget: RoleBudget) -> CallBounds:
@@ -255,15 +263,13 @@ def save_plan(directory: Path, record: ExperimentPlan) -> None:
     partial.replace(path)
 
 
-def load_plan(directory: Path) -> ExperimentPlan:
-    """Read the plan. Only the current schema version is supported."""
-    path = directory / "plan.json"
+def plan_from_bytes(data: bytes, path: Path) -> ExperimentPlan:
+    """Parse a plan. Only the current schema version is supported."""
     try:
-        data = path.read_bytes()
         version = _SchemaVersion.model_validate_json(data).schema_version
         if version == SCHEMA_VERSION:
             return _PLAN.validate_json(data)
-    except (OSError, ValidationError) as error:
+    except ValidationError as error:
         raise ValueError(f"{path}: invalid record of the experiment plan") from error
     if version is None:
         raise ValueError(
@@ -271,3 +277,13 @@ def load_plan(directory: Path) -> ExperimentPlan:
             "version of Gonzago, which this version cannot read"
         )
     raise ValueError(f"{path}: record schema version {version} is not supported")
+
+
+def load_plan(directory: Path) -> ExperimentPlan:
+    """Read the plan. Only the current schema version is supported."""
+    path = directory / "plan.json"
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        raise ValueError(f"{path}: invalid record of the experiment plan") from error
+    return plan_from_bytes(data, path)

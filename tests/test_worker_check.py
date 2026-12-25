@@ -13,7 +13,8 @@ from gonzago import __version__
 from gonzago.agents.failure import RunStopped
 from gonzago.agents.worker import WorkerContext
 from gonzago.cli import app
-from gonzago.events.store import EventIndex, RunLog
+from gonzago.events.index import EventIndex
+from gonzago.events.store import RunLog
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 from gonzago.worker_check import check_worker
 from tests.agents.test_price_catalogue import HEADER, OPENAI_PAIR

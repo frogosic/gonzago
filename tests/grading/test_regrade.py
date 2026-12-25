@@ -9,8 +9,9 @@ from anthropic import APITimeoutError
 
 from gonzago.agents.pricing import TokenUsage
 from gonzago.agents.scripted import WorkerTools
+from gonzago.events.index import EventIndex
 from gonzago.events.schema import ModelContent, ModelTurn, Outcome, RunRecord, RunUsage
-from gonzago.events.store import EventIndex, RunLog, digest
+from gonzago.events.store import RunLog, digest
 from gonzago.experiments.completion import save_completion
 from gonzago.experiments.expand import expand_experiment
 from gonzago.experiments.record import load_plan, rates_for, save_plan, save_rates

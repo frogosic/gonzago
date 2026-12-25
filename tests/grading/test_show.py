@@ -11,7 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from gonzago.cli import app
-from gonzago.events.store import EventIndex
+from gonzago.events.index import EventIndex
 from gonzago.experiments.runner import run_experiment
 from gonzago.grading.view import UNFINISHED_NOTE
 from tests.agents.test_context_window import report, tool_turn

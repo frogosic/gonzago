@@ -16,8 +16,9 @@ from gonzago.agents.gateway import RunGateway
 from gonzago.agents.local.client import local_endpoint_host
 from gonzago.agents.timer import RunTimer
 from gonzago.agents.worker import WorkerContext
+from gonzago.events.index import EventIndex
 from gonzago.events.schema import SCHEMA_VERSION, RunContext
-from gonzago.events.store import EventIndex, RunLog
+from gonzago.events.store import RunLog
 from gonzago.grading.grader import grade_run
 from gonzago.grading.rubric import RUBRIC_VERSION
 from gonzago.grading.view import cost_lines, cost_of
