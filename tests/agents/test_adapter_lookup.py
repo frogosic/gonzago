@@ -26,6 +26,20 @@ from gonzago.scenarios.base import Task
 from gonzago.worker_check import check_worker
 from tests.agents.test_deadline import KEY, SkippingClock
 
+
+@pytest.fixture(autouse=True)
+def isolate(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "OPENAI_BASE_URL",
+        "OPENAI_CUSTOM_HEADERS",
+        "OPENAI_ADMIN_KEY",
+        "OPENAI_ORG_ID",
+        "OPENAI_PROJECT_ID",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
 LLM = """\
 id: lookup
 scenario: acme_software
