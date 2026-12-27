@@ -22,7 +22,7 @@ from gonzago.grading.regrade import (
     planned_run_ids,
     regrade_experiment,
     regrade_run,
-    verified_checked_run,
+    verified_checked_account,
     verify_run,
 )
 
@@ -173,16 +173,19 @@ def _cost_of_checked(loaded: LoadedExperiment, run_ids: tuple[str, ...]) -> Cost
     price = loaded.rates.price
     totals = _CostTotals()
     for run_id in run_ids:
-        view = verified_checked_run(loaded.directory, run_id, loaded)
-        totals.add(reconcile_ending(view, view.ending, price))
+        view, account = verified_checked_account(loaded.directory, run_id, loaded)
+        totals.add(account)
         del view
     return totals.estimate(price)
 
 
 def run_cost(directory: Path, run_id: str) -> CostEstimate:
     loaded = load_experiment(directory)
-    view = verified_checked_run(directory, run_id, loaded)
-    return cost_of([view], loaded.rates.price)
+    view, account = verified_checked_account(directory, run_id, loaded)
+    totals = _CostTotals()
+    totals.add(account)
+    del view
+    return totals.estimate(loaded.rates.price)
 
 
 def experiment_cost(directory: Path) -> CostEstimate:
@@ -192,7 +195,9 @@ def experiment_cost(directory: Path) -> CostEstimate:
     if loaded.finished:
         return cost
     return replace(
-        cost, note=f"{COST_NOTE} {UNFINISHED_NOTE}", interrupted=interrupted_runs(directory)
+        cost,
+        note=f"{COST_NOTE} {UNFINISHED_NOTE}",
+        interrupted=interrupted_runs(directory, loaded),
     )
 
 

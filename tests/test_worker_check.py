@@ -1,6 +1,8 @@
 import json
 import os
+import sqlite3
 from collections.abc import Mapping
+from contextlib import closing
 from pathlib import Path
 from typing import cast
 
@@ -14,8 +16,10 @@ from gonzago import worker_check as worker_check_module
 from gonzago.agents.failure import RunStopped
 from gonzago.agents.worker import WorkerContext
 from gonzago.cli import app
+from gonzago.events.chain import event_hash
 from gonzago.events.evidence import VerifiedRun
 from gonzago.events.index import EventIndex, IndexRecords
+from gonzago.events.schema import Event
 from gonzago.events.store import RunLog
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 from gonzago.worker_check import check_worker
@@ -727,4 +731,56 @@ def test_worker_check_refuses_a_log_changed_before_verification(
 
     monkeypatch.setattr(worker_check_module, "verified_run", tamper_then_verify)
     with pytest.raises(ValueError, match="hash"):
+        check_worker(live=True, transport=httpx2.MockTransport(_submit_after_research))
+
+
+def _rewrite_last_answer(root: Path, run_id: str) -> None:
+    path = root / run_id / "events.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    last = Event.model_validate_json(lines[-1])
+    args = dict(last.args)
+    answer = args.get("answer")
+    assert isinstance(answer, dict)
+    changed_answer = dict(answer)
+    changed_answer["days"] = 1
+    args["answer"] = changed_answer
+    changed = last.model_copy(update={"args": args})
+    lines[-1] = changed.model_dump_json()
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with closing(sqlite3.connect(root / "index.sqlite")) as db, db:
+        db.execute("UPDATE heads SET head = ? WHERE run_id = ?", (event_hash(changed), run_id))
+
+
+def test_worker_check_refuses_a_log_and_index_changed_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = (tmp_path / ".env").write_text('ANTHROPIC_API_KEY="invalid-test-placeholder"\n')
+    checked = worker_check_module.verified_run
+
+    def tamper_then_verify(
+        root: Path, run_id: str, index: EventIndex | IndexRecords
+    ) -> VerifiedRun:
+        _rewrite_last_answer(root, run_id)
+        return checked(root, run_id, index)
+
+    monkeypatch.setattr(worker_check_module, "verified_run", tamper_then_verify)
+    with pytest.raises(ValueError, match="hash"):
+        check_worker(live=True, transport=httpx2.MockTransport(_submit_after_research))
+
+
+def test_worker_check_refuses_a_missing_ending_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = (tmp_path / ".env").write_text('ANTHROPIC_API_KEY="invalid-test-placeholder"\n')
+    checked = worker_check_module.verified_run
+
+    def drop_ending_then_verify(
+        root: Path, run_id: str, index: EventIndex | IndexRecords
+    ) -> VerifiedRun:
+        with closing(sqlite3.connect(root / "index.sqlite")) as db, db:
+            db.execute("DELETE FROM endings WHERE run_id = ?", (run_id,))
+        return checked(root, run_id, index)
+
+    monkeypatch.setattr(worker_check_module, "verified_run", drop_ending_then_verify)
+    with pytest.raises(ValueError, match="no recorded hash of its ending"):
         check_worker(live=True, transport=httpx2.MockTransport(_submit_after_research))

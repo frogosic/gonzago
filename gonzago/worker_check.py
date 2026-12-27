@@ -16,7 +16,7 @@ from gonzago.agents.gateway import RunGateway
 from gonzago.agents.local.client import local_endpoint_host
 from gonzago.agents.timer import RunTimer
 from gonzago.agents.worker import WorkerContext
-from gonzago.events.evidence import verified_run
+from gonzago.events.evidence import require_completed_run, verified_run
 from gonzago.events.index import EventIndex
 from gonzago.events.schema import SCHEMA_VERSION, RunContext
 from gonzago.events.store import RunLog
@@ -151,7 +151,8 @@ def check_worker(
                 raise RunStopped(type(error).__name__, log.error_path) from None
             raise
 
-    view = verified_run(root, run_id, EventIndex(root))
+    view = verified_run(root, run_id, index)
+    require_completed_run(view, log.head)
     outcome = grade_run(
         scenario,
         SEED,

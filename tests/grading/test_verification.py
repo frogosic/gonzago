@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import weakref
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -14,15 +15,17 @@ import pytest
 
 from gonzago.events.evidence import VerifiedRun
 from gonzago.events.index import IndexRecords
+from gonzago.experiments.load import LoadedExperiment
 from gonzago.grading import regrade as regrade_module
 from gonzago.grading import view as view_module
+from gonzago.grading.charges import RunAccount
 from gonzago.grading.regrade import (
     regrade_experiment,
     regrade_run,
     verify_experiment,
     verify_run,
 )
-from gonzago.grading.view import experiment_cost, experiment_view, run_cost, run_view
+from gonzago.grading.view import cost_lines, experiment_cost, experiment_view, run_cost, run_view
 from tests.compatibility.build import RECORDS
 from tests.experiments.test_record_versions import CONTROL, TRAPS, finished
 from tests.grading.test_show import FIRST, SECOND, experiment
@@ -289,3 +292,61 @@ def test_cost_commands_do_not_reload_the_saved_rates(
     monkeypatch.setattr(view_module, "load_rates", refuse)
     assert experiment_cost(root).api_usd > 0
     assert run_cost(root, "model-control-worker-1").api_usd > 0
+
+
+def test_unfinished_cost_keeps_interrupted_runs_from_the_same_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = experiment(tmp_path, stop_at=3, failure=KeyboardInterrupt())
+    original = regrade_module.load_experiment
+    loads: list[LoadedExperiment] = []
+
+    def advancing(directory: Path) -> LoadedExperiment:
+        loaded = original(directory)
+        loads.append(loaded)
+        if len(loads) == 1:
+            return loaded
+        endings: dict[str, str] = {}
+        for run_id in loaded.index.heads():
+            digest = loaded.index.ending(run_id)
+            if digest is not None:
+                endings[run_id] = digest
+        endings[SECOND] = "a" * 64
+        return replace(loaded, index=IndexRecords(loaded.directory, loaded.index.heads(), endings))
+
+    monkeypatch.setattr(regrade_module, "load_experiment", advancing)
+    cost = experiment_cost(root)
+
+    assert cost.interrupted == (SECOND,)
+    assert any(line.endswith(", incomplete") for line in cost_lines(cost))
+    assert len(loads) == 1
+
+
+def test_experiment_cost_reuses_the_account_from_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _model(tmp_path)
+    run_calls = {"n": 0}
+    ending_calls = {"n": 0}
+    checked = regrade_module.reconcile_run
+    ending = view_module.reconcile_ending
+
+    def counting_run(*args: Any, **kwargs: Any) -> RunAccount:
+        run_calls["n"] += 1
+        return checked(*args, **kwargs)
+
+    def counting_ending(*args: Any, **kwargs: Any) -> RunAccount:
+        ending_calls["n"] += 1
+        return ending(*args, **kwargs)
+
+    monkeypatch.setattr(regrade_module, "reconcile_run", counting_run)
+    monkeypatch.setattr(view_module, "reconcile_ending", counting_ending)
+
+    assert experiment_cost(root).api_usd > 0
+    assert run_calls["n"] == 12
+    assert ending_calls["n"] == 0
+
+    run_calls["n"] = 0
+    assert run_cost(root, "model-control-worker-1").api_usd > 0
+    assert run_calls["n"] == 1
+    assert ending_calls["n"] == 0

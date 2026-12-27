@@ -23,7 +23,7 @@ from gonzago.experiments.record import (
     first_reservation,
     load_plan,
 )
-from gonzago.grading.charges import reconcile_run
+from gonzago.grading.charges import RunAccount, reconcile_run
 from gonzago.grading.grader import RunRole, grade_run, outcome_bytes
 from gonzago.grading.rubric import RUBRIC_VERSION
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
@@ -247,10 +247,22 @@ def verified_checked_run(
     plan: ExperimentPlan | None = None,
 ) -> VerifiedRun:
     """Verify one run and return the read-only view built from the bytes that were checked."""
-    loaded = _operation(root, loaded, index, plan)
-    view = _verify_records(loaded, run_id)
-    _bind(loaded, view)
+    view, _account = verified_checked_account(root, run_id, loaded, index, plan)
     return view
+
+
+def verified_checked_account(
+    root: Path,
+    run_id: str,
+    loaded: LoadedExperiment | None = None,
+    index: EventIndex | IndexRecords | None = None,
+    plan: ExperimentPlan | None = None,
+) -> tuple[VerifiedRun, RunAccount]:
+    """Verify one run and return the checked view with the account reconciled from it."""
+    loaded = _operation(root, loaded, index, plan)
+    view, account = _verify_records(loaded, run_id)
+    _bind(loaded, view)
+    return view, account
 
 
 def _verify_run(
@@ -309,7 +321,7 @@ def _bind(loaded: LoadedExperiment, view: VerifiedRun) -> SealedRun | None:
 
 def _checked_run(loaded: LoadedExperiment, run_id: str) -> _CheckedRun:
     """Verify one run and keep only the hashes needed to bind it afterwards."""
-    view = _verify_records(loaded, run_id)
+    view, _account = _verify_records(loaded, run_id)
     return _CheckedRun(
         view.run_id,
         view.context_digest,
@@ -321,7 +333,7 @@ def _checked_run(loaded: LoadedExperiment, run_id: str) -> _CheckedRun:
     )
 
 
-def _verify_records(loaded: LoadedExperiment, run_id: str) -> VerifiedRun:
+def _verify_records(loaded: LoadedExperiment, run_id: str) -> tuple[VerifiedRun, RunAccount]:
     plan = loaded.plan
     planned = _find_planned(plan, run_id)
     _require_rates(plan, planned, loaded.rates)
@@ -339,8 +351,8 @@ def _verify_records(loaded: LoadedExperiment, run_id: str) -> VerifiedRun:
     _require_supported_versions(context, scenario, plan, planned)
     _require_planting(run_id, view.planted(), planned, scenario)
     _require_agent_kind(view, plan)
-    reconcile_run(view, ending, planned.budget, loaded.rates.price)
-    return view
+    account = reconcile_run(view, ending, planned.budget, loaded.rates.price)
+    return view, account
 
 
 def regrade_run(
@@ -361,7 +373,7 @@ def _regrade_run(
     loaded: LoadedExperiment | None = None,
 ) -> Outcome:
     loaded = _operation(root, loaded, index, plan)
-    view = _verify_records(loaded, run_id)
+    view, _account = _verify_records(loaded, run_id)
     if view.ending.stop == "error":
         if view.error_record() is not None:
             raise ValueError(
@@ -417,15 +429,19 @@ def _interrupted(loaded: LoadedExperiment) -> tuple[str, ...]:
     )
 
 
-def interrupted_runs(directory: Path) -> tuple[str, ...]:
+def interrupted_runs(directory: Path, loaded: LoadedExperiment | None = None) -> tuple[str, ...]:
     """Runs that were started and killed before they ended, so their cost is unknown.
 
     The index gets an ending's hash before the ending is saved. A run whose ending was
     removed later still has that hash, so it is not taken for an interrupted one.
     """
-    if is_finished(directory):
-        return ()
-    return _interrupted(load_experiment(directory))
+    if loaded is None:
+        if is_finished(directory):
+            return ()
+        loaded = load_experiment(directory)
+    elif loaded.directory != directory:
+        raise ValueError(f"{directory}: the loaded experiment is from another folder")
+    return _interrupted(loaded)
 
 
 def _checked_plan(loaded: LoadedExperiment, *, finished: bool) -> LoadedExperiment:
