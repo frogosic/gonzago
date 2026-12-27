@@ -15,7 +15,7 @@ from pydantic import (
 )
 
 from gonzago import __version__
-from gonzago.agents.adapter import adapter_for
+from gonzago.agents import adapter as adapters
 from gonzago.agents.budget import Limits
 from gonzago.agents.catalogue import Ceiling, ModelPrice, PriceCatalogue
 from gonzago.agents.pricing import CallBounds
@@ -183,7 +183,9 @@ def load_rates(directory: Path) -> ExperimentRates:
 
 def first_reservation(price: ModelPrice, budget: RoleBudget) -> CallBounds:
     """What one model call reserves. Refuses a card or a run budget that cannot cover it."""
-    bounds = adapter_for(price.provider).bounds(price, max_output_tokens=budget.max_output_tokens)
+    bounds = adapters.adapter_for(price.provider).bounds(
+        price, max_output_tokens=budget.max_output_tokens
+    )
     if bounds.max_tokens > budget.tokens or price.rates.max_cost_usd(bounds) > budget.cost_usd:
         raise ValueError("first reservation exceeds the run budget")
     return bounds

@@ -3,7 +3,7 @@
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
-from gonzago.agents.adapter import adapter_for
+from gonzago.agents import adapter as adapters
 from gonzago.agents.budget import Limits, Usage, first_exceeded
 from gonzago.agents.catalogue import ModelPrice
 from gonzago.events.evidence import RunEvidence
@@ -106,7 +106,8 @@ def _require_context_match(
         matches = True
     else:
         matches = (last is not None and last.tools_done) and (
-            ending.limit_basis == "estimated" or adapter_for(price.provider).recognises_too_long
+            ending.limit_basis == "estimated"
+            or adapters.adapter_for(price.provider).recognises_too_long
         )
     if not matches:
         raise ValueError(f"run {log.run_id} context window ending does not match the verified log")
@@ -156,7 +157,7 @@ def _one_call(price: ModelPrice, output_limit: int | None) -> Usage | None:
     if output_limit is None:
         return None
     try:
-        bounds = adapter_for(price.provider).bounds(price, max_output_tokens=output_limit)
+        bounds = adapters.adapter_for(price.provider).bounds(price, max_output_tokens=output_limit)
     except ValueError:
         return None
     return Usage(turns=1, tokens=bounds.max_tokens, cost_usd=price.rates.max_cost_usd(bounds))
