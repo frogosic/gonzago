@@ -14,7 +14,7 @@ from gonzago.agents.gemini.messages import (
     parse_reply,
     refusal_reply,
 )
-from gonzago.agents.pricing import CallBounds, estimated_input_size
+from gonzago.agents.pricing import CallBounds, card_bounds, estimated_input_size
 from gonzago.agents.transport import Deadline, call_transport
 from gonzago.agents.worker import PreparedTurn, WorkerContext, WorkerRun, run_model_worker
 from gonzago.sandbox.tools import ToolLayer
@@ -40,25 +40,7 @@ def gemini_request_bound(
 
 def gemini_bounds(model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
     """Reserve the card's input ceiling. Output cannot exceed the card's maximum."""
-    ceiling, maximum = model.input_ceiling, model.max_output
-    if model.provider != "gemini" or model.source == "self-hosted":
-        raise ValueError("expected direct Gemini pricing")
-    if ceiling is None or maximum is None:
-        raise ValueError("a model card needs an input ceiling and a maximum output")
-    if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= maximum:
-        raise ValueError(f"max_output_tokens must be an integer from 1 to {maximum}")
-    tiers = [model.rates.standard]
-    if model.rates.long_prompt is not None:
-        tiers.append(model.rates.long_prompt)
-    if any(not tier.uncached_input or not tier.output for tier in tiers):
-        raise ValueError("positive input and output rates are required")
-    if any(tier.cache_read is None for tier in tiers):
-        raise ValueError("missing rate for cache_read")
-    return CallBounds(
-        max_prompt_tokens=ceiling,
-        max_output_tokens=max_output_tokens,
-        cache_categories=frozenset({"cache_read"}),
-    )
+    return card_bounds("gemini", model, max_output_tokens=max_output_tokens)
 
 
 def run_gemini_worker(
