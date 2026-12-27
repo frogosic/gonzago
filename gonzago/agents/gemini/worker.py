@@ -6,9 +6,10 @@ import httpx2
 from google.genai.interactions import Interaction
 
 from gonzago.agents.catalogue import ModelPrice
-from gonzago.agents.gateway import Reply, RequestTooLarge, RunGateway
+from gonzago.agents.gateway import Reply, RunGateway
 from gonzago.agents.gemini.client import interactions_client, validate_client_config
 from gonzago.agents.gemini.messages import (
+    WorkerRequest,
     echo_steps,
     format_request,
     parse_reply,
@@ -16,9 +17,23 @@ from gonzago.agents.gemini.messages import (
 )
 from gonzago.agents.pricing import CallBounds, card_bounds, estimated_input_size
 from gonzago.agents.transport import Deadline, call_transport
-from gonzago.agents.worker import PreparedTurn, WorkerContext, WorkerRun, run_model_worker
+from gonzago.agents.worker import (
+    PreparedTurn,
+    WorkerContext,
+    WorkerRun,
+    prepare_sized_turn,
+    run_model_worker,
+)
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import Task
+
+
+def _formatted_size(request: WorkerRequest) -> int:
+    return estimated_input_size(
+        {"input": request.input, "tools": request.tools},
+        items=len(request.input),
+        tools=len(request.tools),
+    )
 
 
 def gemini_request_bound(
@@ -30,12 +45,7 @@ def gemini_request_bound(
 
     Includes tools, history and echoed thought signatures.
     """
-    request = format_request(context, echoes=echoes)
-    return estimated_input_size(
-        {"input": request.input, "tools": request.tools},
-        items=len(request.input),
-        tools=len(request.tools),
-    )
+    return _formatted_size(format_request(context, echoes=echoes))
 
 
 def gemini_bounds(model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
@@ -62,8 +72,6 @@ def run_gemini_worker(
         request = format_request(context, echoes=echoes)
 
         def send(model: str, deadline: Deadline) -> Reply:
-            if gemini_request_bound(context, echoes=echoes) > bounds.max_prompt_tokens:
-                raise RequestTooLarge
             with interactions_client(
                 api_key=api_key,
                 timeout=deadline.left(),
@@ -92,7 +100,7 @@ def run_gemini_worker(
                 echoes.append(echo_steps(response))
             return reply
 
-        return PreparedTurn(bounds, send)
+        return prepare_sized_turn(bounds, lambda: _formatted_size(request), send)
 
     # Gemini rejects a prompt that is too long with only a general code, so that stays an error.
     return run_model_worker(task, gateway, tools, prepare, disclose_budget=disclose_budget)

@@ -402,7 +402,7 @@ def slow_sizing(monkeypatch: pytest.MonkeyPatch, provider: str, seconds: float) 
         time.sleep(seconds)
         return 1
 
-    monkeypatch.setattr(f"gonzago.agents.{provider}.worker.{provider}_request_bound", size)
+    monkeypatch.setattr(f"gonzago.agents.{provider}.worker.estimated_input_size", size)
 
 
 @pytest.mark.parametrize("delayed", ["sizing", "client"])

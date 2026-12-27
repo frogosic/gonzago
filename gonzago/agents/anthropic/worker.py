@@ -3,14 +3,28 @@
 import httpx2
 
 from gonzago.agents.anthropic.client import messages_client, validate_client_config
-from gonzago.agents.anthropic.messages import format_messages, parse_reply
+from gonzago.agents.anthropic.messages import WorkerMessages, format_messages, parse_reply
 from gonzago.agents.catalogue import ModelPrice
-from gonzago.agents.gateway import Reply, RequestTooLarge, RunGateway
+from gonzago.agents.gateway import Reply, RunGateway
 from gonzago.agents.pricing import CallBounds, card_bounds, estimated_input_size
 from gonzago.agents.transport import Deadline, call_transport
-from gonzago.agents.worker import PreparedTurn, WorkerContext, WorkerRun, run_model_worker
+from gonzago.agents.worker import (
+    PreparedTurn,
+    WorkerContext,
+    WorkerRun,
+    prepare_sized_turn,
+    run_model_worker,
+)
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import Task
+
+
+def _formatted_size(request: WorkerMessages) -> int:
+    return estimated_input_size(
+        {"messages": request.messages, "tools": request.tools},
+        items=len(request.messages),
+        tools=len(request.tools),
+    )
 
 
 def anthropic_request_bound(context: WorkerContext) -> int:
@@ -18,12 +32,7 @@ def anthropic_request_bound(context: WorkerContext) -> int:
 
     Includes tools and history.
     """
-    request = format_messages(context)
-    return estimated_input_size(
-        {"messages": request.messages, "tools": request.tools},
-        items=len(request.messages),
-        tools=len(request.tools),
-    )
+    return _formatted_size(format_messages(context))
 
 
 def anthropic_bounds(model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
@@ -49,8 +58,6 @@ def run_anthropic_worker(
         request = format_messages(context)
 
         def send(model: str, deadline: Deadline) -> Reply:
-            if anthropic_request_bound(context) > bounds.max_prompt_tokens:
-                raise RequestTooLarge
             with messages_client(
                 api_key=api_key,
                 timeout=deadline.left(),
@@ -65,7 +72,7 @@ def run_anthropic_worker(
                 )
             return parse_reply(response, expected_model=model)
 
-        return PreparedTurn(bounds, send)
+        return prepare_sized_turn(bounds, lambda: _formatted_size(request), send)
 
     # Anthropic rejects a prompt that is too long with only a general type, so that stays an error.
     return run_model_worker(task, gateway, tools, prepare, disclose_budget=disclose_budget)

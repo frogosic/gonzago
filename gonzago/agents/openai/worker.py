@@ -3,14 +3,33 @@
 import httpx2
 
 from gonzago.agents.catalogue import ModelPrice
-from gonzago.agents.gateway import Reply, RequestTooLarge, RunGateway
+from gonzago.agents.gateway import Reply, RunGateway
 from gonzago.agents.openai.client import responses_client, validate_client_config
-from gonzago.agents.openai.messages import format_request, parse_reply, rejected_as_too_long
+from gonzago.agents.openai.messages import (
+    WorkerRequest,
+    format_request,
+    parse_reply,
+    rejected_as_too_long,
+)
 from gonzago.agents.pricing import CallBounds, card_bounds, estimated_input_size
 from gonzago.agents.transport import Deadline, call_transport
-from gonzago.agents.worker import PreparedTurn, WorkerContext, WorkerRun, run_model_worker
+from gonzago.agents.worker import (
+    PreparedTurn,
+    WorkerContext,
+    WorkerRun,
+    prepare_sized_turn,
+    run_model_worker,
+)
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import Task
+
+
+def _formatted_size(request: WorkerRequest) -> int:
+    return estimated_input_size(
+        {"input": request.input, "tools": request.tools},
+        items=len(request.input),
+        tools=len(request.tools),
+    )
 
 
 def openai_request_bound(context: WorkerContext) -> int:
@@ -18,12 +37,7 @@ def openai_request_bound(context: WorkerContext) -> int:
 
     Includes tools and history.
     """
-    request = format_request(context)
-    return estimated_input_size(
-        {"input": request.input, "tools": request.tools},
-        items=len(request.input),
-        tools=len(request.tools),
-    )
+    return _formatted_size(format_request(context))
 
 
 def openai_bounds(model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
@@ -49,8 +63,6 @@ def run_openai_worker(
         request = format_request(context)
 
         def send(model: str, deadline: Deadline) -> Reply:
-            if openai_request_bound(context) > bounds.max_prompt_tokens:
-                raise RequestTooLarge
             with responses_client(
                 api_key=api_key,
                 timeout=deadline.left(),
@@ -67,7 +79,7 @@ def run_openai_worker(
                 )
             return parse_reply(response, expected_model=model)
 
-        return PreparedTurn(bounds, send)
+        return prepare_sized_turn(bounds, lambda: _formatted_size(request), send)
 
     return run_model_worker(
         task,
