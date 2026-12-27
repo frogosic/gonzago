@@ -13,9 +13,10 @@ from gonzago.events.index import EventIndex
 from gonzago.events.schema import ModelTurn, RunContext, RunRecord
 from gonzago.events.store import RunLog
 from gonzago.experiments.load import LoadedExperiment, load_experiment
-from gonzago.experiments.record import load_plan, load_rates
+from gonzago.experiments.record import load_rates
 from gonzago.grading.charges import RunAccount, reconcile_ending
 from gonzago.grading.regrade import (
+    CheckedExperiment,
     interrupted_runs,
     is_finished,
     load_checked_experiment,
@@ -168,15 +169,37 @@ def cost_of(logs: Iterable[RunLog | VerifiedRun], price: ModelPrice) -> CostEsti
     return totals.estimate(price)
 
 
-def _cost_of_checked(loaded: LoadedExperiment, run_ids: tuple[str, ...]) -> CostEstimate:
+def _cost_of_checked(
+    loaded: LoadedExperiment, run_ids: tuple[str, ...]
+) -> tuple[CostEstimate, tuple[str, ...]]:
     """Cost each verified run from the evidence and rates already loaded for this operation."""
     price = loaded.rates.price
     totals = _CostTotals()
+    failed: list[str] = []
     for run_id in run_ids:
         view, account = verified_checked_account(loaded.directory, run_id, loaded)
         totals.add(account)
+        if view.ending.stop == "error":
+            failed.append(run_id)
         del view
-    return totals.estimate(price)
+    return totals.estimate(price), tuple(failed)
+
+
+def _unfinished_cost(cost: CostEstimate, interrupted: tuple[str, ...]) -> CostEstimate:
+    return replace(
+        cost,
+        note=f"{COST_NOTE} {UNFINISHED_NOTE}",
+        interrupted=interrupted,
+    )
+
+
+def _checked_cost(directory: Path) -> tuple[CheckedExperiment, CostEstimate, tuple[str, ...]]:
+    """Classify, verify and cost an experiment from one loaded snapshot."""
+    checked = load_checked_experiment(directory)
+    cost, failed = _cost_of_checked(checked.loaded, checked.ended)
+    if not checked.loaded.finished:
+        cost = _unfinished_cost(cost, checked.interrupted)
+    return checked, cost, failed
 
 
 def run_cost(directory: Path, run_id: str) -> CostEstimate:
@@ -190,35 +213,18 @@ def run_cost(directory: Path, run_id: str) -> CostEstimate:
 
 def experiment_cost(directory: Path) -> CostEstimate:
     """Total cost of the experiment's runs, or of those that ended if it did not finish."""
-    loaded, run_ids = load_checked_experiment(directory)
-    cost = _cost_of_checked(loaded, run_ids)
-    if loaded.finished:
-        return cost
-    return replace(
-        cost,
-        note=f"{COST_NOTE} {UNFINISHED_NOTE}",
-        interrupted=interrupted_runs(directory, loaded),
-    )
+    _checked, cost, _failed = _checked_cost(directory)
+    return cost
 
 
 def experiment_view(directory: Path) -> str:
     """How many runs of a verified experiment ended, which of them failed, and the total cost."""
-    cost = experiment_cost(directory)
-    plan = load_plan(directory)
-    index = _index(directory)
-    ended: list[str] = []
-    failed: list[str] = []
-    for run in plan.runs:
-        ending = RunLog(directory, run.run_id, index).run_record()
-        if ending is None:
-            continue
-        ended.append(run.run_id)
-        if ending.stop == "error":
-            failed.append(run.run_id)
+    checked, cost, failed = _checked_cost(directory)
+    plan = checked.loaded.plan
     lines = [
         f"Experiment {plan.experiment_id}",
         "No model ran" if plan.agent == "scripted" else f"Model {plan.provider}/{plan.model}",
-        f"Runs ended: {len(ended)} of {len(plan.runs)} planned",
+        f"Runs ended: {len(checked.ended)} of {len(plan.runs)} planned",
         *(f"Stopped with an error: {run_id}" for run_id in failed),
         cost.note,
         f"Pricing source: {cost.source}",

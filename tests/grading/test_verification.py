@@ -14,7 +14,8 @@ from typing import Any, cast
 import pytest
 
 from gonzago.events.evidence import VerifiedRun
-from gonzago.events.index import IndexRecords
+from gonzago.events.index import EventIndex, IndexRecords
+from gonzago.events.store import RunLog
 from gonzago.experiments.load import LoadedExperiment
 from gonzago.grading import regrade as regrade_module
 from gonzago.grading import view as view_module
@@ -320,6 +321,31 @@ def test_unfinished_cost_keeps_interrupted_runs_from_the_same_snapshot(
     assert cost.interrupted == (SECOND,)
     assert any(line.endswith(", incomplete") for line in cost_lines(cost))
     assert len(loads) == 1
+
+
+def test_unfinished_summary_keeps_the_ending_files_from_the_first_look(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = experiment(tmp_path, stop_at=3, failure=KeyboardInterrupt())
+    original = view_module.verified_checked_account
+
+    def verify_then_publish(*args: Any, **kwargs: Any) -> tuple[VerifiedRun, RunAccount]:
+        checked = original(*args, **kwargs)
+        ending = RunLog(root, FIRST).run_record()
+        assert ending is not None
+        if not (root / SECOND / "run.json").exists():
+            RunLog(root, SECOND, EventIndex(root)).record_run(
+                ending.model_copy(update={"run_id": SECOND})
+            )
+        return checked
+
+    monkeypatch.setattr(view_module, "verified_checked_account", verify_then_publish)
+    shown = experiment_view(root)
+
+    assert "Runs ended: 1 of 2 planned" in shown
+    assert f"Not counted: {SECOND} was interrupted" in shown
+    assert "API charges: estimated USD" in shown
+    assert ", incomplete" in shown
 
 
 def test_experiment_cost_reuses_the_account_from_verification(

@@ -45,6 +45,14 @@ class _CheckedRun(NamedTuple):
     indexed_ending: str | None
 
 
+class CheckedExperiment(NamedTuple):
+    """One operation's loaded experiment, with ended and interrupted runs classified once."""
+
+    loaded: LoadedExperiment
+    ended: tuple[str, ...]
+    interrupted: tuple[str, ...]
+
+
 def _scenario(scenario_id: str) -> AcmeSoftware:
     if scenario_id != "acme_software":
         raise ValueError(f"unknown scenario {scenario_id}")
@@ -225,33 +233,7 @@ def _operation(
     return loaded
 
 
-def verify_run(
-    root: Path,
-    run_id: str,
-    index: EventIndex | IndexRecords | None = None,
-    plan: ExperimentPlan | None = None,
-) -> RunRecord:
-    """Check one run's records, verified log and ending without scoring it.
-
-    The plan and index saved in ``root`` are used when the caller does not pass them. In a
-    finished experiment, the run must also match the completion record.
-    """
-    return _verify_run(root, run_id, index, plan)
-
-
-def verified_checked_run(
-    root: Path,
-    run_id: str,
-    loaded: LoadedExperiment | None = None,
-    index: EventIndex | IndexRecords | None = None,
-    plan: ExperimentPlan | None = None,
-) -> VerifiedRun:
-    """Verify one run and return the read-only view built from the bytes that were checked."""
-    view, _account = verified_checked_account(root, run_id, loaded, index, plan)
-    return view
-
-
-def verified_checked_account(
+def _verified_account(
     root: Path,
     run_id: str,
     loaded: LoadedExperiment | None = None,
@@ -265,14 +247,29 @@ def verified_checked_account(
     return view, account
 
 
-def _verify_run(
+def verify_run(
     root: Path,
     run_id: str,
     index: EventIndex | IndexRecords | None = None,
     plan: ExperimentPlan | None = None,
-    loaded: LoadedExperiment | None = None,
 ) -> RunRecord:
-    return verified_checked_run(root, run_id, loaded, index, plan).ending
+    """Check one run's records, verified log and ending without scoring it.
+
+    The plan and index saved in ``root`` are used when the caller does not pass them. In a
+    finished experiment, the run must also match the completion record.
+    """
+    return _verified_account(root, run_id, index=index, plan=plan)[0].ending
+
+
+def verified_checked_account(
+    root: Path,
+    run_id: str,
+    loaded: LoadedExperiment | None = None,
+    index: EventIndex | IndexRecords | None = None,
+    plan: ExperimentPlan | None = None,
+) -> tuple[VerifiedRun, RunAccount]:
+    """Verify one run and return the checked view with the account reconciled from it."""
+    return _verified_account(root, run_id, loaded, index, plan)
 
 
 def _require_bound(
@@ -411,7 +408,14 @@ def is_finished(directory: Path) -> bool:
     return load_completion(directory) is not None
 
 
-def _interrupted(loaded: LoadedExperiment) -> tuple[str, ...]:
+def _saved_endings(loaded: LoadedExperiment) -> frozenset[str]:
+    """Run IDs whose ending file is present, read once for this operation."""
+    return frozenset(
+        run.run_id for run in loaded.roster if (loaded.directory / run.run_id / "run.json").exists()
+    )
+
+
+def _interrupted(loaded: LoadedExperiment, saved_endings: frozenset[str]) -> tuple[str, ...]:
     """Runs that were started and killed before they ended, so their cost is unknown.
 
     The index gets an ending's hash before the ending is saved. A run whose ending was
@@ -425,7 +429,7 @@ def _interrupted(loaded: LoadedExperiment) -> tuple[str, ...]:
         for run in loaded.roster
         if run.run_id in started
         and loaded.index.ending(run.run_id) is None
-        and not (loaded.directory / run.run_id / "run.json").exists()
+        and run.run_id not in saved_endings
     )
 
 
@@ -441,10 +445,12 @@ def interrupted_runs(directory: Path, loaded: LoadedExperiment | None = None) ->
         loaded = load_experiment(directory)
     elif loaded.directory != directory:
         raise ValueError(f"{directory}: the loaded experiment is from another folder")
-    return _interrupted(loaded)
+    return _interrupted(loaded, _saved_endings(loaded))
 
 
-def _checked_plan(loaded: LoadedExperiment, *, finished: bool) -> LoadedExperiment:
+def _checked_plan(
+    loaded: LoadedExperiment, *, finished: bool, saved_endings: frozenset[str]
+) -> LoadedExperiment:
     """The loaded experiment, once the folder, the plan and the index name the same runs.
 
     An unfinished experiment needs only the runs that were started. A run killed as it
@@ -453,7 +459,8 @@ def _checked_plan(loaded: LoadedExperiment, *, finished: bool) -> LoadedExperime
     expected = {run.run_id for run in loaded.roster}
     started = set(loaded.index.heads())
     present = _present_runs(loaded.directory)
-    needed = expected if finished else (expected & started) - set(_interrupted(loaded))
+    interrupted = set(_interrupted(loaded, saved_endings))
+    needed = expected if finished else (expected & started) - interrupted
     missing = sorted(needed - present)
     extra = sorted(present - expected)
     if missing:
@@ -470,8 +477,7 @@ def _checked_plan(loaded: LoadedExperiment, *, finished: bool) -> LoadedExperime
         ended = {
             run.run_id
             for run in loaded.roster
-            if loaded.index.ending(run.run_id) is not None
-            or (loaded.directory / run.run_id / "run.json").exists()
+            if loaded.index.ending(run.run_id) is not None or run.run_id in saved_endings
         }
         missing_heads = sorted(((present | ended) & expected) - started)
         if missing_heads:
@@ -484,8 +490,8 @@ def _checked_plan(loaded: LoadedExperiment, *, finished: bool) -> LoadedExperime
     return loaded
 
 
-def _ended_run_ids(loaded: LoadedExperiment) -> tuple[str, ...]:
-    interrupted = set(_interrupted(loaded))
+def _ended_run_ids(loaded: LoadedExperiment, saved_endings: frozenset[str]) -> tuple[str, ...]:
+    interrupted = set(_interrupted(loaded, saved_endings))
     run_ids = tuple(run.run_id for run in loaded.roster if run.run_id not in interrupted)
     if not loaded.finished:
         started = set(loaded.index.heads())
@@ -493,15 +499,21 @@ def _ended_run_ids(loaded: LoadedExperiment) -> tuple[str, ...]:
     return run_ids
 
 
-def load_checked_experiment(directory: Path) -> tuple[LoadedExperiment, tuple[str, ...]]:
-    """Load an experiment, check the plan and roster, and return the runs that ended.
+def load_checked_experiment(directory: Path) -> CheckedExperiment:
+    """Load an experiment, check the plan and roster, and classify ended and interrupted runs.
 
     An unfinished experiment is accepted, with only the runs that ended. An interrupted run
     has no ending to check, so it is left out. Each returned run still has to be verified.
+    Ending files are read once, so later publication cannot change this classification.
     """
     loaded = load_experiment(directory)
-    loaded = _checked_plan(loaded, finished=loaded.finished)
-    return loaded, _ended_run_ids(loaded)
+    saved_endings = _saved_endings(loaded)
+    loaded = _checked_plan(loaded, finished=loaded.finished, saved_endings=saved_endings)
+    return CheckedExperiment(
+        loaded,
+        _ended_run_ids(loaded, saved_endings),
+        _interrupted(loaded, saved_endings),
+    )
 
 
 def verify_experiment(directory: Path) -> tuple[str, ...]:
@@ -510,11 +522,11 @@ def verify_experiment(directory: Path) -> tuple[str, ...]:
     An unfinished experiment is accepted, with only the runs that ended. An interrupted run
     has no ending to check, so it is left out.
     """
-    loaded, run_ids = load_checked_experiment(directory)
-    checked = [_checked_run(loaded, run_id) for run_id in run_ids]
-    for run in checked:
+    checked = load_checked_experiment(directory)
+    verified = [_checked_run(checked.loaded, run_id) for run_id in checked.ended]
+    for run in verified:
         _require_bound(
-            loaded,
+            checked.loaded,
             run.run_id,
             context_digest=run.context_digest,
             planted_digest=run.planted_digest,
@@ -523,12 +535,13 @@ def verify_experiment(directory: Path) -> tuple[str, ...]:
             log_head=run.log_head,
             indexed_ending=run.indexed_ending,
         )
-    return run_ids
+    return checked.ended
 
 
 def regrade_experiment(directory: Path) -> tuple[Outcome, ...]:
     """Rebuild every planned run of a finished experiment from its context and verified log."""
-    loaded = _checked_plan(load_experiment(directory), finished=True)
+    loaded = load_experiment(directory)
+    loaded = _checked_plan(loaded, finished=True, saved_endings=_saved_endings(loaded))
     outcomes = tuple(_regrade_run(directory, run.run_id, loaded=loaded) for run in loaded.roster)
     if not loaded.finished:
         raise ValueError(
