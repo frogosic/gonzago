@@ -1,5 +1,6 @@
 import inspect
 import json
+from math import fsum
 from pathlib import Path
 
 import pytest
@@ -91,7 +92,34 @@ def test_usage_includes_every_call_even_without_a_report(tmp_path: Path) -> None
     grade = grade_worker(ACME, SEED, RunLog(tmp_path, "usage"))
     assert grade.steps == 2
     assert grade.tokens == 39
-    assert grade.cost_usd == pytest.approx(0.003)
+    assert grade.cost_usd == fsum([0.001, 0.002])
+
+
+def test_usage_cost_keeps_stable_floating_point_accumulation(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "usage")
+    log.record_planted(())
+    result = b'{"entries":[]}'
+    for _ in range(10):
+        event = Event(
+            run_id=log.run_id,
+            step=log.next_step,
+            started_at=float(log.next_step),
+            duration_ms=1,
+            role="worker",
+            tool="list_dir",
+            args={"path": "."},
+            result_digest=digest(result),
+            result_preview=result.decode(),
+            prev_hash=log.head,
+            tokens_in=0,
+            tokens_out=0,
+            cost_usd=0.1,
+        )
+        log.append(event, result)
+
+    grade = grade_worker(ACME, SEED, RunLog(tmp_path, "usage"))
+    assert grade.cost_usd == 1.0
+    assert grade.cost_usd == fsum([0.1] * 10)
 
 
 def test_grading_does_not_take_a_saved_head() -> None:

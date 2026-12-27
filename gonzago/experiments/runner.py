@@ -40,7 +40,7 @@ from gonzago.experiments.record import (
     save_rates,
 )
 from gonzago.experiments.spec import ExperimentSpec
-from gonzago.grading.grader import grade_run
+from gonzago.grading.grader import grade_run, outcome_bytes
 from gonzago.revision import harness_revision
 from gonzago.sandbox.clock import Clock, SystemClock
 from gonzago.sandbox.kb import KnowledgeBase
@@ -74,7 +74,7 @@ def _write_outcome(log: RunLog, outcome: Outcome) -> None:
     if path.exists():
         raise ValueError(f"run {log.run_id} already records its outcome")
     partial = path.with_name("outcome.json.partial")
-    _ = partial.write_bytes(outcome.model_dump_json().encode())
+    _ = partial.write_bytes(outcome_bytes(outcome))
     _ = partial.replace(path)
 
 

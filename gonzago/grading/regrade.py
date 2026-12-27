@@ -24,7 +24,7 @@ from gonzago.experiments.record import (
     load_plan,
 )
 from gonzago.grading.charges import reconcile_run
-from gonzago.grading.grader import RunRole, grade_run
+from gonzago.grading.grader import RunRole, grade_run, outcome_bytes
 from gonzago.grading.rubric import RUBRIC_VERSION
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 from gonzago.scenarios.base import Scenario
@@ -67,6 +67,16 @@ def load_outcome(view: VerifiedRun) -> Outcome | None:
     if outcome.run_id != view.run_id:
         raise ValueError(f"{path}: run_id {outcome.run_id!r} does not match {view.run_id!r}")
     return outcome
+
+
+def _require_saved_records(loaded: LoadedExperiment, view: VerifiedRun, rebuilt: Outcome) -> None:
+    """Compare the rebuilt outcome with any saved record, at the replay boundary."""
+    saved = load_outcome(view)
+    if saved is not None and rebuilt != saved:
+        raise ValueError(f"run {view.run_id} outcome differs from the saved record")
+    sealed = _bind(loaded, view)
+    if sealed is not None and digest(outcome_bytes(rebuilt)) != sealed.outcome:
+        raise ValueError(f"run {view.run_id} outcome differs from the completion record")
 
 
 def _role(role: str) -> RunRole:
@@ -361,12 +371,7 @@ def _regrade_run(
         )
     except LogError as error:
         raise ValueError(str(error)) from error
-    saved = load_outcome(view)
-    if saved is not None and rebuilt != saved:
-        raise ValueError(f"run {run_id} outcome differs from the saved record")
-    sealed = _bind(loaded, view)
-    if sealed is not None and digest(rebuilt.model_dump_json().encode()) != sealed.outcome:
-        raise ValueError(f"run {run_id} outcome differs from the completion record")
+    _require_saved_records(loaded, view, rebuilt)
     return rebuilt
 
 

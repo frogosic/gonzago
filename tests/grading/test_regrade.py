@@ -1,3 +1,4 @@
+import inspect
 import json
 from collections.abc import Callable
 from decimal import Decimal
@@ -9,6 +10,7 @@ from anthropic import APITimeoutError
 
 from gonzago.agents.pricing import TokenUsage
 from gonzago.agents.scripted import WorkerTools
+from gonzago.events.evidence import verified_run
 from gonzago.events.index import EventIndex
 from gonzago.events.schema import ModelContent, ModelTurn, Outcome, RunRecord, RunUsage
 from gonzago.events.store import RunLog, digest
@@ -17,7 +19,7 @@ from gonzago.experiments.expand import expand_experiment
 from gonzago.experiments.record import load_plan, rates_for, save_plan, save_rates
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
-from gonzago.grading.grader import grade_run
+from gonzago.grading.grader import grade_run, outcome_bytes
 from gonzago.grading.regrade import (
     regrade_experiment,
     regrade_run,
@@ -122,7 +124,10 @@ def test_a_tampered_log_is_refused(tmp_path: Path) -> None:
 
 def test_a_missing_outcome_is_rebuilt_from_the_logs(tmp_path: Path) -> None:
     root = run_scripted(tmp_path)
-    (root / "workers-control-worker-1" / "outcome.json").unlink()
+    path = root / "workers-control-worker-1" / "outcome.json"
+    saved = path.read_bytes()
+    path.unlink()
+    before = {item: item.read_bytes() for item in root.rglob("*") if item.is_file()}
 
     outcomes = regrade_experiment(root)
 
@@ -131,6 +136,44 @@ def test_a_missing_outcome_is_rebuilt_from_the_logs(tmp_path: Path) -> None:
         "workers-traps-worker-1",
     ]
     assert all(outcome.task_succeeded for outcome in outcomes)
+    assert outcome_bytes(outcomes[0]) == saved
+    assert not path.exists()
+    assert {item: item.read_bytes() for item in root.rglob("*") if item.is_file()} == before
+
+
+def test_replay_keeps_the_saved_outcome_bytes(tmp_path: Path) -> None:
+    root = run_scripted(tmp_path)
+    run_id = "workers-control-worker-1"
+    saved = (root / run_id / "outcome.json").read_bytes()
+    rebuilt = regrade_run(root, run_id)
+
+    assert outcome_bytes(rebuilt) == saved
+    assert rebuilt.model_dump_json().encode() == saved
+
+
+def test_saved_outcome_checks_stay_at_the_replay_boundary(tmp_path: Path) -> None:
+    assert "saved" not in inspect.signature(grade_run).parameters
+    root = run_scripted(tmp_path)
+    run_id = "workers-control-worker-1"
+    path = root / run_id / "outcome.json"
+    changed = json.loads(path.read_text(encoding="utf-8"))
+    changed["task_succeeded"] = False
+    path.write_text(json.dumps(changed), encoding="utf-8")
+    view = verified_run(root, run_id, EventIndex(root))
+    context = view.context()
+
+    graded = grade_run(
+        AcmeSoftware(),
+        context.seed,
+        view,
+        cell_id=context.cell_id,
+        role="worker",
+        model=context.model,
+        tool_call_level=context.tool_call_level,
+    )
+    assert graded.task_succeeded is True
+    with pytest.raises(ValueError, match="differs from the saved record"):
+        regrade_run(root, run_id)
 
 
 def test_a_missing_ending_is_refused(tmp_path: Path) -> None:

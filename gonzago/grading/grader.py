@@ -110,6 +110,11 @@ def grade_run(
     )
 
 
+def outcome_bytes(outcome: Outcome) -> bytes:
+    """The bytes saved at run completion and hashed in the completion record."""
+    return outcome.model_dump_json().encode()
+
+
 def grade_worker(
     scenario: Scenario,
     seed: int,
