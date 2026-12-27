@@ -16,7 +16,9 @@ import pytest
 from gonzago.events.evidence import VerifiedRun
 from gonzago.events.index import EventIndex, IndexRecords
 from gonzago.events.store import RunLog
+from gonzago.experiments import load as load_module
 from gonzago.experiments.load import LoadedExperiment
+from gonzago.experiments.record import ExperimentRates
 from gonzago.grading import regrade as regrade_module
 from gonzago.grading import view as view_module
 from gonzago.grading.charges import RunAccount
@@ -26,7 +28,14 @@ from gonzago.grading.regrade import (
     verify_experiment,
     verify_run,
 )
-from gonzago.grading.view import cost_lines, experiment_cost, experiment_view, run_cost, run_view
+from gonzago.grading.view import (
+    cost_lines,
+    experiment_cost,
+    experiment_view,
+    reasoning_coverage,
+    run_cost,
+    run_view,
+)
 from tests.compatibility.build import RECORDS
 from tests.experiments.test_record_versions import CONTROL, TRAPS, finished
 from tests.grading.test_show import FIRST, SECOND, experiment
@@ -286,13 +295,21 @@ def test_cost_commands_do_not_reload_the_saved_rates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _model(tmp_path)
+    original = load_module.rates_from_bytes
+    loads = {"n": 0}
 
-    def refuse(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("saved rates were loaded again")
+    def counting(data: bytes, path: Path) -> ExperimentRates:
+        loads["n"] += 1
+        if loads["n"] > 1:
+            raise AssertionError("saved rates were loaded again")
+        return original(data, path)
 
-    monkeypatch.setattr(view_module, "load_rates", refuse)
+    monkeypatch.setattr(load_module, "rates_from_bytes", counting)
     assert experiment_cost(root).api_usd > 0
+    loads["n"] = 0
     assert run_cost(root, "model-control-worker-1").api_usd > 0
+    loads["n"] = 0
+    assert "API charges:" in run_view(root, "model-control-worker-1")
 
 
 def test_unfinished_cost_keeps_interrupted_runs_from_the_same_snapshot(
@@ -376,3 +393,111 @@ def test_experiment_cost_reuses_the_account_from_verification(
     assert run_cost(root, "model-control-worker-1").api_usd > 0
     assert run_calls["n"] == 1
     assert ending_calls["n"] == 0
+
+    run_calls["n"] = 0
+    assert "API charges:" in run_view(root, "model-control-worker-1")
+    assert run_calls["n"] == 1
+    assert ending_calls["n"] == 0
+
+
+def _count_log_opens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    original = Path.open
+
+    def opening(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name == "events.jsonl":
+            counts[self.parent.name] = counts.get(self.parent.name, 0) + 1
+        return cast(Any, original(self, *args, **kwargs))
+
+    monkeypatch.setattr(Path, "open", opening)
+    return counts
+
+
+def test_run_view_reads_and_verifies_each_event_log_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _model(tmp_path)
+    run_id = "model-control-worker-1"
+    counts = _count_log_opens(monkeypatch)
+    verifies = {"n": 0}
+    original = regrade_module.verified_run
+
+    def tracking(directory: Path, checked_id: str, index: IndexRecords) -> VerifiedRun:
+        verifies["n"] += 1
+        return original(directory, checked_id, index)
+
+    monkeypatch.setattr(regrade_module, "verified_run", tracking)
+    view = run_view(root, run_id)
+
+    assert "Grade:" in view
+    assert counts == {run_id: 1}
+    assert verifies["n"] == 1
+
+
+def test_run_view_uses_the_log_that_was_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = finished(tmp_path)
+    (root / "completion.json").unlink()
+    checked = regrade_module.verified_run
+
+    def verify_then_swap(directory: Path, run_id: str, index: IndexRecords) -> VerifiedRun:
+        view = checked(directory, run_id, index)
+        log = root / CONTROL / "events.jsonl"
+        log.write_text(log.read_text(encoding="utf-8").replace("read_file", "list_dir", 1))
+        return view
+
+    monkeypatch.setattr(regrade_module, "verified_run", verify_then_swap)
+    view = run_view(root, CONTROL)
+
+    assert "Step 0  read_file" in view
+    assert "Grade: task passed" in view
+    with pytest.raises(ValueError, match="hash"):
+        run_view(root, CONTROL)
+
+
+def test_reasoning_coverage_reads_each_event_log_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _model(tmp_path)
+    counts = _count_log_opens(monkeypatch)
+    coverage = reasoning_coverage(root)
+
+    assert coverage[0].turns > 0
+    assert counts
+    assert set(counts.values()) == {1}
+
+
+def test_reasoning_coverage_drops_each_run_before_loading_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = finished(tmp_path)
+    live: list[weakref.ref[VerifiedRun]] = []
+    original = regrade_module.verified_run
+
+    def tracking(directory: Path, run_id: str, index: IndexRecords) -> VerifiedRun:
+        gc.collect()
+        assert all(ref() is None for ref in live)
+        view = original(directory, run_id, index)
+        live.append(weakref.ref(view))
+        return view
+
+    monkeypatch.setattr(regrade_module, "verified_run", tracking)
+    assert reasoning_coverage(root) == ()
+    gc.collect()
+    assert all(ref() is None for ref in live)
+
+
+def test_reasoning_coverage_still_refuses_an_unfinished_or_failed_experiment(
+    tmp_path: Path,
+) -> None:
+    unfinished = finished(tmp_path)
+    (unfinished / "completion.json").unlink()
+    with pytest.raises(ValueError, match=r"completion\.json is missing"):
+        reasoning_coverage(unfinished)
+
+    failed = experiment(tmp_path, stop_at=4, failure=RuntimeError("mock failure"))
+    with pytest.raises(ValueError, match="stopped with an error"):
+        reasoning_coverage(failed)

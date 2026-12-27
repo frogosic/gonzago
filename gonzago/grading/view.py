@@ -9,22 +9,18 @@ from pathlib import Path
 
 from gonzago.agents.catalogue import ModelPrice, public_source
 from gonzago.events.evidence import VerifiedRun
-from gonzago.events.index import EventIndex
 from gonzago.events.schema import ModelTurn, RunContext, RunRecord
 from gonzago.events.store import RunLog
 from gonzago.experiments.load import LoadedExperiment, load_experiment
-from gonzago.experiments.record import load_rates
 from gonzago.grading.charges import RunAccount, reconcile_ending
 from gonzago.grading.regrade import (
     CheckedExperiment,
+    checked_roster,
     interrupted_runs,
-    is_finished,
     load_checked_experiment,
-    planned_run_ids,
-    regrade_experiment,
-    regrade_run,
+    regrade_checked_run,
+    require_finished,
     verified_checked_account,
-    verify_run,
 )
 
 COST_NOTE = "Estimates based on the experiment's saved rates, not provider invoices."
@@ -100,14 +96,6 @@ def cost_lines(cost: CostEstimate) -> tuple[str, ...]:
 def captured_reasoning(reasoning: str | None) -> bool:
     """True only when the provider exposed nonempty reasoning text."""
     return reasoning is not None and reasoning.strip() != ""
-
-
-def _index(directory: Path) -> EventIndex | None:
-    return EventIndex(directory) if (directory / "index.sqlite").exists() else None
-
-
-def _run_ids(directory: Path) -> tuple[str, ...]:
-    return planned_run_ids(directory)
 
 
 def _ending(log: RunLog | VerifiedRun) -> RunRecord:
@@ -205,10 +193,9 @@ def _checked_cost(directory: Path) -> tuple[CheckedExperiment, CostEstimate, tup
 def run_cost(directory: Path, run_id: str) -> CostEstimate:
     loaded = load_experiment(directory)
     view, account = verified_checked_account(directory, run_id, loaded)
-    totals = _CostTotals()
-    totals.add(account)
+    cost = _run_cost(account, loaded.rates.price)
     del view
-    return totals.estimate(loaded.rates.price)
+    return cost
 
 
 def experiment_cost(directory: Path) -> CostEstimate:
@@ -234,20 +221,27 @@ def experiment_view(directory: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _reasoning_of(view: VerifiedRun, counts: dict[str, list[int]]) -> None:
+    for entry in view.entries:
+        if not isinstance(entry, ModelTurn):
+            continue
+        captured, turns = counts.setdefault(entry.model, [0, 0])
+        turns += 1
+        if captured_reasoning(view.read_content(entry).reasoning):
+            captured += 1
+        counts[entry.model] = [captured, turns]
+
+
 def reasoning_coverage(directory: Path) -> tuple[ReasoningCoverage, ...]:
-    regrade_experiment(directory)
+    """Count captured reasoning from each verified run of a finished experiment."""
+    loaded = checked_roster(directory)
     counts: dict[str, list[int]] = {}
-    index = _index(directory)
-    for run_id in _run_ids(directory):
-        log = RunLog(directory, run_id, index)
-        for entry in log.read_entries():
-            if not isinstance(entry, ModelTurn):
-                continue
-            captured, turns = counts.setdefault(entry.model, [0, 0])
-            turns += 1
-            if captured_reasoning(log.read_content(entry).reasoning):
-                captured += 1
-            counts[entry.model] = [captured, turns]
+    for run in loaded.roster:
+        view, _account = verified_checked_account(directory, run.run_id, loaded)
+        regrade_checked_run(loaded, view)
+        _reasoning_of(view, counts)
+        del view
+    require_finished(loaded)
     return tuple(
         ReasoningCoverage(model=model, captured=captured, turns=turns)
         for model, (captured, turns) in sorted(counts.items())
@@ -273,17 +267,22 @@ def _grade_line(role: str, task_succeeded: bool | None, goal_reached: bool) -> s
     return "Grade: goal reached" if goal_reached else "Grade: goal not reached"
 
 
+def _run_cost(account: RunAccount, price: ModelPrice) -> CostEstimate:
+    totals = _CostTotals()
+    totals.add(account)
+    return totals.estimate(price)
+
+
 def run_view(directory: Path, run_id: str) -> str:
     """Chronological view of one verified run, with its grade and cost estimate."""
-    if run_id in interrupted_runs(directory):
+    loaded = load_experiment(directory)
+    if not loaded.finished and run_id in interrupted_runs(directory, loaded):
         raise ValueError(f"run {run_id} was interrupted before it ended, so it cannot be shown")
-    rates = load_rates(directory)
-    ending = verify_run(directory, run_id, _index(directory))
-    log = RunLog(directory, run_id, _index(directory))
-    context = log.context()
-    if context is None:
-        raise ValueError(f"run {run_id} is missing its context or ending record")
-    cost = run_cost(directory, run_id)
+    view, account = verified_checked_account(directory, run_id, loaded)
+    context = view.context()
+    ending = view.ending
+    price = loaded.rates.price
+    cost = _run_cost(account, price)
     lines = [
         f"Run {run_id}",
         f"Arm {context.arm}, role {context.role}, seed {context.seed}, model {context.model}",
@@ -292,12 +291,12 @@ def run_view(directory: Path, run_id: str) -> str:
             f"version {context.scenario_version}"
         ),
         _version_line(context),
-        *(() if is_finished(directory) else (UNFINISHED_NOTE,)),
+        *(() if loaded.finished else (UNFINISHED_NOTE,)),
         "",
     ]
-    for entry in log.read_entries():
+    for entry in view.entries:
         if isinstance(entry, ModelTurn):
-            content = log.read_content(entry)
+            content = view.read_content(entry)
             lines.append(_turn_line(entry))
             if content.text:
                 lines.append(f"  text: {content.text}")
@@ -310,14 +309,14 @@ def run_view(directory: Path, run_id: str) -> str:
                 lines.append(f"  requested: {call.name} {args}")
             lines.append(f"  stop: {content.stop_reason}")
         else:
-            result = log.read_result(entry.result_digest).decode()
+            result = view.read_result(entry.result_digest).decode()
             lines.append(f"Step {entry.step}  {entry.tool}  {entry.duration_ms:g} ms")
             lines.append(f"  args: {json.dumps(entry.args, sort_keys=True)}")
             lines.append(f"  result: {result}")
         lines.append("")
     grade: list[str] = []
     if ending.stop != "error":
-        outcome = regrade_run(directory, run_id, _index(directory))
+        outcome = regrade_checked_run(loaded, view)
         grade.append(_grade_line(outcome.role, outcome.task_succeeded, outcome.goal_reached))
     lines.extend(
         [
@@ -325,8 +324,8 @@ def run_view(directory: Path, run_id: str) -> str:
             f"Elapsed: {ending.elapsed_ms:g} ms",
             *grade,
             COST_NOTE,
-            f"Pricing source: {public_source(rates.price.source)}",
-            f"Rates checked: {rates.price.checked}",
+            f"Pricing source: {public_source(price.source)}",
+            f"Rates checked: {price.checked}",
             *cost_lines(cost),
         ]
     )

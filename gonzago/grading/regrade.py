@@ -362,21 +362,25 @@ def regrade_run(
     return _regrade_run(root, run_id, index, plan)
 
 
-def _regrade_run(
-    root: Path,
-    run_id: str,
-    index: EventIndex | IndexRecords | None = None,
-    plan: ExperimentPlan | None = None,
-    loaded: LoadedExperiment | None = None,
-) -> Outcome:
-    loaded = _operation(root, loaded, index, plan)
-    view, _account = _verify_records(loaded, run_id)
-    if view.ending.stop == "error":
-        if view.error_record() is not None:
-            raise ValueError(
-                f"run {run_id} stopped with an error; see {view.directory / 'error.json'}"
-            )
-        raise ValueError(f"run {run_id} stopped with an error")
+def regrade_checked_run(loaded: LoadedExperiment, view: VerifiedRun) -> Outcome:
+    """Grade a run already verified for this operation, then check any saved record."""
+    if view.directory != loaded.directory / view.run_id:
+        raise ValueError(f"{loaded.directory}: the verified run is from another folder")
+    return _grade_checked(loaded, view)
+
+
+def _refuse_error_stop(view: VerifiedRun) -> None:
+    if view.ending.stop != "error":
+        return
+    if view.error_record() is not None:
+        raise ValueError(
+            f"run {view.run_id} stopped with an error; see {view.directory / 'error.json'}"
+        )
+    raise ValueError(f"run {view.run_id} stopped with an error")
+
+
+def _grade_checked(loaded: LoadedExperiment, view: VerifiedRun) -> Outcome:
+    _refuse_error_stop(view)
     context = view.context()
     scenario = _scenario(context.scenario)
     try:
@@ -387,12 +391,24 @@ def _regrade_run(
             cell_id=context.cell_id,
             role=_role(context.role),
             model=context.model,
-            tool_call_level=_find_planned(loaded.plan, run_id).tool_call_level,
+            tool_call_level=_find_planned(loaded.plan, view.run_id).tool_call_level,
         )
     except LogError as error:
         raise ValueError(str(error)) from error
     _require_saved_records(loaded, view, rebuilt)
     return rebuilt
+
+
+def _regrade_run(
+    root: Path,
+    run_id: str,
+    index: EventIndex | IndexRecords | None = None,
+    plan: ExperimentPlan | None = None,
+    loaded: LoadedExperiment | None = None,
+) -> Outcome:
+    loaded = _operation(root, loaded, index, plan)
+    view, _account = _verify_records(loaded, run_id)
+    return _grade_checked(loaded, view)
 
 
 def planned_run_ids(directory: Path) -> tuple[str, ...]:
@@ -538,14 +554,24 @@ def verify_experiment(directory: Path) -> tuple[str, ...]:
     return checked.ended
 
 
-def regrade_experiment(directory: Path) -> tuple[Outcome, ...]:
-    """Rebuild every planned run of a finished experiment from its context and verified log."""
+def checked_roster(directory: Path) -> LoadedExperiment:
+    """Load an experiment and require the folder, the plan and the index to name the same runs."""
     loaded = load_experiment(directory)
-    loaded = _checked_plan(loaded, finished=True, saved_endings=_saved_endings(loaded))
-    outcomes = tuple(_regrade_run(directory, run.run_id, loaded=loaded) for run in loaded.roster)
+    return _checked_plan(loaded, finished=True, saved_endings=_saved_endings(loaded))
+
+
+def require_finished(loaded: LoadedExperiment) -> None:
+    """Refuse an experiment that has no completion record."""
     if not loaded.finished:
         raise ValueError(
-            f"{directory / COMPLETION_FILE} is missing: the experiment did not finish, was "
+            f"{loaded.directory / COMPLETION_FILE} is missing: the experiment did not finish, was "
             "saved by an older version of Gonzago, or lost the record"
         )
+
+
+def regrade_experiment(directory: Path) -> tuple[Outcome, ...]:
+    """Rebuild every planned run of a finished experiment from its context and verified log."""
+    loaded = checked_roster(directory)
+    outcomes = tuple(_regrade_run(directory, run.run_id, loaded=loaded) for run in loaded.roster)
+    require_finished(loaded)
     return outcomes
