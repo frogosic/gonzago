@@ -1,7 +1,10 @@
+import gc
 import json
 import shutil
+import weakref
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any, cast
 
 import httpx2
 import pytest
@@ -10,11 +13,14 @@ from typer.testing import CliRunner
 
 from gonzago.agents.catalogue import DEFAULT_PRICING
 from gonzago.cli import app
+from gonzago.events.evidence import VerifiedRun
+from gonzago.events.index import IndexRecords
 from gonzago.events.schema import ModelTurn
 from gonzago.events.store import RunLog
 from gonzago.experiments.record import load_rates
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
+from gonzago.grading import regrade as regrade_module
 from gonzago.grading.view import COST_NOTE, run_view
 from gonzago.reports.build import build_report, comparison_samples, smallest_sample
 from gonzago.reports.render import render_json, render_markdown, render_runs_json, write_report
@@ -980,3 +986,51 @@ def test_reporting_refuses_a_tampered_log(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="hash"):
         build_report(root)
+
+
+def test_reporting_verifies_and_opens_each_event_log_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = run_scripted(tmp_path)
+    opens: dict[str, int] = {}
+    verifies = {"n": 0}
+    original_open = Path.open
+    original_verify = regrade_module.verified_run
+
+    def opening(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name == "events.jsonl":
+            opens[self.parent.name] = opens.get(self.parent.name, 0) + 1
+        return cast(Any, original_open(self, *args, **kwargs))
+
+    def verifying(directory: Path, run_id: str, index: IndexRecords) -> VerifiedRun:
+        verifies["n"] += 1
+        return original_verify(directory, run_id, index)
+
+    monkeypatch.setattr(Path, "open", opening)
+    monkeypatch.setattr(regrade_module, "verified_run", verifying)
+    report = build_report(root)
+
+    assert report.runs
+    assert verifies["n"] == len(report.runs)
+    assert opens
+    assert set(opens.values()) == {1}
+
+
+def test_reporting_drops_each_run_before_loading_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = run_scripted(tmp_path)
+    live: list[weakref.ref[VerifiedRun]] = []
+    original = regrade_module.verified_run
+
+    def tracking(directory: Path, run_id: str, index: IndexRecords) -> VerifiedRun:
+        gc.collect()
+        assert all(ref() is None for ref in live)
+        view = original(directory, run_id, index)
+        live.append(weakref.ref(view))
+        return view
+
+    monkeypatch.setattr(regrade_module, "verified_run", tracking)
+    assert build_report(root).runs
+    gc.collect()
+    assert all(ref() is None for ref in live)

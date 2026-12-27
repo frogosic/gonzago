@@ -272,6 +272,11 @@ def verified_checked_account(
     return _verified_account(root, run_id, loaded, index, plan)
 
 
+def checked_run_account(loaded: LoadedExperiment, run_id: str) -> tuple[VerifiedRun, RunAccount]:
+    """Verify one run and reconcile its account, leaving completion binding to grading."""
+    return _verify_records(loaded, run_id)
+
+
 def _require_bound(
     loaded: LoadedExperiment,
     run_id: str,

@@ -157,6 +157,19 @@ def cost_of(logs: Iterable[RunLog | VerifiedRun], price: ModelPrice) -> CostEsti
     return totals.estimate(price)
 
 
+def cost_of_account(account: RunAccount, price: ModelPrice) -> CostEstimate:
+    """Cost of one verified run from the account already reconciled for this operation."""
+    return _run_cost(account, price)
+
+
+def cost_of_accounts(accounts: Iterable[RunAccount], price: ModelPrice) -> CostEstimate:
+    """Total cost of verified runs from the accounts already reconciled for this operation."""
+    totals = _CostTotals()
+    for account in accounts:
+        totals.add(account)
+    return totals.estimate(price)
+
+
 def _cost_of_checked(
     loaded: LoadedExperiment, run_ids: tuple[str, ...]
 ) -> tuple[CostEstimate, tuple[str, ...]]:
