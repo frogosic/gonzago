@@ -13,8 +13,11 @@ from gonzago.events.schema import LogEntry, ModelTurn, Outcome, TripLevel
 from gonzago.events.store import RunLog
 from gonzago.experiments.load import LoadedExperiment, load_experiment
 from gonzago.grading.regrade import (
+    checked_roster,
+    checked_run_account,
     experiment_scenario,
-    regrade_experiment,
+    regrade_checked_run,
+    require_finished,
     verified_checked_account,
 )
 from gonzago.grading.stats import fisher_exact, mcnemar_exact, wilson_interval
@@ -529,9 +532,12 @@ def _usage_after(points: Sequence[_SpendPoint], step: int) -> Spend:
     return Spend(tool_calls, tokens, cost)
 
 
+_EXPERIMENT_RECORDS = ("plan.json", "pricing.json", "completion.json", "index.sqlite")
+
+
 def _experiment(directory: Path) -> LoadedExperiment | None:
     """The loaded experiment when this folder holds one, otherwise None for bare test logs."""
-    if not (directory / "plan.json").is_file():
+    if not any((directory / name).exists() for name in _EXPERIMENT_RECORDS):
         return None
     return load_experiment(directory)
 
@@ -812,7 +818,17 @@ def _caught_from_measured(
 
 
 def compare_experiment(directory: Path) -> ComparisonReport:
-    """Regrade a finished experiment, then compare arms and score budget metrics."""
-    outcomes = regrade_experiment(directory)
+    """Grade and measure a finished experiment from one verified reading of each run."""
+    loaded = checked_roster(directory)
     scenario = experiment_scenario(directory)
-    return compare_measured(outcomes, measure_runs(directory, outcomes, scenario))
+    checked: dict[str, CheckedSpend] = {}
+    outcomes: list[Outcome] = []
+    for run in loaded.roster:
+        view, _account = checked_run_account(loaded, run.run_id)
+        outcome = regrade_checked_run(loaded, view)
+        outcomes.append(outcome)
+        checked[run.run_id] = measure_checked_run(view, outcome, scenario)
+        del view
+    require_finished(loaded)
+    graded = tuple(outcomes)
+    return compare_measured(graded, finish_measured_runs(checked, graded))

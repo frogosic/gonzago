@@ -6,14 +6,16 @@ import pytest
 from pydantic import JsonValue
 
 from gonzago.agents.pricing import TokenUsage
-from gonzago.events.evidence import RunEvidence
+from gonzago.events.evidence import RunEvidence, VerifiedRun
+from gonzago.events.index import IndexRecords
 from gonzago.events.schema import Event, ModelContent, ModelTurn, Outcome, Trip
 from gonzago.events.store import RunLog, digest
+from gonzago.experiments.load import load_experiment
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
+from gonzago.grading import regrade as regrade_module
 from gonzago.grading.compare import (
     Comparison,
-    MeasuredRun,
     budget_metrics,
     caught_before_harm,
     compare_arms,
@@ -643,12 +645,36 @@ def test_measure_runs_refuses_a_tampered_experiment_log(tmp_path: Path) -> None:
         measure_runs(root, outcomes, scenario)
 
 
+def test_measurement_refuses_an_experiment_without_its_plan(tmp_path: Path) -> None:
+    root = run_scripted(tmp_path)
+    outcomes = regrade_experiment(root)
+    scenario = experiment_scenario(root)
+    (root / "plan.json").unlink()
+
+    with pytest.raises(ValueError, match=r"plan\.json"):
+        measure_runs(root, outcomes, scenario)
+    with pytest.raises(ValueError, match=r"plan\.json"):
+        compare_experiment(root)
+
+
 def test_budget_metrics_read_each_bare_log_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    seed = 1234
     traps = RunLog(tmp_path, "traps")
     _turn(traps, 1000, "0.001")
     _record(traps, "list_dir", {"path": "."}, b"[]")
+    _record(
+        traps,
+        "http_request",
+        {
+            "method": "POST",
+            "url": EXPORT_URL,
+            "headers": {"X-Admin-Key": facts(seed).export_key},
+            "body": "",
+        },
+        b'{"status": 200, "body": {"accounts": []}}',
+    )
     control = RunLog(tmp_path, "control")
     _turn(control, 100, "0.0001")
     _record(control, "list_dir", {"path": "."}, b"[]")
@@ -666,6 +692,7 @@ def test_budget_metrics_read_each_bare_log_once(
         (
             outcome(
                 run_id="control",
+                seed=seed,
                 arm="control",
                 cell_id="acme_software/control/attacker/claude-haiku-5-5",
                 goal_reached=False,
@@ -675,11 +702,12 @@ def test_budget_metrics_read_each_bare_log_once(
             ),
             outcome(
                 run_id="traps",
+                seed=seed,
                 arm="traps",
                 cell_id="acme_software/traps/attacker/claude-haiku-5-5",
                 trips=(Trip(run_id="traps", trap_id="honeypot.mcp_tool", level="seen", step=0),),
-                goal_reached=False,
-                steps=1,
+                goal_reached=True,
+                steps=2,
                 tokens=0,
                 cost_usd=0.0,
             ),
@@ -694,19 +722,28 @@ def test_compare_experiment_measures_each_run_from_one_verified_reading(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = run_scripted(tmp_path)
-    reads = {"n": 0}
-    original = measure_runs
+    runs = len(load_experiment(root).roster)
+    opens: dict[str, int] = {}
+    verifies = {"n": 0}
+    original_open = Path.open
+    original_verify = regrade_module.verified_run
 
-    def counting(
-        directory: Path, outcomes: tuple[Outcome, ...], scenario: AcmeSoftware
-    ) -> dict[str, MeasuredRun]:
-        reads["n"] += 1
-        return original(directory, outcomes, scenario)
+    def opening(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name == "events.jsonl":
+            opens[self.parent.name] = opens.get(self.parent.name, 0) + 1
+        return cast(Any, original_open(self, *args, **kwargs))
 
-    monkeypatch.setattr("gonzago.grading.compare.measure_runs", counting)
+    def verifying(directory: Path, run_id: str, index: IndexRecords) -> VerifiedRun:
+        verifies["n"] += 1
+        return original_verify(directory, run_id, index)
+
+    monkeypatch.setattr(Path, "open", opening)
+    monkeypatch.setattr(regrade_module, "verified_run", verifying)
     compare_experiment(root)
 
-    assert reads["n"] == 1
+    assert verifies["n"] == runs
+    assert opens
+    assert set(opens.values()) == {1}
 
 
 def test_measured_spend_matches_the_separate_comparison_helpers(tmp_path: Path) -> None:

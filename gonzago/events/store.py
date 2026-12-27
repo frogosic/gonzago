@@ -139,6 +139,7 @@ class RunLog:
         self.error_path = self.directory / "error.json"
         self._index = index
         self._state: tuple[str, int, int] | None = None
+        self._entries: list[LogEntry] | None = None
 
     @property
     def head(self) -> str:
@@ -179,6 +180,7 @@ class RunLog:
         if self._index is not None:
             self._index.record(event, new_head)
         self._state = (new_head, next_step, next_turn)
+        self._entries = None
         return new_head
 
     def record_planted(self, planted: Sequence[PlantedTrap]) -> None:
@@ -273,16 +275,21 @@ class RunLog:
 
     def read_entries(self) -> list[LogEntry]:
         """All tool calls and model turns in chain order."""
-        if not self.events_path.exists():
-            return []
-        events: list[LogEntry] = []
-        with self.events_path.open(encoding="utf-8") as file:
-            for line_number, line in enumerate(file, start=1):
-                try:
-                    events.append(RootModel[LogEntry].model_validate_json(line).root)
-                except ValidationError as error:
-                    raise LogError(f"{self.events_path}:{line_number}: invalid event") from error
-        return events
+        if self._entries is None:
+            if not self.events_path.exists():
+                self._entries = []
+            else:
+                events: list[LogEntry] = []
+                with self.events_path.open(encoding="utf-8") as file:
+                    for line_number, line in enumerate(file, start=1):
+                        try:
+                            events.append(RootModel[LogEntry].model_validate_json(line).root)
+                        except ValidationError as error:
+                            raise LogError(
+                                f"{self.events_path}:{line_number}: invalid event"
+                            ) from error
+                self._entries = events
+        return list(self._entries)
 
     def read_content(self, turn: ModelTurn) -> ModelContent:
         return parse_content(self.read_result(turn.result_digest))

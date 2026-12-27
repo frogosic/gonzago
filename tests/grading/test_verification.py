@@ -16,9 +16,7 @@ import pytest
 from gonzago.events.evidence import VerifiedRun
 from gonzago.events.index import EventIndex, IndexRecords
 from gonzago.events.store import RunLog
-from gonzago.experiments import load as load_module
 from gonzago.experiments.load import LoadedExperiment
-from gonzago.experiments.record import ExperimentRates
 from gonzago.grading import regrade as regrade_module
 from gonzago.grading import view as view_module
 from gonzago.grading.charges import RunAccount
@@ -295,21 +293,23 @@ def test_cost_commands_do_not_reload_the_saved_rates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _model(tmp_path)
-    original = load_module.rates_from_bytes
-    loads = {"n": 0}
+    reads = {"n": 0}
+    original = Path.read_bytes
 
-    def counting(data: bytes, path: Path) -> ExperimentRates:
-        loads["n"] += 1
-        if loads["n"] > 1:
-            raise AssertionError("saved rates were loaded again")
-        return original(data, path)
+    def reading(self: Path) -> bytes:
+        if self.name == "pricing.json":
+            reads["n"] += 1
+        return original(self)
 
-    monkeypatch.setattr(load_module, "rates_from_bytes", counting)
+    monkeypatch.setattr(Path, "read_bytes", reading)
     assert experiment_cost(root).api_usd > 0
-    loads["n"] = 0
+    assert reads["n"] == 1
+    reads["n"] = 0
     assert run_cost(root, "model-control-worker-1").api_usd > 0
-    loads["n"] = 0
+    assert reads["n"] == 1
+    reads["n"] = 0
     assert "API charges:" in run_view(root, "model-control-worker-1")
+    assert reads["n"] == 1
 
 
 def test_unfinished_cost_keeps_interrupted_runs_from_the_same_snapshot(
