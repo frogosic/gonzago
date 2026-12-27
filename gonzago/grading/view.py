@@ -12,7 +12,7 @@ from gonzago.events.index import EventIndex
 from gonzago.events.schema import ModelTurn, RunContext, RunRecord
 from gonzago.events.store import RunLog
 from gonzago.experiments.record import load_plan, load_rates
-from gonzago.grading.charges import RunCharges, reconcile_ending
+from gonzago.grading.charges import reconcile_ending
 from gonzago.grading.regrade import (
     interrupted_runs,
     is_finished,
@@ -112,15 +112,6 @@ def _verified_log(directory: Path, run_id: str) -> RunLog:
     return RunLog(directory, run_id, index)
 
 
-def _model_time_ms(log: RunLog, ending: RunRecord, charges: RunCharges) -> float | None:
-    """Time spent on model calls, or None when a sent call's time is unknown."""
-    logged = sum(entry.duration_ms for entry in log.read_entries() if isinstance(entry, ModelTurn))
-    if charges.unreturned_calls == 0:
-        return logged
-    waited = ending.usage.unreturned_call_ms
-    return logged + waited if waited else None
-
-
 def _ending(log: RunLog) -> RunRecord:
     ending = log.run_record()
     if ending is None:
@@ -135,14 +126,14 @@ def cost_of(logs: Iterable[RunLog], price: ModelPrice) -> CostEstimate:
     duration: float | None = 0.0
     for log in logs:
         ending = _ending(log)
-        charges = reconcile_ending(log, ending, price)
-        api += charges.confirmed_usd
-        reserved += charges.reserved_usd
-        reserved_tokens += charges.reserved_tokens
-        calls += charges.calls
-        without_usage += charges.calls_without_usage
-        unreturned += charges.unreturned_calls
-        time_ms = _model_time_ms(log, ending, charges)
+        account = reconcile_ending(log, ending, price)
+        api += account.confirmed_usd
+        reserved += account.reserved_usd
+        reserved_tokens += account.reserved_tokens
+        calls += account.calls
+        without_usage += account.calls_without_usage
+        unreturned += account.unreturned_calls
+        time_ms = account.model_duration_ms
         duration = None if duration is None or time_ms is None else duration + time_ms
     return CostEstimate(
         api_usd=api,

@@ -2,14 +2,12 @@
 
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from pathlib import Path
 
 from gonzago.agents.adapter import adapter_for
 from gonzago.agents.budget import Limits, Usage, first_exceeded
 from gonzago.agents.catalogue import ModelPrice
 from gonzago.events.evidence import RunEvidence
 from gonzago.events.schema import LimitDimension, ModelContent, ModelTurn, RunRecord
-from gonzago.experiments.record import load_rates
 from gonzago.experiments.spec import RoleBudget
 from gonzago.scenarios.base import final_report
 
@@ -26,6 +24,29 @@ class RunCharges:
     calls: int  # every model call sent
     calls_without_usage: int
     unreturned_calls: int  # those that got no usable reply, so no turn was logged
+
+
+@dataclass(frozen=True)
+class RunAccount:
+    """Reconciled charges, timing and optional compute cost for one verified run.
+
+    Confirmed usage, retained reservations, calls without reported usage and calls that
+    never returned stay separate. Compute cost is separate from API charges, and is
+    unknown when a call without a usable reply has no recorded time.
+    """
+
+    confirmed_usd: Decimal
+    reserved_usd: Decimal
+    confirmed_tokens: int
+    reserved_tokens: int
+    tool_calls: int
+    calls: int
+    calls_without_usage: int
+    unreturned_calls: int
+    elapsed_ms: float
+    model_duration_ms: float | None
+    compute_configured: bool
+    compute_usd: Decimal | None
 
 
 @dataclass(frozen=True)
@@ -174,6 +195,19 @@ def _with_unlogged_call(
     )
 
 
+def _logged_call_times(log: RunEvidence) -> list[float]:
+    return [entry.duration_ms for entry in log.read_entries() if isinstance(entry, ModelTurn)]
+
+
+def _model_duration_ms(log: RunEvidence, ending: RunRecord, charges: RunCharges) -> float | None:
+    """Time spent on model calls, or None when a sent call's time is unknown."""
+    logged = sum(_logged_call_times(log))
+    if charges.unreturned_calls == 0:
+        return logged
+    waited = ending.usage.unreturned_call_ms
+    return logged + waited if waited else None
+
+
 def _possible_call_time(log: RunEvidence, ending: RunRecord, charges: RunCharges) -> bool:
     """Calls run one after another, so together they fit within the run's time.
 
@@ -182,9 +216,31 @@ def _possible_call_time(log: RunEvidence, ending: RunRecord, charges: RunCharges
     waited = ending.usage.unreturned_call_ms
     if waited is not None and charges.unreturned_calls != 1:
         return False
-    logged = [entry.duration_ms for entry in log.read_entries() if isinstance(entry, ModelTurn)]
+    logged = _logged_call_times(log)
     rounding_ms = 0.001 * (len(logged) + 1)  # each call's time is rounded on its own
     return sum(logged) + (waited or 0) <= ending.elapsed_ms + rounding_ms
+
+
+def _account(
+    log: RunEvidence, ending: RunRecord, price: ModelPrice, charges: RunCharges
+) -> RunAccount:
+    duration = _model_duration_ms(log, ending, charges)
+    return RunAccount(
+        confirmed_usd=charges.confirmed_usd,
+        reserved_usd=charges.reserved_usd,
+        confirmed_tokens=charges.confirmed_tokens,
+        reserved_tokens=charges.reserved_tokens,
+        tool_calls=charges.tool_calls,
+        calls=charges.calls,
+        calls_without_usage=charges.calls_without_usage,
+        unreturned_calls=charges.unreturned_calls,
+        elapsed_ms=ending.elapsed_ms,
+        model_duration_ms=duration,
+        compute_configured=price.compute_usd_per_hour is not None,
+        compute_usd=(
+            None if duration is None else price.compute_cost_usd(model_duration_ms=duration)
+        ),
+    )
 
 
 def _next_limit(
@@ -226,21 +282,24 @@ def _require_budget_match(
 
 
 def reconcile_run(
-    directory: Path,
     log: RunEvidence,
     ending: RunRecord,
     budget: RoleBudget,
-    price: ModelPrice | None = None,
-) -> RunCharges:
+    price: ModelPrice,
+) -> RunAccount:
     """Refuse an ending that does not match the verified log, saved rates and planned budget."""
-    price = load_rates(directory).price if price is None else price
-    charges = reconcile_ending(log, ending, price)
+    charges = _reconciled_charges(log, ending, price)
     _require_budget_match(log, ending, charges, price, budget)
-    return charges
+    return _account(log, ending, price, charges)
 
 
-def reconcile_ending(log: RunEvidence, ending: RunRecord, price: ModelPrice) -> RunCharges:
+def reconcile_ending(log: RunEvidence, ending: RunRecord, price: ModelPrice) -> RunAccount:
     """Refuse an ending that does not match the verified log at these rates."""
+    return _account(log, ending, price, _reconciled_charges(log, ending, price))
+
+
+def _reconciled_charges(log: RunEvidence, ending: RunRecord, price: ModelPrice) -> RunCharges:
+    """The charges of a verified run, once its ending matches the log at these rates."""
     charges = _charges_from_log(log, price)
     usage = ending.usage
     last = _last_reply(log)

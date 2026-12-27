@@ -318,7 +318,7 @@ def _verify_records(loaded: LoadedExperiment, run_id: str) -> VerifiedRun:
     _require_supported_versions(context, scenario, plan, planned)
     _require_planting(run_id, view.planted(), planned, scenario)
     _require_agent_kind(view, plan)
-    reconcile_run(loaded.directory, view, ending, planned.budget, loaded.rates.price)
+    reconcile_run(view, ending, planned.budget, loaded.rates.price)
     return view
 
 
