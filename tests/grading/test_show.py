@@ -109,6 +109,7 @@ def test_a_failed_paid_run_shows_what_is_confirmed_and_what_is_held(tmp_path: Pa
     view = show(root, SECOND)
     assert UNFINISHED_NOTE in view
     assert "Stop: error\n" in view
+    assert "Grade:" not in view
     assert charged(view) == (REPLY_USD, ", incomplete")
 
 
