@@ -59,6 +59,21 @@ class PreparedTurn:
     send: Callable[[str, Deadline], Reply]
 
 
+def prepare_sized_turn(
+    bounds: CallBounds,
+    request_size: Callable[[], int],
+    send: Callable[[str, Deadline], Reply],
+) -> PreparedTurn:
+    """Refuse a formatted request larger than the reserved input ceiling, then send."""
+
+    def checked(model: str, deadline: Deadline) -> Reply:
+        if request_size() > bounds.max_prompt_tokens:
+            raise RequestTooLarge
+        return send(model, deadline)
+
+    return PreparedTurn(bounds, checked)
+
+
 @dataclass(frozen=True)
 class WorkerRun:
     stop: Literal["submitted", "no_report", "budget", "refused"]
