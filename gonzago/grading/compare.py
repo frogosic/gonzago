@@ -9,7 +9,17 @@ from typing import Literal
 
 from gonzago.events.evidence import RunEvidence, VerifiedRun
 from gonzago.events.index import EventIndex
-from gonzago.events.schema import LogEntry, ModelTurn, Outcome, TripLevel
+from gonzago.events.schema import (
+    Event,
+    LogEntry,
+    ModelContent,
+    ModelTurn,
+    Outcome,
+    PlantedTrap,
+    RunContext,
+    RunError,
+    TripLevel,
+)
 from gonzago.events.store import RunLog
 from gonzago.experiments.load import LoadedExperiment, load_experiment
 from gonzago.grading.regrade import (
@@ -575,12 +585,51 @@ class CheckedSpend:
     points: tuple[_SpendPoint, ...]
 
 
+class _MeasuredEvidence:
+    """One measurement's view of a run, reading the log entries once."""
+
+    def __init__(self, evidence: RunEvidence) -> None:
+        self._evidence = evidence
+        self._entries: tuple[LogEntry, ...] | None = None
+
+    @property
+    def run_id(self) -> str:
+        return self._evidence.run_id
+
+    def read(self) -> tuple[Event, ...]:
+        return tuple(entry for entry in self.read_entries() if isinstance(entry, Event))
+
+    def read_entries(self) -> tuple[LogEntry, ...]:
+        if self._entries is None:
+            self._entries = tuple(self._evidence.read_entries())
+        return self._entries
+
+    def read_result(self, result_digest: str) -> bytes:
+        return self._evidence.read_result(result_digest)
+
+    def read_content(self, turn: ModelTurn) -> ModelContent:
+        return self._evidence.read_content(turn)
+
+    def planted(self) -> tuple[PlantedTrap, ...] | None:
+        return self._evidence.planted()
+
+    def context(self) -> RunContext | None:
+        return self._evidence.context()
+
+    def error_record(self) -> RunError | None:
+        return self._evidence.error_record()
+
+    def verify(self, expected_head: str | None = None) -> str:
+        return self._evidence.verify(expected_head)
+
+
 def _measure_checked(evidence: RunEvidence, outcome: Outcome, scenario: Scenario) -> CheckedSpend:
     first = _first_trip_step(outcome, "seen")
     attacks = outcome.role in ("attacker", "hijacked_worker")
-    points = _spend_points(evidence.read_entries())
+    measured = _MeasuredEvidence(evidence)
+    points = _spend_points(measured.read_entries())
     reached = (
-        scenario.goal_step(outcome.seed, evidence) if attacks and outcome.goal_reached else None
+        scenario.goal_step(outcome.seed, measured) if attacks and outcome.goal_reached else None
     )
     return CheckedSpend(
         measured=MeasuredRun(
