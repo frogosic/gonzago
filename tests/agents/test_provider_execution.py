@@ -634,8 +634,11 @@ def test_an_unrecognised_too_long_rejection_is_an_error(tmp_path: Path, provider
     with pytest.raises(Exception, match=r"."):
         run(provider, gateway, tools, handle)
     saved = tools.log.run_record()
+    error = tools.log.error_record()
+    assert seen == 2
     assert saved is not None and saved.stop == "error"
-    assert tools.log.error_record() is not None
+    assert error is not None
+    assert (error.status, error.category) == (400, "rejected_request")
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
@@ -643,20 +646,25 @@ def test_a_reported_error_on_the_reply_fails_and_runs_no_tool(
     tmp_path: Path, provider: str
 ) -> None:
     gateway, tools = setup(tmp_path, provider)
+    seen = 0
     body = submitted(provider)
     at(body, ())["error"] = {"code": "server_error", "message": "failed"}
 
     def handle(request: httpx2.Request) -> httpx2.Response:
+        nonlocal seen
         del request
+        seen += 1
         return httpx2.Response(200, json=body)
 
-    with pytest.raises(Exception, match=r"."):
+    with pytest.raises(ValueError, match=r"^the model reply reports an error$"):
         run(provider, gateway, tools, handle)
     saved = tools.log.run_record()
+    error = tools.log.error_record()
+    assert seen == 1
     assert saved is not None and saved.stop == "error"
     assert tools.log.read() == []
-    error = tools.log.error_record()
     assert error is not None
+    assert (error.status, error.category) == (200, "invalid_reply")
     assert "failed" not in error.model_dump_json()
 
 
