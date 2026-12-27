@@ -8,18 +8,21 @@ from decimal import Decimal
 from pathlib import Path
 
 from gonzago.agents.catalogue import ModelPrice, public_source
+from gonzago.events.evidence import VerifiedRun
 from gonzago.events.index import EventIndex
 from gonzago.events.schema import ModelTurn, RunContext, RunRecord
 from gonzago.events.store import RunLog
+from gonzago.experiments.load import LoadedExperiment, load_experiment
 from gonzago.experiments.record import load_plan, load_rates
-from gonzago.grading.charges import reconcile_ending
+from gonzago.grading.charges import RunAccount, reconcile_ending
 from gonzago.grading.regrade import (
     interrupted_runs,
     is_finished,
+    load_checked_experiment,
     planned_run_ids,
     regrade_experiment,
     regrade_run,
-    verify_experiment,
+    verified_checked_run,
     verify_run,
 )
 
@@ -106,62 +109,87 @@ def _run_ids(directory: Path) -> tuple[str, ...]:
     return planned_run_ids(directory)
 
 
-def _verified_log(directory: Path, run_id: str) -> RunLog:
-    index = _index(directory)
-    verify_run(directory, run_id, index)
-    return RunLog(directory, run_id, index)
-
-
-def _ending(log: RunLog) -> RunRecord:
+def _ending(log: RunLog | VerifiedRun) -> RunRecord:
+    if isinstance(log, VerifiedRun):
+        return log.ending
     ending = log.run_record()
     if ending is None:
         raise ValueError(f"run {log.run_id} has no ending record")
     return ending
 
 
-def cost_of(logs: Iterable[RunLog], price: ModelPrice) -> CostEstimate:
-    """Total cost of finished runs. One unknown call time makes the compute total unknown."""
-    api = reserved = Decimal(0)
-    reserved_tokens = calls = without_usage = unreturned = 0
+@dataclass
+class _CostTotals:
+    api: Decimal = Decimal(0)
+    reserved: Decimal = Decimal(0)
+    reserved_tokens: int = 0
+    calls: int = 0
+    without_usage: int = 0
+    unreturned: int = 0
     duration: float | None = 0.0
-    for log in logs:
-        ending = _ending(log)
-        account = reconcile_ending(log, ending, price)
-        api += account.confirmed_usd
-        reserved += account.reserved_usd
-        reserved_tokens += account.reserved_tokens
-        calls += account.calls
-        without_usage += account.calls_without_usage
-        unreturned += account.unreturned_calls
+
+    def add(self, account: RunAccount) -> None:
+        charges = account.charges
+        self.api += charges.confirmed_usd
+        self.reserved += charges.reserved_usd
+        self.reserved_tokens += charges.reserved_tokens
+        self.calls += charges.calls
+        self.without_usage += charges.calls_without_usage
+        self.unreturned += charges.unreturned_calls
         time_ms = account.model_duration_ms
-        duration = None if duration is None or time_ms is None else duration + time_ms
-    return CostEstimate(
-        api_usd=api,
-        reserved_usd=reserved,
-        reserved_tokens=reserved_tokens,
-        calls=calls,
-        calls_without_usage=without_usage,
-        unreturned_calls=unreturned,
-        compute_configured=price.compute_usd_per_hour is not None,
-        compute_usd=(
-            None if duration is None else price.compute_cost_usd(model_duration_ms=duration)
-        ),
-        source=public_source(price.source),
-        checked=price.checked,
-    )
+        self.duration = (
+            None if self.duration is None or time_ms is None else self.duration + time_ms
+        )
+
+    def estimate(self, price: ModelPrice) -> CostEstimate:
+        return CostEstimate(
+            api_usd=self.api,
+            reserved_usd=self.reserved,
+            reserved_tokens=self.reserved_tokens,
+            calls=self.calls,
+            calls_without_usage=self.without_usage,
+            unreturned_calls=self.unreturned,
+            compute_configured=price.compute_usd_per_hour is not None,
+            compute_usd=(
+                None
+                if self.duration is None
+                else price.compute_cost_usd(model_duration_ms=self.duration)
+            ),
+            source=public_source(price.source),
+            checked=price.checked,
+        )
+
+
+def cost_of(logs: Iterable[RunLog | VerifiedRun], price: ModelPrice) -> CostEstimate:
+    """Total cost of finished runs. One unknown call time makes the compute total unknown."""
+    totals = _CostTotals()
+    for log in logs:
+        totals.add(reconcile_ending(log, _ending(log), price))
+    return totals.estimate(price)
+
+
+def _cost_of_checked(loaded: LoadedExperiment, run_ids: tuple[str, ...]) -> CostEstimate:
+    """Cost each verified run from the evidence and rates already loaded for this operation."""
+    price = loaded.rates.price
+    totals = _CostTotals()
+    for run_id in run_ids:
+        view = verified_checked_run(loaded.directory, run_id, loaded)
+        totals.add(reconcile_ending(view, view.ending, price))
+        del view
+    return totals.estimate(price)
 
 
 def run_cost(directory: Path, run_id: str) -> CostEstimate:
-    return cost_of([_verified_log(directory, run_id)], load_rates(directory).price)
+    loaded = load_experiment(directory)
+    view = verified_checked_run(directory, run_id, loaded)
+    return cost_of([view], loaded.rates.price)
 
 
 def experiment_cost(directory: Path) -> CostEstimate:
     """Total cost of the experiment's runs, or of those that ended if it did not finish."""
-    run_ids = verify_experiment(directory)
-    index = _index(directory)
-    logs = [RunLog(directory, run_id, index) for run_id in run_ids]
-    cost = cost_of(logs, load_rates(directory).price)
-    if is_finished(directory):
+    loaded, run_ids = load_checked_experiment(directory)
+    cost = _cost_of_checked(loaded, run_ids)
+    if loaded.finished:
         return cost
     return replace(
         cost, note=f"{COST_NOTE} {UNFINISHED_NOTE}", interrupted=interrupted_runs(directory)

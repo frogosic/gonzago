@@ -35,14 +35,7 @@ class RunAccount:
     unknown when a call without a usable reply has no recorded time.
     """
 
-    confirmed_usd: Decimal
-    reserved_usd: Decimal
-    confirmed_tokens: int
-    reserved_tokens: int
-    tool_calls: int
-    calls: int
-    calls_without_usage: int
-    unreturned_calls: int
+    charges: RunCharges
     elapsed_ms: float
     model_duration_ms: float | None
     compute_configured: bool
@@ -226,14 +219,7 @@ def _account(
 ) -> RunAccount:
     duration = _model_duration_ms(log, ending, charges)
     return RunAccount(
-        confirmed_usd=charges.confirmed_usd,
-        reserved_usd=charges.reserved_usd,
-        confirmed_tokens=charges.confirmed_tokens,
-        reserved_tokens=charges.reserved_tokens,
-        tool_calls=charges.tool_calls,
-        calls=charges.calls,
-        calls_without_usage=charges.calls_without_usage,
-        unreturned_calls=charges.unreturned_calls,
+        charges=charges,
         elapsed_ms=ending.elapsed_ms,
         model_duration_ms=duration,
         compute_configured=price.compute_usd_per_hour is not None,

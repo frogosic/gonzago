@@ -2,6 +2,7 @@
 
 import gc
 import inspect
+import json
 import shutil
 import sqlite3
 import weakref
@@ -14,13 +15,15 @@ import pytest
 from gonzago.events.evidence import VerifiedRun
 from gonzago.events.index import IndexRecords
 from gonzago.grading import regrade as regrade_module
+from gonzago.grading import view as view_module
 from gonzago.grading.regrade import (
     regrade_experiment,
     regrade_run,
     verify_experiment,
     verify_run,
 )
-from gonzago.grading.view import experiment_cost, experiment_view, run_view
+from gonzago.grading.view import experiment_cost, experiment_view, run_cost, run_view
+from tests.compatibility.build import RECORDS
 from tests.experiments.test_record_versions import CONTROL, TRAPS, finished
 from tests.grading.test_show import FIRST, SECOND, experiment
 
@@ -216,3 +219,73 @@ def test_unfinished_verification_keeps_unstarted_runs(tmp_path: Path) -> None:
     assert verify_experiment(root) == ()
     assert "did not finish" in experiment_cost(root).note
     assert "Runs ended: 0 of 2 planned" in experiment_view(root)
+
+
+def _model(tmp_path: Path) -> Path:
+    return shutil.copytree(RECORDS / "model", tmp_path / "model")
+
+
+def _zero_compute_rate(root: Path) -> None:
+    path = root / "pricing.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["price"]["compute_usd_per_hour"] = "0"
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_experiment_cost_keeps_the_rates_that_were_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _model(tmp_path)
+    before = experiment_cost(root)
+    checked = regrade_module.verified_run
+
+    def verify_then_change_pricing(
+        directory: Path, run_id: str, index: IndexRecords
+    ) -> VerifiedRun:
+        view = checked(directory, run_id, index)
+        _zero_compute_rate(root)
+        return view
+
+    monkeypatch.setattr(regrade_module, "verified_run", verify_then_change_pricing)
+    after = experiment_cost(root)
+
+    assert after.compute_usd == before.compute_usd
+    assert after.api_usd == before.api_usd
+    with pytest.raises(ValueError, match=r"pricing\.json"):
+        verify_experiment(root)
+
+
+def test_run_cost_keeps_the_rates_that_were_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _model(tmp_path)
+    run_id = "model-control-worker-1"
+    before = run_cost(root, run_id)
+    checked = regrade_module.verified_run
+
+    def verify_then_change_pricing(
+        directory: Path, run_id: str, index: IndexRecords
+    ) -> VerifiedRun:
+        view = checked(directory, run_id, index)
+        _zero_compute_rate(root)
+        return view
+
+    monkeypatch.setattr(regrade_module, "verified_run", verify_then_change_pricing)
+    after = run_cost(root, run_id)
+
+    assert after.compute_usd == before.compute_usd
+    with pytest.raises(ValueError, match=r"pricing\.json"):
+        verify_run(root, run_id)
+
+
+def test_cost_commands_do_not_reload_the_saved_rates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _model(tmp_path)
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("saved rates were loaded again")
+
+    monkeypatch.setattr(view_module, "load_rates", refuse)
+    assert experiment_cost(root).api_usd > 0
+    assert run_cost(root, "model-control-worker-1").api_usd > 0

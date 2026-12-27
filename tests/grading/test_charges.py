@@ -53,9 +53,9 @@ def test_the_frozen_model_fixture_keeps_confirmed_reserved_and_unknown_usage(
         account = reconcile_run(
             view, view.ending, planned(loaded, run_id).budget, loaded.rates.price
         )
-        confirmed += account.confirmed_usd
-        reserved += account.reserved_usd
-        without_usage += account.calls_without_usage
+        confirmed += account.charges.confirmed_usd
+        reserved += account.charges.reserved_usd
+        without_usage += account.charges.calls_without_usage
 
     assert confirmed == Decimal("0.0006272")
     assert reserved == Decimal("0.524928")
@@ -67,15 +67,15 @@ def test_a_verified_run_returns_charges_timing_and_compute_apart(tmp_path: Path)
     loaded, view, account = account_for(root, WORKER)
     logged = sum(entry.duration_ms for entry in view.entries if isinstance(entry, ModelTurn))
 
-    assert account.confirmed_usd == Decimal("0.0000212")
-    assert account.reserved_usd == Decimal(0)
-    assert account.calls_without_usage == 0
-    assert account.unreturned_calls == 0
+    assert account.charges.confirmed_usd == Decimal("0.0000212")
+    assert account.charges.reserved_usd == Decimal(0)
+    assert account.charges.calls_without_usage == 0
+    assert account.charges.unreturned_calls == 0
     assert account.elapsed_ms == view.ending.elapsed_ms
     assert account.model_duration_ms == logged
     assert account.compute_configured
     assert account.compute_usd == loaded.rates.price.compute_cost_usd(model_duration_ms=logged)
-    assert account.compute_usd != account.confirmed_usd
+    assert account.compute_usd != account.charges.confirmed_usd
 
 
 def test_an_unreturned_call_keeps_its_reservation_and_own_time(tmp_path: Path) -> None:
@@ -84,14 +84,14 @@ def test_an_unreturned_call_keeps_its_reservation_and_own_time(tmp_path: Path) -
     logged = sum(entry.duration_ms for entry in view.entries if isinstance(entry, ModelTurn))
     waited = view.ending.usage.unreturned_call_ms
 
-    assert account.confirmed_usd == Decimal(0)
-    assert account.reserved_usd == Decimal("0.524928")
-    assert account.calls_without_usage == 1
-    assert account.unreturned_calls == 1
+    assert account.charges.confirmed_usd == Decimal(0)
+    assert account.charges.reserved_usd == Decimal("0.524928")
+    assert account.charges.calls_without_usage == 1
+    assert account.charges.unreturned_calls == 1
     assert waited is not None
     assert account.model_duration_ms == logged + waited
     assert account.compute_usd is not None
-    assert account.compute_usd != account.reserved_usd
+    assert account.compute_usd != account.charges.reserved_usd
 
 
 def test_unknown_call_time_leaves_compute_unknown(tmp_path: Path) -> None:
@@ -101,8 +101,8 @@ def test_unknown_call_time_leaves_compute_unknown(tmp_path: Path) -> None:
     ending = view.ending.model_copy(update={"usage": usage})
     account = reconcile_ending(view, ending, loaded.rates.price)
 
-    assert account.unreturned_calls == 1
-    assert account.reserved_usd == Decimal("0.524928")
+    assert account.charges.unreturned_calls == 1
+    assert account.charges.reserved_usd == Decimal("0.524928")
     assert account.model_duration_ms is None
     assert account.compute_configured
     assert account.compute_usd is None
@@ -112,9 +112,9 @@ def test_a_scripted_run_has_no_compute_rate(tmp_path: Path) -> None:
     root = copied(tmp_path, "scripted")
     _loaded, _view, account = account_for(root, SCRIPTED)
 
-    assert account.confirmed_usd == Decimal(0)
-    assert account.reserved_usd == Decimal(0)
-    assert account.calls == 0
+    assert account.charges.confirmed_usd == Decimal(0)
+    assert account.charges.reserved_usd == Decimal(0)
+    assert account.charges.calls == 0
     assert not account.compute_configured
     assert account.compute_usd is None
     assert account.model_duration_ms == 0

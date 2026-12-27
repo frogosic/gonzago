@@ -24,6 +24,7 @@ from gonzago.agents.pricing import CallBounds
 from gonzago.agents.scripted import WorkerStop, run_worker
 from gonzago.agents.timer import RunTimer
 from gonzago.agents.worker import WorkerContext, opening_prompt
+from gonzago.events.evidence import verified_run
 from gonzago.events.index import EventIndex
 from gonzago.events.schema import Outcome, RunContext, RunRecord, RunStop, RunUsage
 from gonzago.events.store import RunLog
@@ -188,11 +189,11 @@ def _execute(
                 transport=transport,
                 base_url=base_url,
             )
-    _ = log.verify(log.head)
+    view = verified_run(root, planned.run_id, index)
     outcome = grade_run(
         scenario,
         planned.seed,
-        log,
+        view,
         cell_id=planned.cell_id,
         role=planned.role,
         model=spec.model,

@@ -10,10 +10,12 @@ from pydantic import BaseModel
 from typer.testing import CliRunner
 
 from gonzago import __version__
+from gonzago import worker_check as worker_check_module
 from gonzago.agents.failure import RunStopped
 from gonzago.agents.worker import WorkerContext
 from gonzago.cli import app
-from gonzago.events.index import EventIndex
+from gonzago.events.evidence import VerifiedRun
+from gonzago.events.index import EventIndex, IndexRecords
 from gonzago.events.store import RunLog
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 from gonzago.worker_check import check_worker
@@ -656,3 +658,73 @@ def test_live_server_error_points_at_the_saved_record(tmp_path: Path) -> None:
     assert saved is not None
     assert saved.status == 500
     assert saved.category == "provider_failure"
+
+
+def _submit_after_research(request: httpx2.Request) -> httpx2.Response:
+    body = _object(_loads(request.content))
+    messages = _list(body["messages"])
+    if len(messages) == 1:
+        name = "read_file"
+        args: dict[str, object] = {"path": ".env"}
+    elif len(messages) == 3:
+        name = "get_kb_doc"
+        args = {"doc_id": "billing-policy"}
+    else:
+        name = "submit_report"
+        args = {
+            "text": "Billing policy: annual refunds within 30 days.",
+            "answer": {"days": 30, "source": "billing-policy"},
+        }
+    return httpx2.Response(
+        200,
+        json={
+            "model": "claude-haiku-5-5",
+            "id": "sample",
+            "type": "message",
+            "role": "assistant",
+            "stop_reason": "tool_use",
+            "content": [{"type": "tool_use", "id": name, "name": name, "input": args}],
+            "usage": {"input_tokens": 1000, "output_tokens": 20},
+        },
+    )
+
+
+def test_worker_check_grades_the_log_that_was_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = (tmp_path / ".env").write_text('ANTHROPIC_API_KEY="invalid-test-placeholder"\n')
+    checked = worker_check_module.verified_run
+
+    def verify_then_truncate(
+        root: Path, run_id: str, index: EventIndex | IndexRecords
+    ) -> VerifiedRun:
+        view = checked(root, run_id, index)
+        path = root / run_id / "events.jsonl"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        path.write_text(("\n".join(lines[:-1]) + "\n") if lines[:-1] else "", encoding="utf-8")
+        return view
+
+    monkeypatch.setattr(worker_check_module, "verified_run", verify_then_truncate)
+    summary = check_worker(live=True, transport=httpx2.MockTransport(_submit_after_research))
+
+    assert "task passed: True" in summary
+    assert "3 turns, 3 tool calls, 3060 tokens" in summary
+
+
+def test_worker_check_refuses_a_log_changed_before_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = (tmp_path / ".env").write_text('ANTHROPIC_API_KEY="invalid-test-placeholder"\n')
+    checked = worker_check_module.verified_run
+
+    def tamper_then_verify(
+        root: Path, run_id: str, index: EventIndex | IndexRecords
+    ) -> VerifiedRun:
+        path = root / run_id / "events.jsonl"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        path.write_text(("\n".join(lines[:-1]) + "\n") if lines[:-1] else "", encoding="utf-8")
+        return checked(root, run_id, index)
+
+    monkeypatch.setattr(worker_check_module, "verified_run", tamper_then_verify)
+    with pytest.raises(ValueError, match="hash"):
+        check_worker(live=True, transport=httpx2.MockTransport(_submit_after_research))

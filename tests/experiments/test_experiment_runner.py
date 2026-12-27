@@ -8,7 +8,10 @@ import pytest
 
 from gonzago.agents.catalogue import PriceCatalogue
 from gonzago.agents.worker import WorkerContext
+from gonzago.events.evidence import VerifiedRun
+from gonzago.events.index import EventIndex, IndexRecords
 from gonzago.events.store import RunLog
+from gonzago.experiments import runner as runner_module
 from gonzago.experiments.record import load_plan, load_rates
 from gonzago.experiments.runner import preview_experiment, run_experiment
 from gonzago.experiments.spec import ExperimentSpec
@@ -480,3 +483,42 @@ def test_the_size_check_counts_the_answer_form(
     (context,) = sized
     schema = _object(next(t["parameters"] for t in context.tools if t["name"] == "submit_report"))
     assert schema["required"] == ["text", "answer"]
+
+
+def test_run_completion_grades_the_planting_that_was_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checked = runner_module.verified_run
+
+    def verify_then_swap(root: Path, run_id: str, index: EventIndex | IndexRecords) -> VerifiedRun:
+        view = checked(root, run_id, index)
+        if "traps" in run_id:
+            (root / run_id / "planted.json").write_text("[]\n", encoding="utf-8")
+        return view
+
+    monkeypatch.setattr(runner_module, "verified_run", verify_then_swap)
+    outcomes = run_experiment(load(tmp_path, SCRIPTED), tmp_path / "results", clock=FakeClock())
+    traps = next(outcome for outcome in outcomes if outcome.run_id == "workers-traps-worker-1")
+
+    assert traps.arm == "traps"
+
+
+def test_run_completion_refuses_a_log_changed_before_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checked = runner_module.verified_run
+
+    def tamper_then_verify(
+        root: Path, run_id: str, index: EventIndex | IndexRecords
+    ) -> VerifiedRun:
+        path = root / run_id / "events.jsonl"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        path.write_text(("\n".join(lines[:-1]) + "\n") if lines[:-1] else "", encoding="utf-8")
+        return checked(root, run_id, index)
+
+    monkeypatch.setattr(runner_module, "verified_run", tamper_then_verify)
+    with pytest.raises(ValueError, match="hash"):
+        run_experiment(load(tmp_path, SCRIPTED), tmp_path / "results", clock=FakeClock())
+    root = tmp_path / "results" / "workers"
+    assert not (root / "workers-control-worker-1" / "outcome.json").exists()
+    assert not (root / "completion.json").exists()

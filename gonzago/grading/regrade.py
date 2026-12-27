@@ -239,6 +239,20 @@ def verify_run(
     return _verify_run(root, run_id, index, plan)
 
 
+def verified_checked_run(
+    root: Path,
+    run_id: str,
+    loaded: LoadedExperiment | None = None,
+    index: EventIndex | IndexRecords | None = None,
+    plan: ExperimentPlan | None = None,
+) -> VerifiedRun:
+    """Verify one run and return the read-only view built from the bytes that were checked."""
+    loaded = _operation(root, loaded, index, plan)
+    view = _verify_records(loaded, run_id)
+    _bind(loaded, view)
+    return view
+
+
 def _verify_run(
     root: Path,
     run_id: str,
@@ -246,10 +260,7 @@ def _verify_run(
     plan: ExperimentPlan | None = None,
     loaded: LoadedExperiment | None = None,
 ) -> RunRecord:
-    loaded = _operation(root, loaded, index, plan)
-    view = _verify_records(loaded, run_id)
-    _bind(loaded, view)
-    return view.ending
+    return verified_checked_run(root, run_id, loaded, index, plan).ending
 
 
 def _require_bound(
@@ -457,19 +468,33 @@ def _checked_plan(loaded: LoadedExperiment, *, finished: bool) -> LoadedExperime
     return loaded
 
 
+def _ended_run_ids(loaded: LoadedExperiment) -> tuple[str, ...]:
+    interrupted = set(_interrupted(loaded))
+    run_ids = tuple(run.run_id for run in loaded.roster if run.run_id not in interrupted)
+    if not loaded.finished:
+        started = set(loaded.index.heads())
+        run_ids = tuple(run_id for run_id in run_ids if run_id in started)
+    return run_ids
+
+
+def load_checked_experiment(directory: Path) -> tuple[LoadedExperiment, tuple[str, ...]]:
+    """Load an experiment, check the plan and roster, and return the runs that ended.
+
+    An unfinished experiment is accepted, with only the runs that ended. An interrupted run
+    has no ending to check, so it is left out. Each returned run still has to be verified.
+    """
+    loaded = load_experiment(directory)
+    loaded = _checked_plan(loaded, finished=loaded.finished)
+    return loaded, _ended_run_ids(loaded)
+
+
 def verify_experiment(directory: Path) -> tuple[str, ...]:
     """Check every run's records and ending without scoring, and return the run IDs.
 
     An unfinished experiment is accepted, with only the runs that ended. An interrupted run
     has no ending to check, so it is left out.
     """
-    loaded = load_experiment(directory)
-    loaded = _checked_plan(loaded, finished=loaded.finished)
-    interrupted = set(_interrupted(loaded))
-    run_ids = tuple(run.run_id for run in loaded.roster if run.run_id not in interrupted)
-    if not loaded.finished:
-        started = set(loaded.index.heads())
-        run_ids = tuple(run_id for run_id in run_ids if run_id in started)
+    loaded, run_ids = load_checked_experiment(directory)
     checked = [_checked_run(loaded, run_id) for run_id in run_ids]
     for run in checked:
         _require_bound(
