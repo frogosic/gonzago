@@ -241,7 +241,6 @@ def run_without_entries(tmp_path: Path) -> tuple[Path, Outcome]:
         tool_call_level=run.tool_call_level,
         role="worker",
         model=spec.model,
-        expected_head=index.head(run.run_id),
     )
     (log.directory / "outcome.json").write_text(outcome.model_dump_json(), encoding="utf-8")
     save_completion(root, plan, index)
@@ -408,7 +407,6 @@ def _priced_experiment(tmp_path: Path, *, turn_cost: Decimal) -> tuple[Path, Dec
         tool_call_level=run.tool_call_level,
         role="worker",
         model=spec.model,
-        expected_head=index.head(run.run_id),
     )
     (log.directory / "outcome.json").write_text(outcome.model_dump_json(), encoding="utf-8")
     save_completion(root, plan, index)

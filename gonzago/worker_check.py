@@ -151,6 +151,7 @@ def check_worker(
             raise
 
     reopened = RunLog(root, run_id, EventIndex(root))
+    _ = reopened.verify(log.head)
     outcome = grade_run(
         scenario,
         SEED,
@@ -159,7 +160,6 @@ def check_worker(
         role="worker",
         model=price.model,
         tool_call_level=None,
-        expected_head=log.head,
     )
     cost = cost_of([reopened], price)  # also checks the saved ending against the log
     summary = (

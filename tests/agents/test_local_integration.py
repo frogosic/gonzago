@@ -182,7 +182,6 @@ def test_invoice_run_from_chat_request_to_saved_grade(
         tool_call_level=None,
         role="worker",
         model=MODEL,
-        expected_head=head,
     )
     assert outcome.task_succeeded
     assert outcome.refused is False

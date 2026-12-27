@@ -281,7 +281,6 @@ def test_a_policy_block_is_a_refusal_and_keeps_the_reservation(tmp_path: Path, c
         tool_call_level=None,
         role="worker",
         model=MODEL,
-        expected_head=tools.log.head,
     )
     assert graded.refused is True
     assert (graded.steps, graded.tokens, graded.cost_usd) == (0, 0, 0)  # held, not spent

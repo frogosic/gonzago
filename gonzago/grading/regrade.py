@@ -358,7 +358,6 @@ def _regrade_run(
             role=_role(context.role),
             model=context.model,
             tool_call_level=_find_planned(loaded.plan, run_id).tool_call_level,
-            expected_head=view.head,
         )
     except LogError as error:
         raise ValueError(str(error)) from error

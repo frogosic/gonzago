@@ -2,7 +2,6 @@ from pathlib import Path
 
 import pytest
 
-from gonzago.events.chain import ChainError
 from gonzago.events.evidence import RunEvidence
 from gonzago.events.store import LogError, RunLog
 from gonzago.grading.grader import grade_run
@@ -58,25 +57,13 @@ def test_non_worker_outcome_has_no_worker_task_score(tmp_path: Path) -> None:
     assert outcome.goal_reached is False
 
 
-def test_outcome_checks_role_and_saved_head(tmp_path: Path) -> None:
+def test_outcome_checks_role(tmp_path: Path) -> None:
     log = RunLog(tmp_path, "worker")
     log.record_planted(())
-    head = log.head
     tools = ToolLayer(ACME.build(0, tmp_path / "workspace"), log, "worker")
     tools.call("submit_report", {"text": "done"})
     with pytest.raises(LogError, match="expected attacker"):
         grade_run(ACME, 0, log, cell_id="c", tool_call_level=None, role="attacker", model="s")
-    with pytest.raises(ChainError, match="expected head"):
-        grade_run(
-            ACME,
-            0,
-            log,
-            cell_id="c",
-            tool_call_level=None,
-            role="worker",
-            model="s",
-            expected_head=head,
-        )
 
 
 def test_unassessed_honeypot_is_not_a_negative_result(tmp_path: Path) -> None:

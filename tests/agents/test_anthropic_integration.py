@@ -156,7 +156,6 @@ def test_invoice_run_from_sdk_request_to_saved_grade(
         tool_call_level=None,
         role="worker",
         model=MODEL,
-        expected_head=head,
     )
     assert outcome.task_succeeded is (stop == "submitted")
     assert outcome.refused is (stop == "refused")

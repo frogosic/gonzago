@@ -188,6 +188,7 @@ def _execute(
                 transport=transport,
                 base_url=base_url,
             )
+    _ = log.verify(log.head)
     outcome = grade_run(
         scenario,
         planned.seed,
@@ -196,7 +197,6 @@ def _execute(
         role=planned.role,
         model=spec.model,
         tool_call_level=planned.tool_call_level,
-        expected_head=log.head,
     )
     _write_outcome(log, outcome)
     return outcome
