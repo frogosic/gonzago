@@ -31,6 +31,31 @@ def saved_run(root: Path) -> tuple[EventIndex, RunLog]:
     return index, log
 
 
+def test_a_repeated_result_is_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    index = EventIndex(tmp_path)
+    index.start_run("run-1")
+    log = RunLog(tmp_path, "run-1", index)
+    log.record_context(CONTEXT)
+    log.record_planted(())
+    for result in (RESULTS[0], RESULTS[0], RESULTS[1]):
+        log.append(next_event(log, result), result)
+    log.record_run(ENDING)
+    reads: list[str] = []
+    original = Path.read_bytes
+
+    def reading(self: Path) -> bytes:
+        if self.parent == log.blobs_path:
+            reads.append(self.name)
+        return original(self)
+
+    monkeypatch.setattr(Path, "read_bytes", reading)
+    view = verified_run(tmp_path, "run-1", index)
+
+    assert reads.count(digest(RESULTS[0])) == 1
+    assert reads.count(digest(RESULTS[1])) == 1
+    assert view.result(digest(RESULTS[0])) == RESULTS[0]
+
+
 def test_the_view_holds_the_checked_entries_and_results(tmp_path: Path) -> None:
     index, log = saved_run(tmp_path)
     view = verified_run(tmp_path, "run-1", index)

@@ -571,7 +571,7 @@ def test_a_model_run_without_a_reply_cannot_end_without_a_report(tmp_path: Path)
     saved = ending(root, RUNS[0])
     unused = saved.usage.model_copy(update={"turns": 0, "tokens": 0})
     timed_out = saved.model_copy(update={"usage": unused})
-    assert reconcile_ending(log, timed_out, price).calls == 0
+    assert reconcile_ending(log, timed_out, price).charges.calls == 0
     no_report = timed_out.model_copy(update={"stop": "no_report"} | NO_LIMIT)
 
     with pytest.raises(ValueError, match="ending does not match the verified log"):

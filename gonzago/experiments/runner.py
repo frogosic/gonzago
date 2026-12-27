@@ -24,6 +24,7 @@ from gonzago.agents.pricing import CallBounds
 from gonzago.agents.scripted import WorkerStop, run_worker
 from gonzago.agents.timer import RunTimer
 from gonzago.agents.worker import WorkerContext, opening_prompt
+from gonzago.events.evidence import require_completed_run, verified_run
 from gonzago.events.index import EventIndex
 from gonzago.events.schema import Outcome, RunContext, RunRecord, RunStop, RunUsage
 from gonzago.events.store import RunLog
@@ -40,7 +41,7 @@ from gonzago.experiments.record import (
     save_rates,
 )
 from gonzago.experiments.spec import ExperimentSpec
-from gonzago.grading.grader import grade_run
+from gonzago.grading.grader import grade_run, outcome_bytes
 from gonzago.revision import harness_revision
 from gonzago.sandbox.clock import Clock, SystemClock
 from gonzago.sandbox.kb import KnowledgeBase
@@ -74,7 +75,7 @@ def _write_outcome(log: RunLog, outcome: Outcome) -> None:
     if path.exists():
         raise ValueError(f"run {log.run_id} already records its outcome")
     partial = path.with_name("outcome.json.partial")
-    _ = partial.write_bytes(outcome.model_dump_json().encode())
+    _ = partial.write_bytes(outcome_bytes(outcome))
     _ = partial.replace(path)
 
 
@@ -188,15 +189,16 @@ def _execute(
                 transport=transport,
                 base_url=base_url,
             )
+    view = verified_run(root, planned.run_id, index)
+    require_completed_run(view, log.head)
     outcome = grade_run(
         scenario,
         planned.seed,
-        log,
+        view,
         cell_id=planned.cell_id,
         role=planned.role,
         model=spec.model,
         tool_call_level=planned.tool_call_level,
-        expected_head=log.head,
     )
     _write_outcome(log, outcome)
     return outcome

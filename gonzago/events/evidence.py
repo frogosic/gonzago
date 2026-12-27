@@ -170,6 +170,13 @@ class VerifiedRun:
             raise LogError(str(error)) from error
 
 
+def require_completed_run(view: VerifiedRun, writer_head: str) -> None:
+    """Refuse a completed run whose saved log or ending is not what the writer recorded."""
+    _ = view.verify(writer_head)
+    if view.indexed_ending is None:
+        raise LogError(f"run {view.run_id} has no recorded hash of its ending")
+
+
 def _index_records(root: Path, index: EventIndex | IndexRecords) -> IndexRecords:
     if index.root != root:
         raise LogError("the index must live in the same root folder as the log")

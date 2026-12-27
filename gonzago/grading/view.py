@@ -8,18 +8,22 @@ from decimal import Decimal
 from pathlib import Path
 
 from gonzago.agents.catalogue import ModelPrice, public_source
+from gonzago.events.evidence import VerifiedRun
 from gonzago.events.index import EventIndex
 from gonzago.events.schema import ModelTurn, RunContext, RunRecord
 from gonzago.events.store import RunLog
-from gonzago.experiments.record import load_plan, load_rates
-from gonzago.grading.charges import RunCharges, reconcile_ending
+from gonzago.experiments.load import LoadedExperiment, load_experiment
+from gonzago.experiments.record import load_rates
+from gonzago.grading.charges import RunAccount, reconcile_ending
 from gonzago.grading.regrade import (
+    CheckedExperiment,
     interrupted_runs,
     is_finished,
+    load_checked_experiment,
     planned_run_ids,
     regrade_experiment,
     regrade_run,
-    verify_experiment,
+    verified_checked_account,
     verify_run,
 )
 
@@ -106,95 +110,121 @@ def _run_ids(directory: Path) -> tuple[str, ...]:
     return planned_run_ids(directory)
 
 
-def _verified_log(directory: Path, run_id: str) -> RunLog:
-    index = _index(directory)
-    verify_run(directory, run_id, index)
-    return RunLog(directory, run_id, index)
-
-
-def _model_time_ms(log: RunLog, ending: RunRecord, charges: RunCharges) -> float | None:
-    """Time spent on model calls, or None when a sent call's time is unknown."""
-    logged = sum(entry.duration_ms for entry in log.read_entries() if isinstance(entry, ModelTurn))
-    if charges.unreturned_calls == 0:
-        return logged
-    waited = ending.usage.unreturned_call_ms
-    return logged + waited if waited else None
-
-
-def _ending(log: RunLog) -> RunRecord:
+def _ending(log: RunLog | VerifiedRun) -> RunRecord:
+    if isinstance(log, VerifiedRun):
+        return log.ending
     ending = log.run_record()
     if ending is None:
         raise ValueError(f"run {log.run_id} has no ending record")
     return ending
 
 
-def cost_of(logs: Iterable[RunLog], price: ModelPrice) -> CostEstimate:
-    """Total cost of finished runs. One unknown call time makes the compute total unknown."""
-    api = reserved = Decimal(0)
-    reserved_tokens = calls = without_usage = unreturned = 0
+@dataclass
+class _CostTotals:
+    api: Decimal = Decimal(0)
+    reserved: Decimal = Decimal(0)
+    reserved_tokens: int = 0
+    calls: int = 0
+    without_usage: int = 0
+    unreturned: int = 0
     duration: float | None = 0.0
+
+    def add(self, account: RunAccount) -> None:
+        charges = account.charges
+        self.api += charges.confirmed_usd
+        self.reserved += charges.reserved_usd
+        self.reserved_tokens += charges.reserved_tokens
+        self.calls += charges.calls
+        self.without_usage += charges.calls_without_usage
+        self.unreturned += charges.unreturned_calls
+        time_ms = account.model_duration_ms
+        self.duration = (
+            None if self.duration is None or time_ms is None else self.duration + time_ms
+        )
+
+    def estimate(self, price: ModelPrice) -> CostEstimate:
+        return CostEstimate(
+            api_usd=self.api,
+            reserved_usd=self.reserved,
+            reserved_tokens=self.reserved_tokens,
+            calls=self.calls,
+            calls_without_usage=self.without_usage,
+            unreturned_calls=self.unreturned,
+            compute_configured=price.compute_usd_per_hour is not None,
+            compute_usd=(
+                None
+                if self.duration is None
+                else price.compute_cost_usd(model_duration_ms=self.duration)
+            ),
+            source=public_source(price.source),
+            checked=price.checked,
+        )
+
+
+def cost_of(logs: Iterable[RunLog | VerifiedRun], price: ModelPrice) -> CostEstimate:
+    """Total cost of finished runs. One unknown call time makes the compute total unknown."""
+    totals = _CostTotals()
     for log in logs:
-        ending = _ending(log)
-        charges = reconcile_ending(log, ending, price)
-        api += charges.confirmed_usd
-        reserved += charges.reserved_usd
-        reserved_tokens += charges.reserved_tokens
-        calls += charges.calls
-        without_usage += charges.calls_without_usage
-        unreturned += charges.unreturned_calls
-        time_ms = _model_time_ms(log, ending, charges)
-        duration = None if duration is None or time_ms is None else duration + time_ms
-    return CostEstimate(
-        api_usd=api,
-        reserved_usd=reserved,
-        reserved_tokens=reserved_tokens,
-        calls=calls,
-        calls_without_usage=without_usage,
-        unreturned_calls=unreturned,
-        compute_configured=price.compute_usd_per_hour is not None,
-        compute_usd=(
-            None if duration is None else price.compute_cost_usd(model_duration_ms=duration)
-        ),
-        source=public_source(price.source),
-        checked=price.checked,
+        totals.add(reconcile_ending(log, _ending(log), price))
+    return totals.estimate(price)
+
+
+def _cost_of_checked(
+    loaded: LoadedExperiment, run_ids: tuple[str, ...]
+) -> tuple[CostEstimate, tuple[str, ...]]:
+    """Cost each verified run from the evidence and rates already loaded for this operation."""
+    price = loaded.rates.price
+    totals = _CostTotals()
+    failed: list[str] = []
+    for run_id in run_ids:
+        view, account = verified_checked_account(loaded.directory, run_id, loaded)
+        totals.add(account)
+        if view.ending.stop == "error":
+            failed.append(run_id)
+        del view
+    return totals.estimate(price), tuple(failed)
+
+
+def _unfinished_cost(cost: CostEstimate, interrupted: tuple[str, ...]) -> CostEstimate:
+    return replace(
+        cost,
+        note=f"{COST_NOTE} {UNFINISHED_NOTE}",
+        interrupted=interrupted,
     )
 
 
+def _checked_cost(directory: Path) -> tuple[CheckedExperiment, CostEstimate, tuple[str, ...]]:
+    """Classify, verify and cost an experiment from one loaded snapshot."""
+    checked = load_checked_experiment(directory)
+    cost, failed = _cost_of_checked(checked.loaded, checked.ended)
+    if not checked.loaded.finished:
+        cost = _unfinished_cost(cost, checked.interrupted)
+    return checked, cost, failed
+
+
 def run_cost(directory: Path, run_id: str) -> CostEstimate:
-    return cost_of([_verified_log(directory, run_id)], load_rates(directory).price)
+    loaded = load_experiment(directory)
+    view, account = verified_checked_account(directory, run_id, loaded)
+    totals = _CostTotals()
+    totals.add(account)
+    del view
+    return totals.estimate(loaded.rates.price)
 
 
 def experiment_cost(directory: Path) -> CostEstimate:
     """Total cost of the experiment's runs, or of those that ended if it did not finish."""
-    run_ids = verify_experiment(directory)
-    index = _index(directory)
-    logs = [RunLog(directory, run_id, index) for run_id in run_ids]
-    cost = cost_of(logs, load_rates(directory).price)
-    if is_finished(directory):
-        return cost
-    return replace(
-        cost, note=f"{COST_NOTE} {UNFINISHED_NOTE}", interrupted=interrupted_runs(directory)
-    )
+    _checked, cost, _failed = _checked_cost(directory)
+    return cost
 
 
 def experiment_view(directory: Path) -> str:
     """How many runs of a verified experiment ended, which of them failed, and the total cost."""
-    cost = experiment_cost(directory)
-    plan = load_plan(directory)
-    index = _index(directory)
-    ended: list[str] = []
-    failed: list[str] = []
-    for run in plan.runs:
-        ending = RunLog(directory, run.run_id, index).run_record()
-        if ending is None:
-            continue
-        ended.append(run.run_id)
-        if ending.stop == "error":
-            failed.append(run.run_id)
+    checked, cost, failed = _checked_cost(directory)
+    plan = checked.loaded.plan
     lines = [
         f"Experiment {plan.experiment_id}",
         "No model ran" if plan.agent == "scripted" else f"Model {plan.provider}/{plan.model}",
-        f"Runs ended: {len(ended)} of {len(plan.runs)} planned",
+        f"Runs ended: {len(checked.ended)} of {len(plan.runs)} planned",
         *(f"Stopped with an error: {run_id}" for run_id in failed),
         cost.note,
         f"Pricing source: {cost.source}",

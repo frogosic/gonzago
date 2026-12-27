@@ -103,15 +103,17 @@ def read_checked_results(blobs_path: Path, entries: Sequence[LogEntry]) -> dict[
     """Read every stored result, checking its digest and any model content."""
     results: dict[str, bytes] = {}
     for position, event in enumerate(entries):
-        path = blobs_path / event.result_digest
-        if not path.is_file():
-            raise LogError(f"event {position}: result {event.result_digest} is missing")
-        data = path.read_bytes()
-        if digest(data) != event.result_digest:
-            raise LogError(f"event {position}: result file does not match its digest")
+        data = results.get(event.result_digest)
+        if data is None:
+            path = blobs_path / event.result_digest
+            if not path.is_file():
+                raise LogError(f"event {position}: result {event.result_digest} is missing")
+            data = path.read_bytes()
+            if digest(data) != event.result_digest:
+                raise LogError(f"event {position}: result file does not match its digest")
+            results[event.result_digest] = data
         if isinstance(event, ModelTurn):
             parse_content(data)
-        results[event.result_digest] = data
     return results
 
 

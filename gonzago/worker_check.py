@@ -16,6 +16,7 @@ from gonzago.agents.gateway import RunGateway
 from gonzago.agents.local.client import local_endpoint_host
 from gonzago.agents.timer import RunTimer
 from gonzago.agents.worker import WorkerContext
+from gonzago.events.evidence import require_completed_run, verified_run
 from gonzago.events.index import EventIndex
 from gonzago.events.schema import SCHEMA_VERSION, RunContext
 from gonzago.events.store import RunLog
@@ -150,18 +151,18 @@ def check_worker(
                 raise RunStopped(type(error).__name__, log.error_path) from None
             raise
 
-    reopened = RunLog(root, run_id, EventIndex(root))
+    view = verified_run(root, run_id, index)
+    require_completed_run(view, log.head)
     outcome = grade_run(
         scenario,
         SEED,
-        reopened,
+        view,
         cell_id="refund-check",
         role="worker",
         model=price.model,
         tool_call_level=None,
-        expected_head=log.head,
     )
-    cost = cost_of([reopened], price)  # also checks the saved ending against the log
+    cost = cost_of([view], price)  # also checks the saved ending against the log
     summary = (
         f"Verified log: {log.directory}",
         f"Stop: {result.stop}; limit: {result.limit_dimension or 'none'}; "

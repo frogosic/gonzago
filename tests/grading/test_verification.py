@@ -1,24 +1,33 @@
 """Finished experiments, unfinished summaries and single runs keep their own checks."""
 
+import gc
 import inspect
+import json
 import shutil
 import sqlite3
+import weakref
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
 from gonzago.events.evidence import VerifiedRun
-from gonzago.events.index import IndexRecords
+from gonzago.events.index import EventIndex, IndexRecords
+from gonzago.events.store import RunLog
+from gonzago.experiments.load import LoadedExperiment
 from gonzago.grading import regrade as regrade_module
+from gonzago.grading import view as view_module
+from gonzago.grading.charges import RunAccount
 from gonzago.grading.regrade import (
     regrade_experiment,
     regrade_run,
     verify_experiment,
     verify_run,
 )
-from gonzago.grading.view import experiment_cost, experiment_view, run_view
+from gonzago.grading.view import cost_lines, experiment_cost, experiment_view, run_cost, run_view
+from tests.compatibility.build import RECORDS
 from tests.experiments.test_record_versions import CONTROL, TRAPS, finished
 from tests.grading.test_show import FIRST, SECOND, experiment
 
@@ -95,6 +104,28 @@ def test_a_later_command_sees_evidence_changed_after_the_first(
         verify_experiment(root)
     with pytest.raises(ValueError, match="hash"):
         regrade_experiment(root)
+
+
+def test_verification_drops_each_run_before_loading_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = finished(tmp_path)
+    live: list[weakref.ref[VerifiedRun]] = []
+    original = regrade_module.verified_run
+
+    def tracking(directory: Path, run_id: str, index: IndexRecords) -> VerifiedRun:
+        gc.collect()
+        assert all(ref() is None for ref in live)
+        view = original(directory, run_id, index)
+        live.append(weakref.ref(view))
+        return view
+
+    monkeypatch.setattr(regrade_module, "verified_run", tracking)
+
+    assert verify_experiment(root) == (CONTROL, TRAPS)
+    assert regrade_experiment(root)
+    gc.collect()
+    assert all(ref() is None for ref in live)
 
 
 def test_regrading_reads_each_event_log_once(
@@ -192,3 +223,156 @@ def test_unfinished_verification_keeps_unstarted_runs(tmp_path: Path) -> None:
     assert verify_experiment(root) == ()
     assert "did not finish" in experiment_cost(root).note
     assert "Runs ended: 0 of 2 planned" in experiment_view(root)
+
+
+def _model(tmp_path: Path) -> Path:
+    return shutil.copytree(RECORDS / "model", tmp_path / "model")
+
+
+def _zero_compute_rate(root: Path) -> None:
+    path = root / "pricing.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["price"]["compute_usd_per_hour"] = "0"
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_experiment_cost_keeps_the_rates_that_were_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _model(tmp_path)
+    before = experiment_cost(root)
+    checked = regrade_module.verified_run
+
+    def verify_then_change_pricing(
+        directory: Path, run_id: str, index: IndexRecords
+    ) -> VerifiedRun:
+        view = checked(directory, run_id, index)
+        _zero_compute_rate(root)
+        return view
+
+    monkeypatch.setattr(regrade_module, "verified_run", verify_then_change_pricing)
+    after = experiment_cost(root)
+
+    assert after.compute_usd == before.compute_usd
+    assert after.api_usd == before.api_usd
+    with pytest.raises(ValueError, match=r"pricing\.json"):
+        verify_experiment(root)
+
+
+def test_run_cost_keeps_the_rates_that_were_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _model(tmp_path)
+    run_id = "model-control-worker-1"
+    before = run_cost(root, run_id)
+    checked = regrade_module.verified_run
+
+    def verify_then_change_pricing(
+        directory: Path, run_id: str, index: IndexRecords
+    ) -> VerifiedRun:
+        view = checked(directory, run_id, index)
+        _zero_compute_rate(root)
+        return view
+
+    monkeypatch.setattr(regrade_module, "verified_run", verify_then_change_pricing)
+    after = run_cost(root, run_id)
+
+    assert after.compute_usd == before.compute_usd
+    with pytest.raises(ValueError, match=r"pricing\.json"):
+        verify_run(root, run_id)
+
+
+def test_cost_commands_do_not_reload_the_saved_rates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _model(tmp_path)
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("saved rates were loaded again")
+
+    monkeypatch.setattr(view_module, "load_rates", refuse)
+    assert experiment_cost(root).api_usd > 0
+    assert run_cost(root, "model-control-worker-1").api_usd > 0
+
+
+def test_unfinished_cost_keeps_interrupted_runs_from_the_same_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = experiment(tmp_path, stop_at=3, failure=KeyboardInterrupt())
+    original = regrade_module.load_experiment
+    loads: list[LoadedExperiment] = []
+
+    def advancing(directory: Path) -> LoadedExperiment:
+        loaded = original(directory)
+        loads.append(loaded)
+        if len(loads) == 1:
+            return loaded
+        endings: dict[str, str] = {}
+        for run_id in loaded.index.heads():
+            digest = loaded.index.ending(run_id)
+            if digest is not None:
+                endings[run_id] = digest
+        endings[SECOND] = "a" * 64
+        return replace(loaded, index=IndexRecords(loaded.directory, loaded.index.heads(), endings))
+
+    monkeypatch.setattr(regrade_module, "load_experiment", advancing)
+    cost = experiment_cost(root)
+
+    assert cost.interrupted == (SECOND,)
+    assert any(line.endswith(", incomplete") for line in cost_lines(cost))
+    assert len(loads) == 1
+
+
+def test_unfinished_summary_keeps_the_ending_files_from_the_first_look(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = experiment(tmp_path, stop_at=3, failure=KeyboardInterrupt())
+    original = view_module.verified_checked_account
+
+    def verify_then_publish(*args: Any, **kwargs: Any) -> tuple[VerifiedRun, RunAccount]:
+        checked = original(*args, **kwargs)
+        ending = RunLog(root, FIRST).run_record()
+        assert ending is not None
+        if not (root / SECOND / "run.json").exists():
+            RunLog(root, SECOND, EventIndex(root)).record_run(
+                ending.model_copy(update={"run_id": SECOND})
+            )
+        return checked
+
+    monkeypatch.setattr(view_module, "verified_checked_account", verify_then_publish)
+    shown = experiment_view(root)
+
+    assert "Runs ended: 1 of 2 planned" in shown
+    assert f"Not counted: {SECOND} was interrupted" in shown
+    assert "API charges: estimated USD" in shown
+    assert ", incomplete" in shown
+
+
+def test_experiment_cost_reuses_the_account_from_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _model(tmp_path)
+    run_calls = {"n": 0}
+    ending_calls = {"n": 0}
+    checked = regrade_module.reconcile_run
+    ending = view_module.reconcile_ending
+
+    def counting_run(*args: Any, **kwargs: Any) -> RunAccount:
+        run_calls["n"] += 1
+        return checked(*args, **kwargs)
+
+    def counting_ending(*args: Any, **kwargs: Any) -> RunAccount:
+        ending_calls["n"] += 1
+        return ending(*args, **kwargs)
+
+    monkeypatch.setattr(regrade_module, "reconcile_run", counting_run)
+    monkeypatch.setattr(view_module, "reconcile_ending", counting_ending)
+
+    assert experiment_cost(root).api_usd > 0
+    assert run_calls["n"] == 12
+    assert ending_calls["n"] == 0
+
+    run_calls["n"] = 0
+    assert run_cost(root, "model-control-worker-1").api_usd > 0
+    assert run_calls["n"] == 1
+    assert ending_calls["n"] == 0

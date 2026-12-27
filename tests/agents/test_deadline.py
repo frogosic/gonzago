@@ -17,7 +17,7 @@ from gonzago.agents.catalogue import PriceCatalogue
 from gonzago.agents.timer import RunTimer
 from gonzago.agents.transport import Deadline, DeadlineTransport, call_transport
 from gonzago.events.store import RunLog
-from gonzago.experiments.record import load_plan
+from gonzago.experiments.record import load_plan, load_rates
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.charges import reconcile_run
@@ -231,7 +231,7 @@ def test_a_run_that_lost_its_output_limit_is_refused(tmp_path: Path) -> None:
     ending = log.run_record()
     assert ending is not None
     with pytest.raises(ValueError, match="ending does not match the verified log"):
-        reconcile_run(root, log, ending, load_plan(root).runs[0].budget)
+        reconcile_run(log, ending, load_plan(root).runs[0].budget, load_rates(root).price)
 
 
 def test_a_local_card_that_only_prices_cached_input_is_graded(tmp_path: Path) -> None:

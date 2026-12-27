@@ -73,6 +73,24 @@ def test_identical_results_are_stored_once(tmp_path: Path) -> None:
     assert len(list(log.blobs_path.iterdir())) == 2
 
 
+def test_a_repeated_result_is_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = RunLog(tmp_path, "run-1")
+    write_run(log, [b"same", b"same", b"other"])
+    reads: list[str] = []
+    original = Path.read_bytes
+
+    def reading(self: Path) -> bytes:
+        if self.parent == log.blobs_path:
+            reads.append(self.name)
+        return original(self)
+
+    monkeypatch.setattr(Path, "read_bytes", reading)
+    log.verify()
+
+    assert reads.count(digest(b"same")) == 1
+    assert reads.count(digest(b"other")) == 1
+
+
 def test_a_reopened_log_continues_the_chain(tmp_path: Path) -> None:
     write_run(RunLog(tmp_path, "run-1"), RESULTS[:2])
 

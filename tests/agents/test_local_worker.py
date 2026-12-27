@@ -313,7 +313,6 @@ def test_a_refusal_settles_usage_and_does_not_dispatch(tmp_path: Path) -> None:
         tool_call_level=None,
         role="worker",
         model=MODEL,
-        expected_head=tools.log.head,
     )
     assert graded.refused is True
     assert (graded.steps, graded.tokens) == (0, 8)
