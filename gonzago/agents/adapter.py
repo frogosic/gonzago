@@ -323,7 +323,11 @@ _ADAPTERS: dict[str, ModelAdapter] = {
 
 
 def adapter_for(provider: str) -> ModelAdapter:
-    """Return the adapter for a known provider. Unknown names are refused."""
+    """Return the adapter for a known provider. Unknown names are refused.
+
+    Preview, execution and replay all use this lookup. Production accepts only
+    the registered providers.
+    """
     adapter = _ADAPTERS.get(provider)
     if adapter is None:
         raise ValueError(f"unknown provider {provider}")

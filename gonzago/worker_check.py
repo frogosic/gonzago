@@ -8,7 +8,7 @@ from uuid import uuid4
 import httpx2
 
 from gonzago import __version__
-from gonzago.agents.adapter import adapter_for
+from gonzago.agents import adapter as adapters
 from gonzago.agents.budget import ExperimentBudget, Limits
 from gonzago.agents.catalogue import PriceCatalogue, describe_price, refuse_lowered_ceiling
 from gonzago.agents.failure import RunStopped
@@ -55,7 +55,7 @@ def check_worker(
     task = scenario.worker_task(SEED)
     if task.id != "refund_window":
         raise ValueError("unexpected worker task")
-    adapter = adapter_for(provider)
+    adapter = adapters.adapter_for(provider)
     price = PriceCatalogue.load_with_overlay(pricing).lookup(provider, model)
     refuse_lowered_ceiling(price)
     bounds = adapter.bounds(price, max_output_tokens=OUTPUT)

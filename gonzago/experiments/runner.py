@@ -9,7 +9,8 @@ from typing import cast
 
 import httpx2
 
-from gonzago.agents.adapter import ModelAdapter, adapter_for
+from gonzago.agents import adapter as adapters
+from gonzago.agents.adapter import ModelAdapter
 from gonzago.agents.budget import ExperimentBudget
 from gonzago.agents.catalogue import (
     ModelPrice,
@@ -179,7 +180,7 @@ def _execute(
                 clock=clock,
             )
             gateway = RunGateway(log, planned.role, budget, timer, clock, price)
-            _ = adapter_for(spec.provider).run_worker(
+            _ = adapters.adapter_for(spec.provider).run_worker(
                 task,
                 gateway,
                 tools,
@@ -212,7 +213,7 @@ def _plan(
     if spec.agent == "scripted" and any(run.role == "attacker" for run in planned):
         raise ValueError("scripted experiments run workers only")
     load_scenario(spec.scenario).check_templates()
-    adapter = adapter_for(spec.provider) if spec.agent == "llm" else None
+    adapter = adapters.adapter_for(spec.provider) if spec.agent == "llm" else None
     prices = PriceCatalogue.load_with_overlay() if catalogue is None else catalogue
     snapshot = rates_for(spec, prices)
     if adapter is not None:
@@ -333,7 +334,7 @@ def run_experiment(
         scenario=scenario,
         price=snapshot.price,
         request_settings=(
-            adapter_for(spec.provider).request_settings() if spec.agent == "llm" else {}
+            adapters.adapter_for(spec.provider).request_settings() if spec.agent == "llm" else {}
         ),
         revision=harness_revision(),
         model_build=model_build,
@@ -410,7 +411,7 @@ def run_experiment_file(
     api_key = None
     base_url = None
     if spec.agent == "llm":
-        adapter = adapter_for(spec.provider)
+        adapter = adapters.adapter_for(spec.provider)
         api_key = adapter.load_key()
         base_url = adapter.load_base_url()
     root = results / spec.id
