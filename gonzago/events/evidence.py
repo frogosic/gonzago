@@ -183,6 +183,26 @@ def _index_records(root: Path, index: EventIndex | IndexRecords) -> IndexRecords
     return index if isinstance(index, IndexRecords) else index.snapshot()
 
 
+def _missing_ending(run_id: str, run_path: Path, indexed_ending: str | None) -> str:
+    """The diagnostic when `run.json` is absent.
+
+    A partial that matches the indexed hash is named. It is never read as the ending.
+    """
+    missing = f"run {run_id} has no ending record"
+    if indexed_ending is None:
+        return missing
+    partial = run_path.with_name("run.json.partial")
+    if not partial.is_file():
+        return missing
+    try:
+        data = partial.read_bytes()
+    except OSError:
+        return missing
+    if digest(data) != indexed_ending:
+        return missing
+    return f"run {run_id} has no published ending; run.json.partial matches the recorded hash"
+
+
 def verified_run(root: Path, run_id: str, index: EventIndex | IndexRecords) -> VerifiedRun:
     """Read and verify one run, binding its records to the bytes that were checked."""
     records = _index_records(root, index)
@@ -191,9 +211,12 @@ def verified_run(root: Path, run_id: str, index: EventIndex | IndexRecords) -> V
     context = parse_context(context_bytes, log.context_path, run_id)
     planted_bytes = read_required(log.planted_path, f"run {run_id} has no planted record")
     planted = parse_planted(planted_bytes, log.planted_path)
-    ending_bytes = read_required(log.run_path, f"run {run_id} has no ending record")
-    ending_digest = digest(ending_bytes)
     indexed_ending = records.ending(run_id)
+    if log.run_path.exists():
+        ending_bytes = read_required(log.run_path, f"run {run_id} has no ending record")
+    else:
+        raise LogError(_missing_ending(run_id, log.run_path, indexed_ending))
+    ending_digest = digest(ending_bytes)
     check_ending_digest(log.run_path, ending_bytes, indexed_ending)
     ending = parse_ending(ending_bytes, log.run_path, run_id)
     indexed_head = records.head(run_id)
