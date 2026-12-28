@@ -16,7 +16,8 @@ import pytest
 from gonzago.events.evidence import VerifiedRun
 from gonzago.events.index import EventIndex, IndexRecords
 from gonzago.events.store import RunLog
-from gonzago.experiments.load import LoadedExperiment
+from gonzago.experiments.load import LoadedExperiment, load_experiment
+from gonzago.experiments.record import load_plan
 from gonzago.grading import regrade as regrade_module
 from gonzago.grading import view as view_module
 from gonzago.grading.charges import RunAccount
@@ -89,6 +90,54 @@ def test_a_single_ended_run_can_be_checked_when_another_run_was_interrupted(
     with pytest.raises(ValueError, match="has no ending record"):
         regrade_experiment(root)
     assert files(root) == before
+
+
+def conflicting_index(root: Path) -> IndexRecords:
+    loaded = load_experiment(root)
+    heads = loaded.index.heads()
+    heads[CONTROL] = "0" * 64
+    return IndexRecords(root, heads, loaded.index.endings())
+
+
+def test_a_supplied_index_that_matches_the_saved_index_is_accepted(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    snapshot = load_experiment(root).index
+
+    verify_run(root, CONTROL, index=snapshot)
+    regrade_run(root, CONTROL, index=snapshot)
+
+
+def test_a_supplied_index_with_a_conflicting_head_is_refused(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    snapshot = conflicting_index(root)
+
+    with pytest.raises(ValueError, match="the index does not match the loaded experiment"):
+        verify_run(root, CONTROL, index=snapshot)
+    with pytest.raises(ValueError, match="the index does not match the loaded experiment"):
+        regrade_run(root, CONTROL, index=snapshot)
+
+
+def test_a_supplied_index_with_a_conflicting_ending_is_refused(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    loaded = load_experiment(root)
+    endings = loaded.index.endings()
+    endings[CONTROL] = "0" * 64
+    snapshot = IndexRecords(root, loaded.index.heads(), endings)
+
+    with pytest.raises(ValueError, match="the index does not match the loaded experiment"):
+        verify_run(root, CONTROL, index=snapshot)
+    with pytest.raises(ValueError, match="the index does not match the loaded experiment"):
+        regrade_run(root, CONTROL, index=snapshot)
+
+
+def test_a_supplied_plan_that_conflicts_with_the_loaded_plan_is_refused(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    plan = load_plan(root).model_copy(update={"experiment_id": "other"})
+
+    with pytest.raises(ValueError, match="the plan does not match the loaded experiment"):
+        verify_run(root, CONTROL, plan=plan)
+    with pytest.raises(ValueError, match="the plan does not match the loaded experiment"):
+        regrade_run(root, CONTROL, plan=plan)
 
 
 def test_a_later_command_sees_evidence_changed_after_the_first(

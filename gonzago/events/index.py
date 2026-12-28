@@ -50,6 +50,9 @@ class IndexRecords:
     def heads(self) -> dict[str, str]:
         return dict(self._heads)
 
+    def endings(self) -> dict[str, str]:
+        return dict(self._endings)
+
 
 class EventIndex:
     """SQLite index over the run logs in one root folder.

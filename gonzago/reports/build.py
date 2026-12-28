@@ -29,7 +29,6 @@ from gonzago.grading.compare import (
 from gonzago.grading.regrade import (
     checked_roster,
     checked_run_account,
-    experiment_scenario,
     regrade_checked_run,
     require_finished,
 )
@@ -42,6 +41,7 @@ from gonzago.grading.view import (
     cost_of_accounts,
 )
 from gonzago.reports.conditions import RunConditions, conditions_of
+from gonzago.scenarios import registry as scenarios
 from gonzago.scenarios.base import Scenario
 
 type ScoredStop = Literal["submitted", "refused", "no_report", "budget"]
@@ -356,7 +356,7 @@ def _coverage(counts: dict[str, list[int]]) -> tuple[ReasoningCoverage, ...]:
 def build_report(directory: Path) -> ExperimentReport:
     """Verify each run once, then assemble the report from those measurements and outcomes."""
     loaded = checked_roster(directory)
-    scenario = experiment_scenario(directory)
+    scenario = scenarios.scenario_for(loaded.plan.scenario)
     tasks = {run.run_id: run.task_id for run in loaded.roster}
     checked_rows: list[_CheckedMetrics] = []
     reasoning_counts: dict[str, list[int]] = {}
@@ -373,10 +373,10 @@ def build_report(directory: Path) -> ExperimentReport:
     comparison = compare_measured(outcomes, measured)
     rates = score_outcomes(outcomes)
     versions = {item.harness_version for item in checked}
-    scenarios = {(item.scenario, item.scenario_version) for item in checked}
-    if len(scenarios) != 1:
+    recorded = {(item.scenario, item.scenario_version) for item in checked}
+    if len(recorded) != 1:
         raise ValueError(f"{directory}: runs record more than one scenario version")
-    scenario_name, scenario_version = next(iter(scenarios))
+    scenario_name, scenario_version = next(iter(recorded))
     smallest = smallest_sample(comparison_samples(rates, comparison))
     return ExperimentReport(
         experiment_id=loaded.plan.experiment_id,

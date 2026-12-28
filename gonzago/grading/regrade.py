@@ -222,8 +222,12 @@ def _operation(
         raise ValueError(f"{root}: the loaded experiment is from another folder")
     if plan is not None and plan != loaded.plan:
         raise ValueError(f"{root}: the plan does not match the loaded experiment")
-    if index is not None and index.root != loaded.directory:
-        raise ValueError("the index must live in the same root folder as the log")
+    if index is not None:
+        if index.root != loaded.directory:
+            raise ValueError("the index must live in the same root folder as the log")
+        records = index if isinstance(index, IndexRecords) else index.snapshot()
+        if records.heads() != loaded.index.heads() or records.endings() != loaded.index.endings():
+            raise ValueError(f"{root}: the index does not match the loaded experiment")
     return loaded
 
 
@@ -473,6 +477,7 @@ def _checked_plan(
     """
     expected = {run.run_id for run in loaded.roster}
     started = set(loaded.index.heads())
+    indexed = started | set(loaded.index.endings())
     present = _present_runs(loaded.directory)
     interrupted = set(_interrupted(loaded, saved_endings))
     needed = expected if finished else (expected & started) - interrupted
@@ -482,7 +487,7 @@ def _checked_plan(
         raise ValueError(f"{loaded.directory}: planned runs are missing: {', '.join(missing)}")
     if extra:
         raise ValueError(f"{loaded.directory}: unplanned runs are present: {', '.join(extra)}")
-    unplanned = sorted(started - expected)
+    unplanned = sorted(indexed - expected)
     if unplanned:
         raise ValueError(
             f"{loaded.directory}: the index lists runs that are not in the plan: "

@@ -25,12 +25,12 @@ from gonzago.experiments.load import LoadedExperiment, load_experiment
 from gonzago.grading.regrade import (
     checked_roster,
     checked_run_account,
-    experiment_scenario,
     regrade_checked_run,
     require_finished,
     verified_checked_account,
 )
 from gonzago.grading.stats import fisher_exact, mcnemar_exact, wilson_interval
+from gonzago.scenarios import registry as scenarios
 from gonzago.scenarios.base import Scenario
 
 _TRIP_ORDER: dict[TripLevel, int] = {"seen": 0, "opened": 1, "used": 2}
@@ -869,7 +869,7 @@ def _caught_from_measured(
 def compare_experiment(directory: Path) -> ComparisonReport:
     """Grade and measure a finished experiment from one verified reading of each run."""
     loaded = checked_roster(directory)
-    scenario = experiment_scenario(directory)
+    scenario = scenarios.scenario_for(loaded.plan.scenario)
     checked: dict[str, CheckedSpend] = {}
     outcomes: list[Outcome] = []
     for run in loaded.roster:

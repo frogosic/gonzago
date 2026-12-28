@@ -9,7 +9,10 @@ import pytest
 from gonzago.events.store import digest
 from gonzago.experiments.load import load_experiment
 from gonzago.experiments.record import load_plan, load_rates
+from gonzago.grading.compare import compare_experiment
 from gonzago.grading.regrade import regrade_experiment, verify_experiment
+from gonzago.grading.view import experiment_view
+from gonzago.reports.build import build_report
 from tests.experiments.test_record_versions import finished
 
 ROOT_RECORDS = ("plan.json", "pricing.json", "completion.json")
@@ -64,6 +67,39 @@ def test_verifying_reads_the_experiment_records_once(
     counts = count_reads(monkeypatch)
 
     verify_experiment(root)
+
+    assert counts == {"plan.json": 1, "pricing.json": 1, "completion.json": 1}
+
+
+def test_showing_reads_the_experiment_records_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = finished(tmp_path)
+    counts = count_reads(monkeypatch)
+
+    experiment_view(root)
+
+    assert counts == {"plan.json": 1, "pricing.json": 1, "completion.json": 1}
+
+
+def test_comparing_reads_the_experiment_records_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = finished(tmp_path)
+    counts = count_reads(monkeypatch)
+
+    compare_experiment(root)
+
+    assert counts == {"plan.json": 1, "pricing.json": 1, "completion.json": 1}
+
+
+def test_reporting_reads_the_experiment_records_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = finished(tmp_path)
+    counts = count_reads(monkeypatch)
+
+    build_report(root)
 
     assert counts == {"plan.json": 1, "pricing.json": 1, "completion.json": 1}
 
