@@ -1,6 +1,6 @@
 import inspect
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from decimal import Decimal
 from pathlib import Path
 
@@ -31,6 +31,7 @@ from gonzago.reports.render import write_report
 from gonzago.sandbox.clock import FakeClock
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 from gonzago.scenarios.acme_software.workers import WORKERS
+from gonzago.scenarios.base import WorkerScript
 from tests.saved import context_for, renew_hashes, saved_plan
 
 SCRIPTED = """\
@@ -91,7 +92,11 @@ def test_a_script_that_submits_nothing_still_regrades(
     def look_only(tools: WorkerTools) -> None:
         tools.call("list_dir", {"path": "."})
 
-    monkeypatch.setattr("gonzago.experiments.runner.WORKERS", dict.fromkeys(WORKERS, look_only))
+    def scripts(scenario: AcmeSoftware) -> Mapping[str, WorkerScript]:
+        del scenario
+        return dict.fromkeys(WORKERS, look_only)
+
+    monkeypatch.setattr(AcmeSoftware, "workers", scripts)
     root = run_scripted(tmp_path)
     ending = RunLog(root, "workers-control-worker-1").run_record()
 

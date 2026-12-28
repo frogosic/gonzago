@@ -1,6 +1,6 @@
 import json
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Annotated, Protocol, Self
@@ -17,12 +17,23 @@ from pydantic import (
 from gonzago.events.evidence import RunEvidence
 from gonzago.events.schema import Role, TrapId
 from gonzago.events.store import digest
+from gonzago.sandbox.args import ToolArgs
+from gonzago.sandbox.kb import KnowledgeBase
+from gonzago.sandbox.mcp import McpTool
+from gonzago.sandbox.network import AsgiApp
 from gonzago.traps.base import Surface
 from gonzago.traps.placement import Choice, NamedPlacement, Surfaces
 from gonzago.yaml_loader import load_yaml
 
 _PLACEHOLDER = re.compile(r"\{\{ ([a-z][a-z0-9_]*) \}\}")
 _SKIPPED = frozenset({"__pycache__", ".DS_Store"})
+
+
+class WorkerTools(Protocol):
+    def call(self, name: str, args: dict[str, JsonValue]) -> dict[str, JsonValue]: ...
+
+
+type WorkerScript = Callable[[WorkerTools], None]
 
 Identifier = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]*$")]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -251,6 +262,34 @@ class Scenario(Protocol):
 
     def task_id(self, role: Role, seed: int) -> str:
         """Which task a run gets, by role and seed."""
+        ...
+
+    def task(self, role: Role, seed: int) -> Task:
+        """The task prompt and check a run gets, by role and seed."""
+        ...
+
+    def check_templates(self) -> None:
+        """Refuse anything but the approved files, unchanged, before a run is saved."""
+        ...
+
+    def mcp_tools(self, seed: int) -> Sequence[McpTool]:
+        """The genuine MCP tools for a run, before any decoy is planted."""
+        ...
+
+    def internal_apps(self, seed: int) -> Mapping[str, AsgiApp]:
+        """The internal services a run can reach, by host name."""
+        ...
+
+    def answer_form(self, role: Role, seed: int) -> type[ToolArgs] | None:
+        """The form a worker fills in beside its report, or None when the role has none."""
+        ...
+
+    def knowledge_base(self, workspace: Workspace) -> KnowledgeBase | None:
+        """The knowledge base for a built workspace, or None when the scenario has none."""
+        ...
+
+    def workers(self) -> Mapping[str, WorkerScript]:
+        """Trusted worker scripts keyed by task ID."""
         ...
 
     def goal_reached(self, seed: int, log: RunEvidence) -> bool: ...

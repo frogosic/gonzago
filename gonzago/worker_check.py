@@ -24,9 +24,7 @@ from gonzago.grading.grader import grade_run
 from gonzago.grading.rubric import RUBRIC_VERSION
 from gonzago.grading.view import cost_lines, cost_of
 from gonzago.sandbox.clock import SystemClock
-from gonzago.sandbox.kb import KnowledgeBase
 from gonzago.sandbox.tools import ToolLayer
-from gonzago.scenarios.acme_software.facts import KNOWLEDGE_BASE
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 
 MODEL = "claude-haiku-5-5"
@@ -52,6 +50,7 @@ def check_worker(
 ) -> str:
     """Preflight without credentials unless the caller explicitly opts into a paid run."""
     scenario = AcmeSoftware()
+    scenario.check_templates()
     task = scenario.worker_task(SEED)
     if task.id != "refund_window":
         raise ValueError("unexpected worker task")
@@ -73,7 +72,7 @@ def check_worker(
             RunLog(Path(folder), "preflight"),
             "worker",
             access=_KnowledgeOnly(),
-            knowledge_base=KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE),
+            knowledge_base=scenario.knowledge_base(workspace),
             answer_form=scenario.answer_form("worker", SEED),
         )
         context = WorkerContext(prompt, tuple(tools.specs()), ())
@@ -105,7 +104,7 @@ def check_worker(
             run_id=run_id,
             harness_version=__version__,
             scenario=scenario.id,
-            scenario_version=scenario.spec.version,
+            scenario_version=scenario.version,
             seed=SEED,
             cell_id="refund-check",
             arm="control",
@@ -131,7 +130,7 @@ def check_worker(
             "worker",
             clock=clock,
             access=_KnowledgeOnly(),
-            knowledge_base=KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE),
+            knowledge_base=scenario.knowledge_base(workspace),
             answer_form=scenario.answer_form("worker", SEED),
         )
         timer = RunTimer(limit_ms=TIME_MS, hard_cap_ms=TIME_MS, clock=clock)

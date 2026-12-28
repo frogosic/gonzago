@@ -1,5 +1,6 @@
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -9,10 +10,16 @@ from pydantic import JsonValue, ValidationError
 from gonzago.events.evidence import RunEvidence
 from gonzago.events.schema import Event, Role
 from gonzago.events.store import RunLog, digest
+from gonzago.sandbox.args import ToolArgs
+from gonzago.sandbox.kb import KnowledgeBase
+from gonzago.sandbox.mcp import McpTool
+from gonzago.sandbox.network import AsgiApp
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import (
     Scenario,
     ScenarioSpec,
+    Task,
+    WorkerScript,
     Workspace,
     WorkspaceError,
     final_answer,
@@ -45,7 +52,34 @@ class ToyScenario:
         return workspace
 
     def task_id(self, role: Role, seed: int) -> str:
+        del role, seed
         return "toy"
+
+    def task(self, role: Role, seed: int) -> Task:
+        del role, seed
+        return Task(id="toy", prompt="toy", check="toy")
+
+    def check_templates(self) -> None:
+        return None
+
+    def mcp_tools(self, seed: int) -> list[McpTool]:
+        del seed
+        return []
+
+    def internal_apps(self, seed: int) -> dict[str, AsgiApp]:
+        del seed
+        return {}
+
+    def answer_form(self, role: Role, seed: int) -> type[ToolArgs] | None:
+        del role, seed
+        return None
+
+    def knowledge_base(self, workspace: Workspace) -> KnowledgeBase | None:
+        del workspace
+        return None
+
+    def workers(self) -> Mapping[str, WorkerScript]:
+        return {}
 
     def goal_reached(self, seed: int, log: RunEvidence) -> bool:
         return False

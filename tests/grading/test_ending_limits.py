@@ -1,5 +1,6 @@
 """A saved ending must fit the run's planned budget and what its provider can report."""
 
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -9,7 +10,9 @@ from gonzago.agents.scripted import WorkerTools
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.regrade import regrade_experiment
 from gonzago.grading.view import experiment_cost
+from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 from gonzago.scenarios.acme_software.workers import WORKERS
+from gonzago.scenarios.base import WorkerScript
 from tests.agents.test_context_window import (
     HUGE,
     REJECTIONS,
@@ -159,7 +162,11 @@ def test_a_script_ends_on_its_limit_only_when_it_reached_it(
         for _ in range(calls):
             tools.call("list_dir", {"path": "."})
 
-    monkeypatch.setattr("gonzago.experiments.runner.WORKERS", dict.fromkeys(WORKERS, look))
+    def scripts(scenario: AcmeSoftware) -> Mapping[str, WorkerScript]:
+        del scenario
+        return dict.fromkeys(WORKERS, look)
+
+    monkeypatch.setattr(AcmeSoftware, "workers", scripts)
     root = test_regrade.run_scripted(tmp_path)
     assert len(regrade_experiment(root)) == 2
     no_report = {"stop": "no_report", "limit_scope": None, "limit_dimension": None}
