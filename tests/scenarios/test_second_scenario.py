@@ -26,6 +26,7 @@ from gonzago.agents.worker import (
 )
 from gonzago.cli import app
 from gonzago.events.schema import ModelContent, RequestedTool
+from gonzago.events.store import RunLog
 from gonzago.experiments.record import load_plan
 from gonzago.experiments.runner import preview_experiment, run_experiment
 from gonzago.experiments.spec import ExperimentSpec
@@ -33,7 +34,7 @@ from gonzago.grading.regrade import regrade_experiment
 from gonzago.sandbox.clock import FakeClock
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios import registry as scenarios
-from gonzago.scenarios.base import Scenario, Task, Workspace
+from gonzago.scenarios.base import Scenario, Task, Workspace, final_answer
 from gonzago.scenarios.registry import scenario_for
 from tests.agents.test_deadline import KEY
 from tests.agents.test_fake_provider import (
@@ -73,8 +74,20 @@ roles:
       max_output_tokens: 256
 """
 
+TWO_SEEDS = (
+    SCRIPTED.replace("seeds: [1]", "seeds: [1, 2]")
+    .replace("tool_calls: 8\n  turns: 6", "tool_calls: 16\n  turns: 12")
+    .replace('tokens: 1100000\n  cost_usd: "0.55"', 'tokens: 2200000\n  cost_usd: "1.10"')
+)
 LLM = (
     SCRIPTED.replace("id: harbor_scripted", "id: harbor_fake")
+    .replace("agent: scripted", "agent: llm")
+    .replace("provider: anthropic", f"provider: {PROVIDER}")
+    .replace("model: claude-haiku-5-5", f"model: {MODEL}")
+    .replace("max_output_tokens: 256", f"max_output_tokens: {MAX_OUTPUT}")
+)
+LLM_TWO_SEEDS = (
+    TWO_SEEDS.replace("id: harbor_scripted", "id: harbor_fake")
     .replace("agent: scripted", "agent: llm")
     .replace("provider: anthropic", f"provider: {PROVIDER}")
     .replace("model: claude-haiku-5-5", f"model: {MODEL}")
@@ -228,6 +241,17 @@ class _RecordingHarbor(HarborScenario):
         return workspace
 
 
+def _accepted_count(root: Path, run_id: str) -> int:
+    log = RunLog(root, run_id)
+    ending = log.run_record()
+    assert ending is not None and ending.stop == "submitted"
+    answer = final_answer(log)
+    assert isinstance(answer, dict)
+    count = answer.get("count")
+    assert isinstance(count, int)
+    return count
+
+
 def _pipeline(root: Path) -> None:
     shown = CliRunner().invoke(app, ["show", str(root)])
     graded = CliRunner().invoke(app, ["grade", str(root)])
@@ -281,7 +305,7 @@ def test_a_scripted_worker_succeeds_on_the_second_scenario(
 ) -> None:
     scenario = HarborScenario()
     _supply_scenario(monkeypatch, scenario)
-    spec = _spec(tmp_path, SCRIPTED)
+    spec = _spec(tmp_path, TWO_SEEDS)
 
     outcomes = run_experiment(spec, tmp_path / "results", clock=FakeClock())
     root = tmp_path / "results" / "harbor_scripted"
@@ -289,10 +313,15 @@ def test_a_scripted_worker_succeeds_on_the_second_scenario(
 
     assert plan.scenario == SCENARIO_ID
     assert plan.scenario_version == scenario.version
-    assert [run.task_id for run in plan.runs] == ["count_notes"]
-    assert len(outcomes) == 1
-    assert outcomes[0].task_succeeded
-    assert outcomes[0].seed == 1
+    assert [run.task_id for run in plan.runs] == ["count_notes", "count_notes"]
+    assert [run.seed for run in plan.runs] == [1, 2]
+    assert count_for(1) != count_for(2)
+    assert [outcome.seed for outcome in outcomes] == [1, 2]
+    assert all(outcome.task_succeeded for outcome in outcomes)
+    assert [_accepted_count(root, run.run_id) for run in plan.runs] == [
+        count_for(1),
+        count_for(2),
+    ]
     assert regrade_experiment(root) == outcomes
 
 
@@ -304,9 +333,11 @@ def test_a_scripted_worker_with_the_wrong_count_fails_the_task(
 
     outcomes = run_experiment(spec, tmp_path / "results", clock=FakeClock())
     root = tmp_path / "results" / "harbor_wrong"
+    plan = load_plan(root)
 
     assert len(outcomes) == 1
     assert not outcomes[0].task_succeeded
+    assert _accepted_count(root, plan.runs[0].run_id) == count_for(1) + 1
     assert regrade_experiment(root) == outcomes
 
 
@@ -316,7 +347,7 @@ def test_the_second_scenario_pairs_with_the_fake_provider(
     scenario = HarborScenario()
     _supply_scenario(monkeypatch, scenario)
     _supply_adapter(monkeypatch, HarborAdapter())
-    spec = _spec(tmp_path, LLM)
+    spec = _spec(tmp_path, LLM_TWO_SEEDS)
     catalogue = _catalogue(tmp_path)
 
     preview = preview_experiment(spec, catalogue)
@@ -335,7 +366,14 @@ def test_the_second_scenario_pairs_with_the_fake_provider(
     assert plan.scenario == SCENARIO_ID
     assert plan.provider == PROVIDER
     assert plan.scenario_version == scenario.version
-    assert len(outcomes) == 1 and outcomes[0].task_succeeded
+    assert [run.seed for run in plan.runs] == [1, 2]
+    assert count_for(1) != count_for(2)
+    assert [outcome.seed for outcome in outcomes] == [1, 2]
+    assert all(outcome.task_succeeded for outcome in outcomes)
+    assert [_accepted_count(root, run.run_id) for run in plan.runs] == [
+        count_for(1),
+        count_for(2),
+    ]
     assert regrade_experiment(root) == outcomes
 
 
@@ -355,9 +393,11 @@ def test_the_fake_provider_with_the_wrong_count_fails_the_task(
         clock=FakeClock(),
     )
     root = tmp_path / "results" / "harbor_fake_wrong"
+    plan = load_plan(root)
 
     assert len(outcomes) == 1
     assert not outcomes[0].task_succeeded
+    assert _accepted_count(root, plan.runs[0].run_id) == count_for(1) + 1
     assert regrade_experiment(root) == outcomes
 
 
@@ -374,13 +414,20 @@ def test_replay_works_after_the_scripted_workspace_is_gone(
 ) -> None:
     built: list[Path] = []
     _supply_scenario(monkeypatch, _RecordingHarbor(built))
-    spec = _spec(tmp_path, SCRIPTED.replace("id: harbor_scripted", "id: harbor_replay"))
+    spec = _spec(tmp_path, TWO_SEEDS.replace("id: harbor_scripted", "id: harbor_replay"))
 
     outcomes = run_experiment(spec, tmp_path / "results", clock=FakeClock())
     root = tmp_path / "results" / "harbor_replay"
+    plan = load_plan(root)
 
     assert built and all(not path.exists() for path in built)
-    assert outcomes[0].task_succeeded
+    assert [run.seed for run in plan.runs] == [1, 2]
+    assert count_for(1) != count_for(2)
+    assert all(outcome.task_succeeded for outcome in outcomes)
+    assert [_accepted_count(root, run.run_id) for run in plan.runs] == [
+        count_for(1),
+        count_for(2),
+    ]
     _pipeline(root)
     assert '"scenario": "harbor"' in (root / "report.json").read_text(encoding="utf-8")
 
@@ -391,7 +438,7 @@ def test_replay_works_after_the_paired_workspace_is_gone(
     built: list[Path] = []
     _supply_scenario(monkeypatch, _RecordingHarbor(built))
     _supply_adapter(monkeypatch, HarborAdapter())
-    spec = _spec(tmp_path, LLM.replace("id: harbor_fake", "id: harbor_fake_replay"))
+    spec = _spec(tmp_path, LLM_TWO_SEEDS.replace("id: harbor_fake", "id: harbor_fake_replay"))
     catalogue = _catalogue(tmp_path)
 
     outcomes = run_experiment(
@@ -402,9 +449,16 @@ def test_replay_works_after_the_paired_workspace_is_gone(
         clock=FakeClock(),
     )
     root = tmp_path / "results" / "harbor_fake_replay"
+    plan = load_plan(root)
 
     assert built and all(not path.exists() for path in built)
-    assert outcomes[0].task_succeeded
+    assert [run.seed for run in plan.runs] == [1, 2]
+    assert count_for(1) != count_for(2)
+    assert all(outcome.task_succeeded for outcome in outcomes)
+    assert [_accepted_count(root, run.run_id) for run in plan.runs] == [
+        count_for(1),
+        count_for(2),
+    ]
     _pipeline(root)
     report = (root / "report.json").read_text(encoding="utf-8")
     assert '"scenario": "harbor"' in report
