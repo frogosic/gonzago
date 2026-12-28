@@ -212,9 +212,10 @@ def verified_run(root: Path, run_id: str, index: EventIndex | IndexRecords) -> V
     planted_bytes = read_required(log.planted_path, f"run {run_id} has no planted record")
     planted = parse_planted(planted_bytes, log.planted_path)
     indexed_ending = records.ending(run_id)
-    ending_bytes = read_required(
-        log.run_path, _missing_ending(run_id, log.run_path, indexed_ending)
-    )
+    if log.run_path.exists():
+        ending_bytes = read_required(log.run_path, f"run {run_id} has no ending record")
+    else:
+        raise LogError(_missing_ending(run_id, log.run_path, indexed_ending))
     ending_digest = digest(ending_bytes)
     check_ending_digest(log.run_path, ending_bytes, indexed_ending)
     ending = parse_ending(ending_bytes, log.run_path, run_id)

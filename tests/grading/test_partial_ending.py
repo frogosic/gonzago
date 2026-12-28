@@ -111,3 +111,56 @@ def test_a_removed_final_ending_is_not_taken_for_a_matching_partial(tmp_path: Pa
     assert "run.json.partial" not in message
     assert f"run {CONTROL} has no ending record" in _command_refused("grade", root)
     assert f"run {CONTROL} has no ending record" in _command_refused("report", root)
+
+
+def test_a_leftover_partial_is_ignored_when_the_ending_is_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = run_scripted(tmp_path)
+    ending = root / CONTROL / "run.json"
+    partial = root / CONTROL / "run.json.partial"
+    partial.write_bytes(ending.read_bytes())
+    reads: list[Path] = []
+    original = Path.read_bytes
+
+    def reading(self: Path) -> bytes:
+        reads.append(self)
+        return original(self)
+
+    monkeypatch.setattr(Path, "read_bytes", reading)
+    view = verified_run(root, CONTROL, EventIndex(root))
+
+    assert view.ending.run_id == CONTROL
+    assert ending in reads
+    assert partial not in reads
+    monkeypatch.undo()
+    shown = show(root)
+    assert "Runs ended:" in shown
+    assert partial.is_file()
+    assert ending.is_file()
+
+
+def test_an_unreadable_published_ending_keeps_the_missing_ending_diagnostic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = run_scripted(tmp_path)
+    ending = root / CONTROL / "run.json"
+    partial = root / CONTROL / "run.json.partial"
+    partial.write_bytes(ending.read_bytes())
+    original = Path.read_bytes
+
+    def reading(self: Path) -> bytes:
+        if self == ending:
+            raise PermissionError(self)
+        return original(self)
+
+    monkeypatch.setattr(Path, "read_bytes", reading)
+    with pytest.raises(LogError, match=f"run {CONTROL} has no ending record"):
+        verified_run(root, CONTROL, EventIndex(root))
+    result = CliRunner().invoke(app, ["show", str(root)])
+
+    assert result.exit_code == 1
+    assert f"run {CONTROL} has no ending record" in result.stderr
+    assert "matches the recorded hash" not in result.stderr
+    assert ending.is_file()
+    assert partial.is_file()
