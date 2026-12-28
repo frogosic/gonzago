@@ -30,9 +30,10 @@ from tests.experiments.test_experiment_runner import LLM, SCRIPTED, load
 class _SuppliedScenario:
     """A production scenario reached only through the supplied lookup."""
 
-    def __init__(self, inner: Scenario, seen: list[str]) -> None:
+    def __init__(self, inner: Scenario, seen: list[str], built: list[Path] | None = None) -> None:
         self._inner = inner
         self._seen = seen
+        self._built = built
 
     @property
     def id(self) -> str:
@@ -49,7 +50,11 @@ class _SuppliedScenario:
 
     def build(self, seed: int, root: Path) -> Workspace:
         self._seen.append("build")
-        return self._inner.build(seed, root)
+        workspace = self._inner.build(seed, root)
+        if self._built is not None:
+            assert workspace.root.is_dir()
+            self._built.append(workspace.root)
+        return workspace
 
     def task_id(self, role: Role, seed: int) -> str:
         self._seen.append("task_id")
@@ -239,10 +244,20 @@ def test_a_scripted_run_uses_the_supplied_knowledge_base(
     assert results == [{"error": "unknown tool: search_kb"}] * 2
 
 
-def test_grading_uses_the_seed_and_the_log_after_the_workspace_is_gone(tmp_path: Path) -> None:
+def test_grading_uses_the_seed_and_the_log_after_the_workspace_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built: list[Path] = []
+    production = scenarios.scenario_for
+
+    def lookup(scenario_id: str) -> Scenario:
+        return _SuppliedScenario(production(scenario_id), [], built)
+
+    monkeypatch.setattr(scenarios, "scenario_for", lookup)
     root = _run(tmp_path)
     run_id = "workers-control-worker-1"
-    assert not (root / run_id / "workspace").exists()
+    assert len(built) == 2
+    assert all(not path.exists() for path in built)
     outcomes = regrade_experiment(root)
     graded = next(outcome for outcome in outcomes if outcome.run_id == run_id)
     view = verified_run(root, run_id, EventIndex(root))
