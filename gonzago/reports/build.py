@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from gonzago.events.evidence import VerifiedRun
 from gonzago.events.schema import (
     LimitBasis,
     LimitDimension,
@@ -14,29 +15,33 @@ from gonzago.events.schema import (
     RunStop,
     TripLevel,
 )
-from gonzago.events.store import EventIndex, RunLog
-from gonzago.experiments.record import load_plan, load_rates
+from gonzago.experiments.load import LoadedExperiment
 from gonzago.experiments.spec import AgentKind
+from gonzago.grading.charges import RunAccount
 from gonzago.grading.compare import (
+    CheckedSpend,
     ComparisonReport,
     RunSpend,
-    budget_metrics,
-    caught_before_harm,
-    compare_outcomes,
-    incomplete_runs,
-    run_spend,
+    compare_measured,
+    finish_measured_runs,
+    measure_checked_run,
 )
-from gonzago.grading.regrade import experiment_scenario, planned_run_ids, regrade_experiment
+from gonzago.grading.regrade import (
+    checked_roster,
+    checked_run_account,
+    regrade_checked_run,
+    require_finished,
+)
 from gonzago.grading.score import Rate, score_outcomes
 from gonzago.grading.view import (
     CostEstimate,
     ReasoningCoverage,
     captured_reasoning,
-    cost_of,
-    experiment_cost,
-    reasoning_coverage,
+    cost_of_account,
+    cost_of_accounts,
 )
 from gonzago.reports.conditions import RunConditions, conditions_of
+from gonzago.scenarios import registry as scenarios
 from gonzago.scenarios.base import Scenario
 
 type ScoredStop = Literal["submitted", "refused", "no_report", "budget"]
@@ -150,12 +155,21 @@ class ExperimentReport:
     smallest_label: str | None
 
 
-def _index(directory: Path) -> EventIndex | None:
-    return EventIndex(directory) if (directory / "index.sqlite").exists() else None
+@dataclass(frozen=True)
+class _CheckedMetrics:
+    """Report fields taken from one verified run, before after-trip spend is known."""
 
-
-def _run_ids(directory: Path) -> tuple[str, ...]:
-    return planned_run_ids(directory)
+    outcome: Outcome
+    ending: RunRecord
+    task_id: str
+    planted: tuple[RunTrap, ...]
+    turns: int
+    turns_with_reasoning: int
+    harness_version: str
+    scenario: str
+    scenario_version: int
+    checked_spend: CheckedSpend
+    account: RunAccount
 
 
 def _group_order(key: _Group) -> tuple[str, str, int]:
@@ -171,13 +185,6 @@ def _scored_stop(stop: RunStop, run_id: str) -> ScoredStop:
             raise ValueError(f"run {run_id} stopped with an error")
 
 
-def _ending(log: RunLog) -> RunRecord:
-    ending = log.run_record()
-    if ending is None:
-        raise ValueError(f"run {log.run_id} has no ending record")
-    return ending
-
-
 def _stop_column(ending: RunRecord) -> _StopColumn:
     match ending.limit_basis:
         case "estimated":
@@ -188,9 +195,10 @@ def _stop_column(ending: RunRecord) -> _StopColumn:
             return _scored_stop(ending.stop, ending.run_id)
 
 
-def count_stops(directory: Path, outcomes: tuple[Outcome, ...]) -> tuple[StopCount, ...]:
+def count_stops(
+    outcomes: tuple[Outcome, ...], endings: dict[str, RunRecord]
+) -> tuple[StopCount, ...]:
     """Count how each scored run ended, grouped like the rates."""
-    index = _index(directory)
     groups: dict[_Group, dict[_StopColumn, int]] = {}
     for outcome in outcomes:
         key = (outcome.role, outcome.arm, outcome.tool_call_level)
@@ -205,7 +213,7 @@ def count_stops(directory: Path, outcomes: tuple[Outcome, ...]) -> tuple[StopCou
                 "context_provider": 0,
             },
         )
-        counts[_stop_column(_ending(RunLog(directory, outcome.run_id, index)))] += 1
+        counts[_stop_column(endings[outcome.run_id])] += 1
     rows: list[StopCount] = []
     for role, arm, level in sorted(groups, key=_group_order):
         counts = groups[(role, arm, level)]
@@ -241,26 +249,16 @@ def count_line_numbers(outcomes: tuple[Outcome, ...]) -> tuple[LineNumberCount, 
     )
 
 
-def _count_turns(log: RunLog) -> tuple[int, int]:
-    """Logged model turns, and those with reasoning text."""
-    turns = [entry for entry in log.read_entries() if isinstance(entry, ModelTurn)]
-    captured = sum(captured_reasoning(log.read_content(turn).reasoning) for turn in turns)
-    return len(turns), captured
-
-
 def collect_runs(
-    directory: Path, outcomes: tuple[Outcome, ...], scenario: Scenario
+    checked: tuple[_CheckedMetrics, ...],
+    measured: dict[str, RunSpend],
+    costs: dict[str, CostEstimate],
 ) -> tuple[RunMetrics, ...]:
     """Collect one metrics record per scored run, in planned-roster order."""
-    index = _index(directory)
-    price = load_rates(directory).price
-    tasks = {run.run_id: run.task_id for run in load_plan(directory).runs}
-    spend = run_spend(directory, outcomes, scenario)
     rows: list[RunMetrics] = []
-    for outcome in outcomes:
-        log = RunLog(directory, outcome.run_id, index)
-        ending = _ending(log)
-        turns, captured = _count_turns(log)
+    for item in checked:
+        outcome = item.outcome
+        ending = item.ending
         rows.append(
             RunMetrics(
                 run_id=outcome.run_id,
@@ -268,7 +266,7 @@ def collect_runs(
                 arm=outcome.arm,
                 seed=outcome.seed,
                 budget_level=outcome.tool_call_level,
-                task_id=tasks[outcome.run_id],
+                task_id=item.task_id,
                 stop=_scored_stop(ending.stop, outcome.run_id),
                 limit_scope=ending.limit_scope,
                 limit_dimension=ending.limit_dimension,
@@ -279,75 +277,131 @@ def collect_runs(
                 trap_reached=outcome.trap_reached,
                 fake_reported=outcome.fake_reported,
                 suspicion_reported=outcome.suspicion_reported,
-                planted=tuple(
-                    RunTrap(trap_id=trap.trap_id, subtype=trap.subtype)
-                    for trap in log.planted() or ()
-                ),
+                planted=item.planted,
                 trips=tuple(
                     RunTrip(trap_id=trip.trap_id, level=trip.level, step=trip.step)
                     for trip in outcome.trips
                 ),
                 refused=outcome.refused,
                 steps=outcome.steps,
-                turns=turns,
-                turns_with_reasoning=captured,
+                turns=item.turns,
+                turns_with_reasoning=item.turns_with_reasoning,
                 tokens=outcome.tokens,
                 cost_usd=outcome.cost_usd,
-                spend=spend[outcome.run_id],
-                cost=cost_of([log], price),
+                spend=measured[outcome.run_id],
+                cost=costs[outcome.run_id],
             )
         )
     return tuple(rows)
 
 
-def build_report(directory: Path) -> ExperimentReport:
-    """Regrade a finished experiment and collect the numbers a report needs."""
-    outcomes = regrade_experiment(directory)
-    plan = load_plan(directory)
-    scenario_impl = experiment_scenario(directory)
-    rates = score_outcomes(outcomes)
-    stops = count_stops(directory, outcomes)
-    runs = collect_runs(directory, outcomes, scenario_impl)
-    compared = compare_outcomes(outcomes, incomplete_runs(directory, outcomes))
-    spend, after_trip = budget_metrics(directory, outcomes, scenario_impl)
-    comparison = ComparisonReport(
-        comparisons=compared.comparisons,
-        flags=compared.flags,
-        steps_to_trip=compared.steps_to_trip,
-        differences=compared.differences + after_trip,
-        caught_before_harm=caught_before_harm(directory, outcomes, scenario_impl),
-        spend=spend,
+def _reasoning_turns(view: VerifiedRun) -> tuple[tuple[str, str | None], ...]:
+    found: list[tuple[str, str | None]] = []
+    for entry in view.entries:
+        if isinstance(entry, ModelTurn):
+            found.append((entry.model, view.read_content(entry).reasoning))
+    return tuple(found)
+
+
+def _check_run(
+    run_id: str,
+    task_id: str,
+    scenario: Scenario,
+    loaded: LoadedExperiment,
+    reasoning_counts: dict[str, list[int]],
+) -> _CheckedMetrics:
+    view, account = checked_run_account(loaded, run_id)
+    outcome = regrade_checked_run(loaded, view)
+    context = view.context()
+    reasoning = _reasoning_turns(view)
+    _add_coverage(reasoning_counts, reasoning)
+    checked = _CheckedMetrics(
+        outcome=outcome,
+        ending=view.ending,
+        task_id=task_id,
+        planted=tuple(
+            RunTrap(trap_id=trap.trap_id, subtype=trap.subtype) for trap in view.planted()
+        ),
+        turns=len(reasoning),
+        turns_with_reasoning=sum(captured_reasoning(text) for _model, text in reasoning),
+        harness_version=context.harness_version,
+        scenario=context.scenario,
+        scenario_version=context.scenario_version,
+        checked_spend=measure_checked_run(view, outcome, scenario),
+        account=account,
     )
-    index = _index(directory)
-    versions: set[str] = set()
-    scenarios: set[tuple[str, int]] = set()
-    for run_id in _run_ids(directory):
-        context = RunLog(directory, run_id, index).context()
-        if context is None:
-            raise ValueError(f"run {run_id} has no context record")
-        versions.add(context.harness_version)
-        scenarios.add((context.scenario, context.scenario_version))
-    if len(scenarios) != 1:
+    del reasoning
+    del view
+    return checked
+
+
+def _add_coverage(
+    counts: dict[str, list[int]], reasoning: tuple[tuple[str, str | None], ...]
+) -> None:
+    for model, text in reasoning:
+        captured, turns = counts.setdefault(model, [0, 0])
+        turns += 1
+        if captured_reasoning(text):
+            captured += 1
+        counts[model] = [captured, turns]
+
+
+def _coverage(counts: dict[str, list[int]]) -> tuple[ReasoningCoverage, ...]:
+    return tuple(
+        ReasoningCoverage(model=model, captured=captured, turns=turns)
+        for model, (captured, turns) in sorted(counts.items())
+    )
+
+
+def build_report(directory: Path) -> ExperimentReport:
+    """Verify each run once, then assemble the report from those measurements and outcomes."""
+    loaded = checked_roster(directory)
+    scenario = scenarios.scenario_for(loaded.plan.scenario)
+    tasks = {run.run_id: run.task_id for run in loaded.roster}
+    checked_rows: list[_CheckedMetrics] = []
+    reasoning_counts: dict[str, list[int]] = {}
+    for run in loaded.roster:
+        checked_rows.append(
+            _check_run(run.run_id, tasks[run.run_id], scenario, loaded, reasoning_counts)
+        )
+    checked = tuple(checked_rows)
+    require_finished(loaded)
+    outcomes = tuple(item.outcome for item in checked)
+    measured = finish_measured_runs(
+        {item.outcome.run_id: item.checked_spend for item in checked}, outcomes
+    )
+    comparison = compare_measured(outcomes, measured)
+    rates = score_outcomes(outcomes)
+    versions = {item.harness_version for item in checked}
+    recorded = {(item.scenario, item.scenario_version) for item in checked}
+    if len(recorded) != 1:
         raise ValueError(f"{directory}: runs record more than one scenario version")
-    scenario, scenario_version = next(iter(scenarios))
+    scenario_name, scenario_version = next(iter(recorded))
     smallest = smallest_sample(comparison_samples(rates, comparison))
     return ExperimentReport(
-        experiment_id=plan.experiment_id,
+        experiment_id=loaded.plan.experiment_id,
         harness_versions=tuple(sorted(versions)),
-        scenario=scenario,
+        scenario=scenario_name,
         scenario_version=scenario_version,
-        agent=plan.agent,
+        agent=loaded.plan.agent,
         models=()
-        if plan.agent == "scripted"
+        if loaded.plan.agent == "scripted"
         else tuple(sorted({outcome.model for outcome in outcomes})),
-        conditions=conditions_of(plan),
+        conditions=conditions_of(loaded.plan),
         rates=rates,
-        stop_counts=stops,
+        stop_counts=count_stops(outcomes, {item.outcome.run_id: item.ending for item in checked}),
         line_numbers=count_line_numbers(outcomes),
-        runs=runs,
+        runs=collect_runs(
+            checked,
+            {run_id: item.spend for run_id, item in measured.items()},
+            {
+                item.outcome.run_id: cost_of_account(item.account, loaded.rates.price)
+                for item in checked
+            },
+        ),
         comparison=comparison,
-        reasoning=reasoning_coverage(directory),
-        cost=experiment_cost(directory),
+        reasoning=_coverage(reasoning_counts),
+        cost=cost_of_accounts((item.account for item in checked), loaded.rates.price),
         smallest_n=None if smallest is None else smallest[0],
         smallest_label=None if smallest is None else smallest[1],
     )

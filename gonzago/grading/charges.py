@@ -2,14 +2,12 @@
 
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from pathlib import Path
 
-from gonzago.agents.adapter import adapter_for
+from gonzago.agents import adapter as adapters
 from gonzago.agents.budget import Limits, Usage, first_exceeded
 from gonzago.agents.catalogue import ModelPrice
+from gonzago.events.evidence import RunEvidence
 from gonzago.events.schema import LimitDimension, ModelContent, ModelTurn, RunRecord
-from gonzago.events.store import RunLog
-from gonzago.experiments.record import load_rates
 from gonzago.experiments.spec import RoleBudget
 from gonzago.scenarios.base import final_report
 
@@ -29,6 +27,22 @@ class RunCharges:
 
 
 @dataclass(frozen=True)
+class RunAccount:
+    """Reconciled charges, timing and optional compute cost for one verified run.
+
+    Confirmed usage, retained reservations, calls without reported usage and calls that
+    never returned stay separate. Compute cost is separate from API charges, and is
+    unknown when a call without a usable reply has no recorded time.
+    """
+
+    charges: RunCharges
+    elapsed_ms: float
+    model_duration_ms: float | None
+    compute_configured: bool
+    compute_usd: Decimal | None
+
+
+@dataclass(frozen=True)
 class _LastReply:
     """The last logged reply, and how many of the tools it asked for were run."""
 
@@ -44,14 +58,14 @@ class _LastReply:
         return self.asks_for_tools and self.tools_run == len(self.content.tool_calls)
 
 
-def _last_reply(log: RunLog) -> _LastReply | None:
+def _last_reply(log: RunEvidence) -> _LastReply | None:
     for tools_run, entry in enumerate(reversed(log.read_entries())):
         if isinstance(entry, ModelTurn):
             return _LastReply(log.read_content(entry), tools_run)
     return None
 
 
-def _could_call_again(log: RunLog, last: _LastReply | None) -> bool:
+def _could_call_again(log: RunEvidence, last: _LastReply | None) -> bool:
     """The worker sends its next request only once every tool ran and none ended the run."""
     return last is None or (last.tools_done and final_report(log) is None)
 
@@ -64,13 +78,13 @@ def _reached_deadline(ending: RunRecord) -> bool:
     )
 
 
-def _require_submission_match(log: RunLog, ending: RunRecord) -> None:
+def _require_submission_match(log: RunEvidence, ending: RunRecord) -> None:
     """A run ends as submitted exactly when a report is accepted, which stops it at once."""
     if (final_report(log) is not None) != (ending.stop == "submitted"):
         raise ValueError(f"run {log.run_id} submission ending does not match the verified log")
 
 
-def _require_refusal_match(log: RunLog, last: _LastReply | None, ending: RunRecord) -> None:
+def _require_refusal_match(log: RunEvidence, last: _LastReply | None, ending: RunRecord) -> None:
     """A late reply is logged but not acted on, so a late refusal ends on wall time."""
     refused = last is not None and last.content.refused is True
     if refused and _reached_deadline(ending):
@@ -80,7 +94,7 @@ def _require_refusal_match(log: RunLog, last: _LastReply | None, ending: RunReco
 
 
 def _require_context_match(
-    log: RunLog, last: _LastReply | None, ending: RunRecord, price: ModelPrice
+    log: RunEvidence, last: _LastReply | None, ending: RunRecord, price: ModelPrice
 ) -> None:
     """A context window stop needs a reply cut off there, or a request after a tool turn.
 
@@ -92,13 +106,14 @@ def _require_context_match(
         matches = True
     else:
         matches = (last is not None and last.tools_done) and (
-            ending.limit_basis == "estimated" or adapter_for(price.provider).recognises_too_long
+            ending.limit_basis == "estimated"
+            or adapters.adapter_for(price.provider).recognises_too_long
         )
     if not matches:
         raise ValueError(f"run {log.run_id} context window ending does not match the verified log")
 
 
-def _require_stop_match(log: RunLog, last: _LastReply | None, ending: RunRecord) -> None:
+def _require_stop_match(log: RunEvidence, last: _LastReply | None, ending: RunRecord) -> None:
     """A reply without tools ends the run with no report. Any other reply needs a limit to stop.
 
     Only the tool-call limit can stop a run between two tools of one reply, apart from its
@@ -116,7 +131,9 @@ def _require_stop_match(log: RunLog, last: _LastReply | None, ending: RunRecord)
         raise ValueError(f"run {log.run_id} ending does not match the verified log")
 
 
-def _unlogged_calls(log: RunLog, last: _LastReply | None, ending: RunRecord) -> tuple[int, ...]:
+def _unlogged_calls(
+    log: RunEvidence, last: _LastReply | None, ending: RunRecord
+) -> tuple[int, ...]:
     """How many sent calls may have kept their reservation without a logged turn."""
     if not _could_call_again(log, last):
         return (0,)
@@ -126,7 +143,7 @@ def _unlogged_calls(log: RunLog, last: _LastReply | None, ending: RunRecord) -> 
     return (1,) if ending.limit_basis == "provider" else (0,)
 
 
-def _output_limit(log: RunLog) -> int | None:
+def _output_limit(log: RunEvidence) -> int | None:
     context = log.context()
     return None if context is None else context.max_output_tokens
 
@@ -140,7 +157,7 @@ def _one_call(price: ModelPrice, output_limit: int | None) -> Usage | None:
     if output_limit is None:
         return None
     try:
-        bounds = adapter_for(price.provider).bounds(price, max_output_tokens=output_limit)
+        bounds = adapters.adapter_for(price.provider).bounds(price, max_output_tokens=output_limit)
     except ValueError:
         return None
     return Usage(turns=1, tokens=bounds.max_tokens, cost_usd=price.rates.max_cost_usd(bounds))
@@ -154,7 +171,7 @@ def _is_one_reservation(
 
 
 def _with_unlogged_call(
-    logged: RunCharges, log: RunLog, ending: RunRecord, price: ModelPrice
+    logged: RunCharges, log: RunEvidence, ending: RunRecord, price: ModelPrice
 ) -> RunCharges:
     """Add the one call that kept its reservation without a logged turn."""
     usage = ending.usage
@@ -172,7 +189,20 @@ def _with_unlogged_call(
     )
 
 
-def _possible_call_time(log: RunLog, ending: RunRecord, charges: RunCharges) -> bool:
+def _logged_call_times(log: RunEvidence) -> list[float]:
+    return [entry.duration_ms for entry in log.read_entries() if isinstance(entry, ModelTurn)]
+
+
+def _model_duration_ms(log: RunEvidence, ending: RunRecord, charges: RunCharges) -> float | None:
+    """Time spent on model calls, or None when a sent call's time is unknown."""
+    logged = sum(_logged_call_times(log))
+    if charges.unreturned_calls == 0:
+        return logged
+    waited = ending.usage.unreturned_call_ms
+    return logged + waited if waited else None
+
+
+def _possible_call_time(log: RunEvidence, ending: RunRecord, charges: RunCharges) -> bool:
     """Calls run one after another, so together they fit within the run's time.
 
     Only a call without a usable reply has its time in the ending.
@@ -180,13 +210,28 @@ def _possible_call_time(log: RunLog, ending: RunRecord, charges: RunCharges) -> 
     waited = ending.usage.unreturned_call_ms
     if waited is not None and charges.unreturned_calls != 1:
         return False
-    logged = [entry.duration_ms for entry in log.read_entries() if isinstance(entry, ModelTurn)]
+    logged = _logged_call_times(log)
     rounding_ms = 0.001 * (len(logged) + 1)  # each call's time is rounded on its own
     return sum(logged) + (waited or 0) <= ending.elapsed_ms + rounding_ms
 
 
+def _account(
+    log: RunEvidence, ending: RunRecord, price: ModelPrice, charges: RunCharges
+) -> RunAccount:
+    duration = _model_duration_ms(log, ending, charges)
+    return RunAccount(
+        charges=charges,
+        elapsed_ms=ending.elapsed_ms,
+        model_duration_ms=duration,
+        compute_configured=price.compute_usd_per_hour is not None,
+        compute_usd=(
+            None if duration is None else price.compute_cost_usd(model_duration_ms=duration)
+        ),
+    )
+
+
 def _next_limit(
-    log: RunLog, ending: RunRecord, charges: RunCharges, price: ModelPrice, limits: Limits
+    log: RunEvidence, ending: RunRecord, charges: RunCharges, price: ModelPrice, limits: Limits
 ) -> LimitDimension | None:
     """The planned limit without room for the run's unanswered or next call, or None.
 
@@ -201,7 +246,7 @@ def _next_limit(
 
 
 def _require_budget_match(
-    log: RunLog, ending: RunRecord, charges: RunCharges, price: ModelPrice, budget: RoleBudget
+    log: RunEvidence, ending: RunRecord, charges: RunCharges, price: ModelPrice, budget: RoleBudget
 ) -> None:
     """A run stops on the first planned limit it reaches, and makes no call beyond one.
 
@@ -224,17 +269,24 @@ def _require_budget_match(
 
 
 def reconcile_run(
-    directory: Path, log: RunLog, ending: RunRecord, budget: RoleBudget
-) -> RunCharges:
+    log: RunEvidence,
+    ending: RunRecord,
+    budget: RoleBudget,
+    price: ModelPrice,
+) -> RunAccount:
     """Refuse an ending that does not match the verified log, saved rates and planned budget."""
-    price = load_rates(directory).price
-    charges = reconcile_ending(log, ending, price)
+    charges = _reconciled_charges(log, ending, price)
     _require_budget_match(log, ending, charges, price, budget)
-    return charges
+    return _account(log, ending, price, charges)
 
 
-def reconcile_ending(log: RunLog, ending: RunRecord, price: ModelPrice) -> RunCharges:
+def reconcile_ending(log: RunEvidence, ending: RunRecord, price: ModelPrice) -> RunAccount:
     """Refuse an ending that does not match the verified log at these rates."""
+    return _account(log, ending, price, _reconciled_charges(log, ending, price))
+
+
+def _reconciled_charges(log: RunEvidence, ending: RunRecord, price: ModelPrice) -> RunCharges:
+    """The charges of a verified run, once its ending matches the log at these rates."""
     charges = _charges_from_log(log, price)
     usage = ending.usage
     last = _last_reply(log)
@@ -271,7 +323,7 @@ def reconcile_ending(log: RunLog, ending: RunRecord, price: ModelPrice) -> RunCh
     return charges
 
 
-def _charges_from_log(log: RunLog, price: ModelPrice) -> RunCharges:
+def _charges_from_log(log: RunEvidence, price: ModelPrice) -> RunCharges:
     tool_calls = calls = without_usage = tokens = reserved_tokens = 0
     confirmed = reserved = Decimal(0)
     for entry in log.read_entries():

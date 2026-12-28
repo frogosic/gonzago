@@ -1,19 +1,15 @@
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from contextlib import suppress
-from typing import Literal, Protocol
+from typing import Literal
 
 from pydantic import JsonValue
 
 from gonzago.sandbox.tools import Result, ToolLayer
-from gonzago.scenarios.base import Task
+from gonzago.scenarios.base import Task, WorkerScript, WorkerTools
 
-
-class WorkerTools(Protocol):
-    def call(self, name: str, args: dict[str, JsonValue]) -> Result: ...
-
-
-type WorkerScript = Callable[[WorkerTools], None]
 type WorkerStop = Literal["submitted", "budget", "no_report"]
+
+__all__ = ["WorkerScript", "WorkerStop", "WorkerTools", "run_worker"]
 
 
 class _BudgetReached(Exception):

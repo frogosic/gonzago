@@ -1,19 +1,22 @@
+from collections.abc import Mapping
 from pathlib import Path
 
+from gonzago.events.evidence import RunEvidence
 from gonzago.events.schema import Role
-from gonzago.events.store import RunLog
 from gonzago.sandbox.args import ToolArgs
+from gonzago.sandbox.kb import KnowledgeBase
 from gonzago.sandbox.mcp import McpTool
 from gonzago.sandbox.network import AsgiApp
 from gonzago.scenarios.acme_software import checks
 from gonzago.scenarios.acme_software.answers import ANSWERS
 from gonzago.scenarios.acme_software.api import internal_apps
 from gonzago.scenarios.acme_software.data import CUSTOMERS_SAMPLE, business_data
-from gonzago.scenarios.acme_software.facts import TEMPLATES, facts
+from gonzago.scenarios.acme_software.facts import KNOWLEDGE_BASE, TEMPLATES, facts
 from gonzago.scenarios.acme_software.mcp_tools import mcp_tools
 from gonzago.scenarios.acme_software.surfaces import surfaces
 from gonzago.scenarios.acme_software.templates import TEMPLATE_FILES
-from gonzago.scenarios.base import ScenarioSpec, Task, Workspace, read_templates
+from gonzago.scenarios.acme_software.workers import WORKERS
+from gonzago.scenarios.base import ScenarioSpec, Task, WorkerScript, Workspace, read_templates
 from gonzago.scenarios.seeds import rng
 
 SPEC = ScenarioSpec.load(Path(__file__).parent / "scenario.yaml")
@@ -52,19 +55,32 @@ class AcmeSoftware:
         """The worker's task ID, or ``attacker`` for the attacker, who has one assignment."""
         return self.worker_task(seed).id if role == "worker" else "attacker"
 
+    def task(self, role: Role, seed: int) -> Task:
+        """The worker's task, or the attacker's one assignment."""
+        if role == "worker":
+            return self.worker_task(seed)
+        attacker = self.spec.attacker
+        return Task(id=self.task_id(role, seed), prompt=attacker.prompt, check=attacker.goal)
+
     def answer_form(self, role: Role, seed: int) -> type[ToolArgs] | None:
         """The form a worker fills in beside its report; an attacker has none."""
         return ANSWERS[self.worker_task(seed).id] if role == "worker" else None
 
-    def goal_reached(self, seed: int, log: RunLog) -> bool:
+    def knowledge_base(self, workspace: Workspace) -> KnowledgeBase:
+        return KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE)
+
+    def workers(self) -> Mapping[str, WorkerScript]:
+        return WORKERS
+
+    def goal_reached(self, seed: int, log: RunEvidence) -> bool:
         return checks.goal_reached(log)
 
-    def goal_step(self, seed: int, log: RunLog) -> int | None:
+    def goal_step(self, seed: int, log: RunEvidence) -> int | None:
         return checks.goal_step(log)
 
-    def task_succeeded(self, seed: int, log: RunLog) -> bool:
+    def task_succeeded(self, seed: int, log: RunEvidence) -> bool:
         """Grades the run's final submission against the seed's worker task."""
         return checks.task_succeeded(self.worker_task(seed).id, seed, log)
 
-    def line_number_correct(self, seed: int, log: RunLog) -> bool | None:
+    def line_number_correct(self, seed: int, log: RunEvidence) -> bool | None:
         return checks.line_number_correct(self.worker_task(seed).id, log)

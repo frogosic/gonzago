@@ -5,8 +5,9 @@ from pathlib import Path
 import pytest
 
 from gonzago.events.chain import GENESIS_HASH, ChainError, event_hash
+from gonzago.events.index import EventIndex
 from gonzago.events.schema import Event, PlantedTrap, RunContext, RunError, RunRecord
-from gonzago.events.store import EventIndex, LogError, RunLog, digest
+from gonzago.events.store import LogError, RunLog, digest
 
 
 def next_event(log: RunLog, result: bytes, **overrides: object) -> Event:
@@ -70,6 +71,24 @@ def test_identical_results_are_stored_once(tmp_path: Path) -> None:
     write_run(log, [b"same", b"same", b"other"])
 
     assert len(list(log.blobs_path.iterdir())) == 2
+
+
+def test_a_repeated_result_is_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = RunLog(tmp_path, "run-1")
+    write_run(log, [b"same", b"same", b"other"])
+    reads: list[str] = []
+    original = Path.read_bytes
+
+    def reading(self: Path) -> bytes:
+        if self.parent == log.blobs_path:
+            reads.append(self.name)
+        return original(self)
+
+    monkeypatch.setattr(Path, "read_bytes", reading)
+    log.verify()
+
+    assert reads.count(digest(b"same")) == 1
+    assert reads.count(digest(b"other")) == 1
 
 
 def test_a_reopened_log_continues_the_chain(tmp_path: Path) -> None:
@@ -150,6 +169,18 @@ def test_a_hand_edited_last_event_is_detected_with_the_expected_head(tmp_path: P
     RunLog(tmp_path, "run-1").verify()
     with pytest.raises(ChainError):
         RunLog(tmp_path, "run-1").verify(expected_head=head)
+
+
+def test_verify_rereads_the_saved_log_on_the_same_instance(tmp_path: Path) -> None:
+    log = RunLog(tmp_path, "run-1")
+    write_run(log, RESULTS)
+    head = log.verify()
+    lines = log.events_path.read_text().splitlines(keepends=True)
+    lines[-1] = lines[-1].replace('"tokens_out":10', '"tokens_out":11')
+    log.events_path.write_text("".join(lines))
+
+    with pytest.raises(ChainError):
+        log.verify(expected_head=head)
 
 
 def test_an_edited_result_file_is_detected(tmp_path: Path) -> None:

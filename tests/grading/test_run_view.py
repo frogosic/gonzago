@@ -141,6 +141,7 @@ def test_reasoning_coverage_counts_only_nonempty_text(tmp_path: Path) -> None:
     assert "reasoning: Need the November invoices." in view
     assert "Step 0  call_mcp_tool" in view
     assert "Grade: task passed" in view
+    assert "Stop: submitted" in view
     assert coverage[0].model == "claude-haiku-5-5"
     assert (coverage[0].captured, coverage[0].turns) == (1, 2)
 

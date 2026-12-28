@@ -8,23 +8,19 @@ from dotenv import dotenv_values
 from pydantic import JsonValue
 
 from gonzago.agents.anthropic.client import validate_client_config as validate_anthropic_key
-from gonzago.agents.anthropic.worker import (
-    anthropic_bounds,
-    anthropic_request_bound,
-    run_anthropic_worker,
-)
+from gonzago.agents.anthropic.worker import anthropic_request_bound, run_anthropic_worker
 from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.gateway import RunGateway
 from gonzago.agents.gemini.client import validate_client_config as validate_gemini_key
-from gonzago.agents.gemini.worker import gemini_bounds, gemini_request_bound, run_gemini_worker
+from gonzago.agents.gemini.worker import gemini_request_bound, run_gemini_worker
 from gonzago.agents.local.client import local_base_url, validate_local_url
 from gonzago.agents.local.client import validate_client_config as validate_local_config
-from gonzago.agents.local.worker import local_bounds, local_request_bound, run_local_worker
+from gonzago.agents.local.worker import local_request_bound, run_local_worker
 from gonzago.agents.mistral.client import validate_client_config as validate_mistral_key
-from gonzago.agents.mistral.worker import mistral_bounds, mistral_request_bound, run_mistral_worker
+from gonzago.agents.mistral.worker import mistral_request_bound, run_mistral_worker
 from gonzago.agents.openai.client import validate_client_config as validate_openai_key
-from gonzago.agents.openai.worker import openai_bounds, openai_request_bound, run_openai_worker
-from gonzago.agents.pricing import CallBounds
+from gonzago.agents.openai.worker import openai_request_bound, run_openai_worker
+from gonzago.agents.pricing import CallBounds, card_bounds
 from gonzago.agents.worker import WorkerContext, WorkerRun
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import Task
@@ -73,7 +69,7 @@ class AnthropicAdapter:
         return {"service_tier": "standard_only"}
 
     def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
-        return anthropic_bounds(model, max_output_tokens=max_output_tokens)
+        return card_bounds(self.provider, model, max_output_tokens=max_output_tokens)
 
     def request_bound(self, context: WorkerContext) -> int:
         return anthropic_request_bound(context)
@@ -125,7 +121,7 @@ class OpenAIAdapter:
         }
 
     def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
-        return openai_bounds(model, max_output_tokens=max_output_tokens)
+        return card_bounds(self.provider, model, max_output_tokens=max_output_tokens)
 
     def request_bound(self, context: WorkerContext) -> int:
         return openai_request_bound(context)
@@ -173,7 +169,7 @@ class MistralAdapter:
         return {"stream": False, "service_tier": "standard_only"}
 
     def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
-        return mistral_bounds(model, max_output_tokens=max_output_tokens)
+        return card_bounds(self.provider, model, max_output_tokens=max_output_tokens)
 
     def request_bound(self, context: WorkerContext) -> int:
         return mistral_request_bound(context)
@@ -226,7 +222,7 @@ class GeminiAdapter:
         }
 
     def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
-        return gemini_bounds(model, max_output_tokens=max_output_tokens)
+        return card_bounds(self.provider, model, max_output_tokens=max_output_tokens)
 
     def request_bound(self, context: WorkerContext) -> int:
         return gemini_request_bound(context)
@@ -274,7 +270,7 @@ class LocalAdapter:
         return {"stream": False}
 
     def bounds(self, model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
-        return local_bounds(model, max_output_tokens=max_output_tokens)
+        return card_bounds(self.provider, model, max_output_tokens=max_output_tokens)
 
     def request_bound(self, context: WorkerContext) -> int:
         return local_request_bound(context)
@@ -327,7 +323,11 @@ _ADAPTERS: dict[str, ModelAdapter] = {
 
 
 def adapter_for(provider: str) -> ModelAdapter:
-    """Return the adapter for a known provider. Unknown names are refused."""
+    """Return the adapter for a known provider. Unknown names are refused.
+
+    Preview, execution and replay all use this lookup. Production accepts only
+    the registered providers.
+    """
     adapter = _ADAPTERS.get(provider)
     if adapter is None:
         raise ValueError(f"unknown provider {provider}")

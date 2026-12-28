@@ -2,7 +2,7 @@
 
 import json
 from decimal import Context, Decimal, localcontext
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Protocol, Self
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
@@ -148,3 +148,72 @@ def estimated_input_size(payload: object, *, items: int, tools: int) -> int:
         payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True
     ).encode()
     return len(encoded) * _EXPANSION + items * _ITEM_ALLOWANCE + tools * _TOOL_ALLOWANCE
+
+
+class BoundCard(Protocol):
+    """The price-card fields needed to reserve one call."""
+
+    @property
+    def provider(self) -> str: ...
+
+    @property
+    def source(self) -> object: ...
+
+    @property
+    def input_ceiling(self) -> int | None: ...
+
+    @property
+    def max_output(self) -> int | None: ...
+
+    @property
+    def rates(self) -> PriceCard: ...
+
+
+_DIRECT_PROVIDERS = {
+    "anthropic": "Anthropic",
+    "openai": "OpenAI",
+    "mistral": "Mistral",
+    "gemini": "Gemini",
+}
+_CACHE_CATEGORIES: dict[str, frozenset[CacheCategory]] = {
+    "anthropic": frozenset(),
+    "openai": frozenset(),
+    "mistral": frozenset({"cache_read"}),
+    "gemini": frozenset({"cache_read"}),
+    "local": frozenset({"cache_read"}),
+}
+
+
+def _tiers(card: PriceCard) -> list[Rates]:
+    tiers = [card.standard]
+    if card.long_prompt is not None:
+        tiers.append(card.long_prompt)
+    return tiers
+
+
+def card_bounds(provider: str, model: BoundCard, *, max_output_tokens: int) -> CallBounds:
+    """Validate a card for one provider and reserve its input ceiling."""
+    cache_categories = _CACHE_CATEGORIES.get(provider)
+    if cache_categories is None:
+        raise ValueError(f"unknown provider {provider}")
+    ceiling, maximum = model.input_ceiling, model.max_output
+    if provider == "local":
+        if model.provider != "local" or model.source != "self-hosted":
+            raise ValueError("expected local self-hosted pricing")
+    elif model.provider != provider or model.source == "self-hosted":
+        raise ValueError(f"expected direct {_DIRECT_PROVIDERS[provider]} pricing")
+    if ceiling is None or maximum is None:
+        raise ValueError("a model card needs an input ceiling and a maximum output")
+    if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= maximum:
+        raise ValueError(f"max_output_tokens must be an integer from 1 to {maximum}")
+    tiers = _tiers(model.rates)
+    if provider != "local" and any(not tier.uncached_input or not tier.output for tier in tiers):
+        raise ValueError("positive input and output rates are required")
+    for category in sorted(cache_categories):
+        if any(getattr(tier, category) is None for tier in tiers):
+            raise ValueError(f"missing rate for {category}")
+    return CallBounds(
+        max_prompt_tokens=ceiling,
+        max_output_tokens=max_output_tokens,
+        cache_categories=cache_categories,
+    )

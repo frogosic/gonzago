@@ -444,7 +444,6 @@ def test_worker_stop_and_regraded_refusal_use_provider_signal(
         tool_call_level=None,
         role="worker",
         model="offline",
-        expected_head=tools.log.head,
     )
     assert outcome.refused is expected
     assert grade_worker(scenario, 0, reopened).refused is expected

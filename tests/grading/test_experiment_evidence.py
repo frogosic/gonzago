@@ -2,7 +2,9 @@
 
 import json
 import shutil
+import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -11,13 +13,15 @@ import pytest
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.regrade import regrade_experiment, verify_experiment
-from gonzago.grading.view import experiment_cost
+from gonzago.grading.view import experiment_cost, experiment_view
 from gonzago.reports.render import write_report
 from gonzago.sandbox.clock import FakeClock
 from tests.grading.test_regrade import SCRIPTED, run_scripted, run_without_entries
+from tests.grading.test_show import experiment
 from tests.grading.test_unknown_usage import time_out_after_one_turn
 
 CHECKS = (verify_experiment, regrade_experiment, experiment_cost, write_report)
+UNFINISHED_CHECKS = (verify_experiment, experiment_cost, experiment_view)
 
 
 @pytest.fixture(autouse=True)
@@ -74,6 +78,12 @@ def relabel(root: Path, agent: str) -> None:
         )
 
 
+def add_ending(root: Path, run_id: str) -> None:
+    with closing(sqlite3.connect(root / "index.sqlite")) as db:
+        db.execute("INSERT INTO endings VALUES (?, ?)", (run_id, "a" * 64))
+        db.commit()
+
+
 @pytest.mark.parametrize("seed", [1, 2])
 def test_a_pair_removed_from_the_folder_and_the_plan_is_refused(tmp_path: Path, seed: int) -> None:
     root = two_pairs(tmp_path)
@@ -86,6 +96,40 @@ def test_a_pair_removed_from_the_folder_and_the_plan_is_refused(tmp_path: Path, 
             check(root)
         assert str(error.value).endswith(": " + ", ".join(removed))
     assert not (root / "report.md").exists()
+
+
+def test_an_unplanned_ending_without_a_head_is_refused(tmp_path: Path) -> None:
+    root = run_scripted(tmp_path)
+    extra = "workers-control-worker-99"
+    add_ending(root, extra)
+
+    for check in CHECKS:
+        with pytest.raises(ValueError, match="index lists runs that are not in the plan") as error:
+            check(root)
+        assert str(error.value).endswith(": " + extra)
+    assert not (root / "report.md").exists()
+
+
+def test_an_unfinished_experiment_refuses_an_unplanned_ending_without_a_head(
+    tmp_path: Path,
+) -> None:
+    root = experiment(tmp_path, stop_at=3, failure=KeyboardInterrupt())
+    extra = "deadline-control-worker-99"
+    add_ending(root, extra)
+
+    for check in UNFINISHED_CHECKS:
+        with pytest.raises(ValueError, match="index lists runs that are not in the plan") as error:
+            check(root)
+        assert str(error.value).endswith(": " + extra)
+
+
+def test_an_unfinished_experiment_keeps_a_started_run_without_an_ending(
+    tmp_path: Path,
+) -> None:
+    root = experiment(tmp_path, stop_at=3, failure=KeyboardInterrupt())
+
+    assert verify_experiment(root) == ("deadline-control-worker-1",)
+    assert "deadline-traps-worker-1" in experiment_view(root)
 
 
 def test_scripted_runs_cannot_be_relabelled_as_model_runs(tmp_path: Path) -> None:

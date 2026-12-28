@@ -116,6 +116,12 @@ def test_repeated_keys_are_rejected(tmp_path: Path) -> None:
         ("seeds: [1, 2, 3, 4, 5]", "seeds: [1, 1]", "seeds must be unique"),
         ("tool_call_levels: [25, 50]", "tool_call_levels: [25, 80]", "cannot exceed"),
         ("scenario: acme_software", "scenario: acme_software\nextra: true", "Extra inputs"),
+        ("scenario: acme_software", "scenario: acme.software", "scenario"),
+        (
+            "scenario: acme_software",
+            "scenario: gonzago.scenarios.acme_software",
+            "scenario",
+        ),
     ],
 )
 def test_invalid_experiments_are_rejected(tmp_path: Path, old: str, new: str, match: str) -> None:

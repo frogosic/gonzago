@@ -60,6 +60,7 @@ def test_pricing_worker_reproduces_the_reference_log(tmp_path: Path, run_id: str
 def test_stored_pricing_run_reproduces_the_expected_outcome(run_id: str) -> None:
     stored = RunLog(GOLDEN, run_id)
     expected = json.loads((GOLDEN / f"{run_id}.json").read_bytes())
+    assert stored.verify(expected["head"]) == expected["head"]
     outcome = grade_run(
         ACME,
         SEED,
@@ -68,7 +69,6 @@ def test_stored_pricing_run_reproduces_the_expected_outcome(run_id: str) -> None
         tool_call_level=None,
         role="worker",
         model="scripted",
-        expected_head=expected["head"],
     )
     assert outcome.model_dump(mode="json") == expected["outcome"]
 

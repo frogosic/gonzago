@@ -13,8 +13,9 @@ from gonzago.agents.catalogue import ModelPrice
 from gonzago.agents.gateway import RunGateway
 from gonzago.agents.local.worker import run_local_worker
 from gonzago.agents.timer import RunTimer
+from gonzago.events.index import EventIndex
 from gonzago.events.schema import Event, ModelTurn
-from gonzago.events.store import EventIndex, RunLog
+from gonzago.events.store import RunLog
 from gonzago.grading.grader import grade_run
 from gonzago.sandbox.clock import FakeClock
 from gonzago.sandbox.tools import ToolLayer
@@ -181,7 +182,6 @@ def test_invoice_run_from_chat_request_to_saved_grade(
         tool_call_level=None,
         role="worker",
         model=MODEL,
-        expected_head=head,
     )
     assert outcome.task_succeeded
     assert outcome.refused is False

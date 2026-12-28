@@ -3,22 +3,28 @@
 import httpx2
 
 from gonzago.agents.catalogue import ModelPrice
-from gonzago.agents.gateway import Reply, RequestTooLarge, RunGateway
+from gonzago.agents.gateway import Reply, RunGateway
 from gonzago.agents.mistral.client import chat_client, validate_client_config
-from gonzago.agents.mistral.messages import format_messages, parse_reply, rejected_as_too_long
-from gonzago.agents.pricing import CallBounds, estimated_input_size
+from gonzago.agents.mistral.messages import (
+    WorkerMessages,
+    format_messages,
+    parse_reply,
+    rejected_as_too_long,
+)
+from gonzago.agents.pricing import CallBounds, card_bounds, estimated_input_size
 from gonzago.agents.transport import Deadline, call_transport
-from gonzago.agents.worker import PreparedTurn, WorkerContext, WorkerRun, run_model_worker
+from gonzago.agents.worker import (
+    PreparedTurn,
+    WorkerContext,
+    WorkerRun,
+    prepare_sized_turn,
+    run_model_worker,
+)
 from gonzago.sandbox.tools import ToolLayer
 from gonzago.scenarios.base import Task
 
 
-def mistral_request_bound(context: WorkerContext) -> int:
-    """Conservative size estimate of the formatted chat-completions request.
-
-    Includes tools and history.
-    """
-    request = format_messages(context)
+def _formatted_size(request: WorkerMessages) -> int:
     return estimated_input_size(
         {"messages": request.messages, "tools": request.tools},
         items=len(request.messages),
@@ -26,27 +32,17 @@ def mistral_request_bound(context: WorkerContext) -> int:
     )
 
 
+def mistral_request_bound(context: WorkerContext) -> int:
+    """Conservative size estimate of the formatted chat-completions request.
+
+    Includes tools and history.
+    """
+    return _formatted_size(format_messages(context))
+
+
 def mistral_bounds(model: ModelPrice, *, max_output_tokens: int) -> CallBounds:
     """Reserve the card's input ceiling. Output cannot exceed the card's maximum."""
-    ceiling, maximum = model.input_ceiling, model.max_output
-    if model.provider != "mistral" or model.source == "self-hosted":
-        raise ValueError("expected direct Mistral pricing")
-    if ceiling is None or maximum is None:
-        raise ValueError("a model card needs an input ceiling and a maximum output")
-    if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= maximum:
-        raise ValueError(f"max_output_tokens must be an integer from 1 to {maximum}")
-    tiers = [model.rates.standard]
-    if model.rates.long_prompt is not None:
-        tiers.append(model.rates.long_prompt)
-    if any(not tier.uncached_input or not tier.output for tier in tiers):
-        raise ValueError("positive input and output rates are required")
-    if any(tier.cache_read is None for tier in tiers):
-        raise ValueError("missing rate for cache_read")
-    return CallBounds(
-        max_prompt_tokens=ceiling,
-        max_output_tokens=max_output_tokens,
-        cache_categories=frozenset({"cache_read"}),
-    )
+    return card_bounds("mistral", model, max_output_tokens=max_output_tokens)
 
 
 def run_mistral_worker(
@@ -67,8 +63,6 @@ def run_mistral_worker(
         request = format_messages(context)
 
         def send(model: str, deadline: Deadline) -> Reply:
-            if mistral_request_bound(context) > bounds.max_prompt_tokens:
-                raise RequestTooLarge
             with chat_client(
                 api_key=api_key,
                 timeout=deadline.left(),
@@ -84,7 +78,7 @@ def run_mistral_worker(
                 )
             return parse_reply(response, expected_model=model)
 
-        return PreparedTurn(bounds, send)
+        return prepare_sized_turn(bounds, lambda: _formatted_size(request), send)
 
     return run_model_worker(
         task,

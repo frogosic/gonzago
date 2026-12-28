@@ -11,7 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from gonzago.cli import app
-from gonzago.events.store import EventIndex
+from gonzago.events.index import EventIndex
 from gonzago.experiments.runner import run_experiment
 from gonzago.grading.view import UNFINISHED_NOTE
 from tests.agents.test_context_window import report, tool_turn
@@ -109,6 +109,7 @@ def test_a_failed_paid_run_shows_what_is_confirmed_and_what_is_held(tmp_path: Pa
     view = show(root, SECOND)
     assert UNFINISHED_NOTE in view
     assert "Stop: error\n" in view
+    assert "Grade:" not in view
     assert charged(view) == (REPLY_USD, ", incomplete")
 
 

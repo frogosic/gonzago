@@ -6,8 +6,9 @@ from pydantic import RootModel, ValidationError
 
 from gonzago.agents.pricing import TokenUsage
 from gonzago.events.chain import GENESIS_HASH, ChainError, canonical_json, event_hash, verify_chain
+from gonzago.events.index import EventIndex, TurnRow
 from gonzago.events.schema import Event, LogEntry, ModelContent, ModelTurn, RequestedTool
-from gonzago.events.store import EventIndex, LogError, RunLog, TurnRow, digest
+from gonzago.events.store import LogError, RunLog, digest
 from gonzago.grading.grader import grade_worker
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 

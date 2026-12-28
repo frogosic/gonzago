@@ -4,8 +4,9 @@ from pathlib import Path
 import pytest
 
 from gonzago.events.chain import GENESIS_HASH, ChainError, event_hash
+from gonzago.events.index import EventIndex, IndexRow
 from gonzago.events.schema import Event
-from gonzago.events.store import EventIndex, IndexRow, LogError, RunLog, digest
+from gonzago.events.store import LogError, RunLog, digest
 
 RUNS = {
     "run-a": [b"README.md\nservices/", b"Refund window: 30 days", b"{}"],

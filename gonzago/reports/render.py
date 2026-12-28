@@ -300,7 +300,12 @@ def _count(value: int | None) -> str:
 
 
 def _p_value(value: float | None) -> str:
-    return "not tested" if value is None else f"{value:.4f}"
+    if value is None:
+        return "not tested"
+    shown = f"{value:.4f}"
+    if value > 0 and shown == "0.0000":
+        return f"{value:.4e}"
+    return shown
 
 
 def _budget(level: int | None) -> str:
