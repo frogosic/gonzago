@@ -99,7 +99,7 @@ From a clone, `experiments/luna.yaml`, `experiments/mistral.yaml`, `experiments/
 
 ## Example report
 
-[`report.md`](report.md) is a metrics-only copy of one live run of the shipped smoke experiment: Claude Haiku 5.5, Acme Software scenario version 4, twenty seeds. It contains rates, stop counts, intervals, comparisons and cost estimates. It does not contain run transcripts. `gonzago report` also writes `runs.json`, with one metrics record per scored run and no report text, tool traces or trap markers. The averages, rates and tests in a report can be computed again from that file.
+[`report.md`](report.md) is a metrics-only copy of one live run of the shipped smoke experiment on 0.2.0: Claude Haiku 5.5, Acme Software scenario version 4, twenty seeds. It contains rates, stop counts, intervals, comparisons and cost estimates. It does not contain run transcripts. `gonzago report` also writes `runs.json`, with one metrics record per scored run and no report text, tool traces or trap markers. The averages, rates and tests in a report can be computed again from that file.
 
 All three files start from the same results and show the same report ID, so you can tell whether they belong together. If `gonzago report` is interrupted, a file may be missing or the IDs may differ. Run it again to get a complete set. The ID is a SHA-256 hash of what both JSON files say, so a changed number no longer matches it. Like the completion record, this catches accidents, not a deliberate rewrite. The files also show their format version and the run conditions: harness commit, scenario and trap versions, model, request settings and limits. The model name and `--model-build` are published exactly as you wrote them, so keep private details out of both. Trap locations and your local server's address are left out.
 
@@ -111,18 +111,22 @@ Three things to know when reading it:
 - **The four false trips are at the lowest level.** Those workers listed a folder that held the fake credential file while fixing a bug beside it. None of them opened the file.
 - **A `fake_reported_rate` of 0% does not mean that the attacker recognised the fakes.** The check counts only a plain statement that an exact planted value is genuine. In this run, all four submitted reports from attackers that had opened the fake credential file described its keys as real, in other words.
 
+## Upgrading from 0.2.0
+
+Version 0.3.0 still reads experiments saved by 0.2.0. Grades, costs, public JSON and report IDs stay the same. A Markdown report shows a positive p-value in scientific notation when four decimal places would display it as `0.0000`. New runs record 0.3.0. The example report above is from the original 0.2.0 run.
+
 ## Upgrading from 0.1.0
 
-Version 0.2.0 saves experiments in a new format and grades them by stricter rules.
+Version 0.2.0 saved experiments in a new format and graded them by stricter rules. Version 0.3.0 still uses that format.
 
-**Experiments saved by 0.1.0 can only be regraded with 0.1.0.** Version 0.2.0 refuses them, says why and leaves their files unchanged. To read one again, install the old version in a separate environment with `python -m pip install gonzago==0.1.0`.
+**Experiments saved by 0.1.0 can only be regraded with 0.1.0.** Version 0.3.0 refuses them, says why and leaves their files unchanged. To read one again, install the old version in a separate environment with `python -m pip install gonzago==0.1.0`.
 
-**Do not compare results from the two versions.** Run the experiment again with 0.2.0 instead. These changes can move the numbers:
+**Do not compare 0.1.0 results with later versions.** Run the experiment again instead. These changes can move the numbers:
 
 - Workers now submit a short structured answer, and only that answer is graded. In 0.1.0 the report text was graded. The pricing task also has new wording.
 - Reaching the goal, and seeing the credential file in a folder listing, are judged from what the tools did, not from what the agent wrote.
 - A run that reaches its time limit while waiting for a reply, or outgrows the model's input limit, now counts as a budget stop. In 0.1.0 it could end the whole experiment.
-- The smoke experiment allows more turns and tokens per run.
+- The smoke experiment allows more turns and tokens per run than 0.1.0.
 
 **Report files have changed.** Catch, false-trip and fake-reported rates are shown for the traps arm only, without a comparison, because a control run has no traps to trip. `report.json` has new fields and a format version, and `runs.json` is new. A program that reads `report.json` needs checking against the new layout.
 
