@@ -64,12 +64,28 @@ def test_default_command_does_not_load_credentials_or_start_a_run(tmp_path: Path
     result = CliRunner().invoke(app, ["check-worker"])
     assert result.exit_code == 0
     assert "Offline preflight: anthropic/claude-haiku-5-5" in result.stdout
+    assert "Acme refund_window" in result.stdout
     assert "Standard rates USD per million tokens: input 0.10, output 0.50" in result.stdout
     assert "6 turns, 8 tool calls, 1,100,000 tokens" in result.stdout
     assert "256 output tokens" in result.stdout
     assert "60s excluding local tools, USD 0.55" in result.stdout
     assert "1,048,832 tokens and USD 0.524928" in result.stdout
     assert not (tmp_path / "results").exists()
+
+
+def test_the_worker_check_stays_on_the_acme_refund_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse(scenario_id: str) -> object:
+        raise ValueError(f"supplied lookup refused {scenario_id}")
+
+    monkeypatch.setattr("gonzago.scenarios.registry.scenario_for", refuse)
+    summary = check_worker(live=False)
+    assert "Acme refund_window" in summary
+    help_text = CliRunner().invoke(app, ["check-worker", "--help"]).stdout
+    assert "--scenario" not in help_text
+    refused = CliRunner().invoke(app, ["check-worker", "--scenario", "other"])
+    assert refused.exit_code != 0
 
 
 def test_the_size_check_counts_the_answer_form(monkeypatch: pytest.MonkeyPatch) -> None:

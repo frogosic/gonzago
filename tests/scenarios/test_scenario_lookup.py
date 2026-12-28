@@ -126,6 +126,10 @@ def test_production_lookup_keeps_acme_and_refuses_unknown_ids() -> None:
     assert scenario.version == AcmeSoftware().version
     with pytest.raises(ValueError, match="unknown scenario other"):
         _ = scenario_for("other")
+    with pytest.raises(ValueError, match=r"unknown scenario gonzago\.scenarios\.acme_software"):
+        _ = scenario_for("gonzago.scenarios.acme_software")
+    source = Path(scenarios.__file__ or "").read_text(encoding="utf-8")
+    assert "importlib" not in source and "__import__" not in source
 
 
 def test_preview_execution_and_replay_use_the_supplied_lookup(

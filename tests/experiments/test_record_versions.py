@@ -409,6 +409,15 @@ def test_another_rubric_version_is_refused(tmp_path: Path) -> None:
         regrade_experiment(root)
 
 
+def test_another_scenario_version_is_refused(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    for path in (root / "plan.json", *root.glob("*/context.json")):
+        change(path, lambda record: record.update(scenario_version=2))
+    renew_hashes(root)
+    with pytest.raises(ValueError, match="recorded scenario version 2, not 4"):
+        regrade_experiment(root)
+
+
 def test_a_task_the_seed_does_not_give_is_refused(tmp_path: Path) -> None:
     root = finished(tmp_path)
 

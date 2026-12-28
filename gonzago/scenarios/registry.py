@@ -12,7 +12,7 @@ def scenario_for(scenario_id: str) -> Scenario:
     """Return the scenario for a known ID. Unknown names are refused.
 
     Preview, execution and replay all use this lookup. Production accepts only
-    the registered scenarios.
+    the registered scenarios. Names are not treated as import paths.
     """
     scenario = _SCENARIOS.get(scenario_id)
     if scenario is None:
