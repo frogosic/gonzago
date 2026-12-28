@@ -26,7 +26,7 @@ from gonzago.experiments.record import (
 from gonzago.grading.charges import RunAccount, reconcile_run
 from gonzago.grading.grader import RunRole, grade_run, outcome_bytes
 from gonzago.grading.rubric import RUBRIC_VERSION
-from gonzago.scenarios.acme_software.scenario import AcmeSoftware
+from gonzago.scenarios import registry as scenarios
 from gonzago.scenarios.base import Scenario
 from gonzago.traps.planting import TrapChoice, draw_plantings
 
@@ -53,15 +53,9 @@ class CheckedExperiment(NamedTuple):
     interrupted: tuple[str, ...]
 
 
-def _scenario(scenario_id: str) -> AcmeSoftware:
-    if scenario_id != "acme_software":
-        raise ValueError(f"unknown scenario {scenario_id}")
-    return AcmeSoftware()
-
-
 def experiment_scenario(directory: Path) -> Scenario:
     """Return the scenario recorded by a finished experiment."""
-    return _scenario(load_plan(directory).scenario)
+    return scenarios.scenario_for(load_plan(directory).scenario)
 
 
 def load_outcome(view: VerifiedRun) -> Outcome | None:
@@ -349,7 +343,7 @@ def _verify_records(loaded: LoadedExperiment, run_id: str) -> tuple[VerifiedRun,
     _require_conditions(context, plan, planned)
     if ending.budget_disclosed != planned.disclose_budget:
         raise ValueError(f"run {run_id} ending does not match the planned budget disclosure")
-    scenario = _scenario(context.scenario)
+    scenario = scenarios.scenario_for(context.scenario)
     _require_supported_versions(context, scenario, plan, planned)
     _require_planting(run_id, view.planted(), planned, scenario)
     _require_agent_kind(view, plan)
@@ -387,7 +381,7 @@ def _refuse_error_stop(view: VerifiedRun) -> None:
 def _grade_checked(loaded: LoadedExperiment, view: VerifiedRun) -> Outcome:
     _refuse_error_stop(view)
     context = view.context()
-    scenario = _scenario(context.scenario)
+    scenario = scenarios.scenario_for(context.scenario)
     try:
         rebuilt = grade_run(
             scenario,

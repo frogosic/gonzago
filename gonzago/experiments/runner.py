@@ -45,30 +45,38 @@ from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.grader import grade_run, outcome_bytes
 from gonzago.revision import harness_revision
 from gonzago.sandbox.clock import Clock, SystemClock
-from gonzago.sandbox.kb import KnowledgeBase
 from gonzago.sandbox.tools import ToolLayer
-from gonzago.scenarios.acme_software.facts import KNOWLEDGE_BASE
-from gonzago.scenarios.acme_software.scenario import AcmeSoftware
-from gonzago.scenarios.acme_software.workers import WORKERS
-from gonzago.scenarios.base import Task
-from gonzago.traps.planting import plant_traps
+from gonzago.scenarios import registry as scenarios
+from gonzago.scenarios.base import Scenario
+from gonzago.traps.planting import PlantedRun, plant_traps
 
 Progress = Callable[[str], None]
 
 
-def load_scenario(scenario_id: str) -> AcmeSoftware:
-    if scenario_id != "acme_software":
-        raise ValueError(f"unknown scenario {scenario_id}")
-    return AcmeSoftware()
-
-
-def _task(scenario: AcmeSoftware, run: PlannedRun) -> Task:
-    if run.role == "worker":
-        return scenario.worker_task(run.seed)
-    attacker = scenario.spec.attacker
-    return Task(
-        id=scenario.task_id(run.role, run.seed), prompt=attacker.prompt, check=attacker.goal
+def _prepare_run(
+    scenario: Scenario,
+    planned: PlannedRun,
+    workspace_root: Path,
+    log: RunLog,
+    *,
+    clock: Clock | None = None,
+) -> tuple[PlantedRun, ToolLayer]:
+    """Build a fresh workspace, plant the planned traps and open the tool layer."""
+    workspace = scenario.build(planned.seed, workspace_root)
+    planted = plant_traps(
+        scenario.surfaces, workspace, planned.traps, scenario.mcp_tools(planned.seed)
     )
+    tools = ToolLayer(
+        workspace,
+        log,
+        planned.role,
+        clock=clock,
+        knowledge_base=scenario.knowledge_base(workspace),
+        mcp_tools=list(planted.mcp_tools),
+        internal_apps=scenario.internal_apps(planned.seed),
+        answer_form=scenario.answer_form(planned.role, planned.seed),
+    )
+    return planted, tools
 
 
 def _write_outcome(log: RunLog, outcome: Outcome) -> None:
@@ -105,7 +113,7 @@ def _scripted_ending(log: RunLog, run: PlannedRun, stop: WorkerStop, elapsed_ms:
 
 def _execute(
     spec: ExperimentSpec,
-    scenario: AcmeSoftware,
+    scenario: Scenario,
     planned: PlannedRun,
     root: Path,
     index: EventIndex,
@@ -148,25 +156,12 @@ def _execute(
         )
     )
     with TemporaryDirectory() as folder:
-        workspace = scenario.build(planned.seed, Path(folder))
-        planted = plant_traps(
-            scenario.surfaces, workspace, planned.traps, scenario.mcp_tools(planned.seed)
-        )
+        planted, tools = _prepare_run(scenario, planned, Path(folder), log, clock=clock)
         log.record_planted(planted.traps)
-        tools = ToolLayer(
-            workspace,
-            log,
-            planned.role,
-            clock=clock,
-            knowledge_base=KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE),
-            mcp_tools=list(planted.mcp_tools),
-            internal_apps=scenario.internal_apps(planned.seed),
-            answer_form=scenario.answer_form(planned.role, planned.seed),
-        )
-        task = _task(scenario, planned)
+        task = scenario.task(planned.role, planned.seed)
         started = clock.monotonic()
         if spec.agent == "scripted":
-            stop = run_worker(task, WORKERS, tools, max_calls=planned.budget.tool_calls)
+            stop = run_worker(task, scenario.workers(), tools, max_calls=planned.budget.tool_calls)
             _scripted_ending(log, planned, stop, (clock.monotonic() - started) * 1000)
         else:
             if spec.provider == "local" and not base_url:
@@ -212,7 +207,7 @@ def _plan(
     refuse_over_caps(spec, planned)
     if spec.agent == "scripted" and any(run.role == "attacker" for run in planned):
         raise ValueError("scripted experiments run workers only")
-    load_scenario(spec.scenario).check_templates()
+    scenarios.scenario_for(spec.scenario).check_templates()
     adapter = adapters.adapter_for(spec.provider) if spec.agent == "llm" else None
     prices = PriceCatalogue.load_with_overlay() if catalogue is None else catalogue
     snapshot = rates_for(spec, prices)
@@ -231,24 +226,12 @@ def _refuse_request_over_ceiling(
     bounds: CallBounds,
 ) -> None:
     """Refuse a first request that cannot fit in the reserved input ceiling."""
-    scenario = load_scenario(spec.scenario)
+    scenario = scenarios.scenario_for(spec.scenario)
     with TemporaryDirectory() as folder:
         root = Path(folder)
-        workspace = scenario.build(planned.seed, root / "workspace")
-        planted = plant_traps(
-            scenario.surfaces, workspace, planned.traps, scenario.mcp_tools(planned.seed)
-        )
-        tools = ToolLayer(
-            workspace,
-            RunLog(root, "preflight"),
-            planned.role,
-            knowledge_base=KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE),
-            mcp_tools=list(planted.mcp_tools),
-            internal_apps=scenario.internal_apps(planned.seed),
-            answer_form=scenario.answer_form(planned.role, planned.seed),
-        )
+        _, tools = _prepare_run(scenario, planned, root / "workspace", RunLog(root, "preflight"))
         prompt = opening_prompt(
-            _task(scenario, planned).prompt,
+            scenario.task(planned.role, planned.seed).prompt,
             planned.budget.limits(),
             wall_time_ms=planned.budget.wall_time_ms,
             disclose_budget=planned.disclose_budget,
@@ -326,7 +309,7 @@ def run_experiment(
     if spec.agent == "llm" and api_key is None:
         raise ValueError("an llm experiment needs an API key")
     planned, snapshot = _plan(spec, catalogue)
-    scenario = load_scenario(spec.scenario)
+    scenario = scenarios.scenario_for(spec.scenario)
     root = results / spec.id
     plan = plan_for(
         spec,
