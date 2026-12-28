@@ -225,8 +225,9 @@ def _operation(
     if index is not None:
         if index.root != loaded.directory:
             raise ValueError("the index must live in the same root folder as the log")
-        records = index if isinstance(index, IndexRecords) else index.snapshot()
-        if records.heads() != loaded.index.heads() or records.endings() != loaded.index.endings():
+        if isinstance(index, IndexRecords) and (
+            index.heads() != loaded.index.heads() or index.endings() != loaded.index.endings()
+        ):
             raise ValueError(f"{root}: the index does not match the loaded experiment")
     return loaded
 

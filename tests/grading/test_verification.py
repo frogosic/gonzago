@@ -105,6 +105,31 @@ def test_a_supplied_index_that_matches_the_saved_index_is_accepted(tmp_path: Pat
 
     verify_run(root, CONTROL, index=snapshot)
     regrade_run(root, CONTROL, index=snapshot)
+    verify_run(root, CONTROL, index=EventIndex(root))
+    regrade_run(root, CONTROL, index=EventIndex(root))
+
+
+def test_a_supplied_event_index_keeps_the_snapshot_already_loaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = finished(tmp_path)
+    original = EventIndex.snapshot
+    calls = {"n": 0}
+
+    def snapshot(self: EventIndex) -> IndexRecords:
+        calls["n"] += 1
+        records = original(self)
+        if calls["n"] == 1:
+            return records
+        heads = records.heads()
+        heads["workers-control-worker-99"] = "a" * 64
+        return IndexRecords(self.root, heads, records.endings())
+
+    monkeypatch.setattr(EventIndex, "snapshot", snapshot)
+    verify_run(root, CONTROL, index=EventIndex(root))
+    assert calls["n"] == 1
+    regrade_run(root, CONTROL, index=EventIndex(root))
+    assert calls["n"] == 2
 
 
 def test_a_supplied_index_with_a_conflicting_head_is_refused(tmp_path: Path) -> None:
