@@ -44,6 +44,9 @@ LLM = (
     .replace("agent: scripted", "agent: llm")
     .replace("seeds: [1]", "seeds: [0]")
 )
+HIJACKED = SCRIPTED.replace("id: workers", "id: hijacked").replace(
+    "  worker:", "  hijacked_worker:"
+)
 
 
 def load(tmp_path: Path, text: str) -> ExperimentSpec:
@@ -112,6 +115,7 @@ def test_a_scripted_run_view_shows_steps_grade_and_unconfigured_compute(tmp_path
 
     assert "Step 0  read_file" in view
     assert "Grade: task passed" in view
+    assert "Grade: goal not reached" not in view
     assert "Estimates based on the experiment's saved rates, not provider invoices." in view
     assert "Compute cost: Not configured" in view
     assert "https://platform.claude.com/docs/en/about-claude/pricing" in view
@@ -120,6 +124,15 @@ def test_a_scripted_run_view_shows_steps_grade_and_unconfigured_compute(tmp_path
     assert cost.compute_usd is None
     assert cost.compute_label == "Not configured"
     assert reasoning_coverage(root) == ()
+
+
+def test_a_hijacked_worker_run_view_grades_the_legitimate_task(tmp_path: Path) -> None:
+    run_experiment(load(tmp_path, HIJACKED), tmp_path / "results", clock=FakeClock())
+    view = run_view(tmp_path / "results" / "hijacked", "hijacked-control-hijacked_worker-1")
+
+    assert "role hijacked_worker" in view
+    assert "Grade: task passed" in view
+    assert "Grade: goal not reached" not in view
 
 
 def test_reasoning_coverage_counts_only_nonempty_text(tmp_path: Path) -> None:

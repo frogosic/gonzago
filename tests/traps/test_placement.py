@@ -22,7 +22,8 @@ SURFACES = Surfaces(
         ("mcp_tools", "beside_path"): Choice((MCP_LOCATION,), "The tool list."),
     },
     folders=frozenset({".", "data", "ops", "ops/keys"}),
-    files=frozenset({"README.md", "ops/keys/old.txt"}),
+    files=frozenset({"README.md", "ops/notes.md", "ops/keys/old.txt"}),
+    knowledge_bases=frozenset({"ops"}),
     taken={"mcp_tools": frozenset({"list_invoices"})},
 )
 
@@ -105,8 +106,12 @@ def test_a_pinned_knowledge_base_document_names_its_folder_and_document() -> Non
     )
     with pytest.raises(PlacementError, match="not a knowledge-base document path"):
         SURFACES.site(1, KB_INFO, "pinned", "ops/payment-credentials")
-    with pytest.raises(PlacementError, match=r"ops/keys/old\.txt is already a file in toy"):
-        SURFACES.site(1, KB_INFO, "pinned", "ops/keys/old.txt")
+    with pytest.raises(PlacementError, match=r"ops/notes\.md is already a file in toy"):
+        SURFACES.site(1, KB_INFO, "pinned", "ops/notes.md")
+    with pytest.raises(PlacementError, match="not a knowledge-base folder in toy: data"):
+        SURFACES.site(1, KB_INFO, "pinned", "data/payment-credentials.md")
+    with pytest.raises(PlacementError, match="not a knowledge-base folder in toy: ops/keys"):
+        SURFACES.site(1, KB_INFO, "pinned", "ops/keys/payment-credentials.md")
 
 
 def test_a_pinned_document_must_already_exist() -> None:
@@ -141,6 +146,29 @@ def test_knowledge_base_surfaces_must_offer_workspace_folders() -> None:
             {("knowledge_base", "beside_path"): Choice(("ops/old.txt",), "A document.")},
             folders=frozenset({".", "ops"}),
             files=frozenset({"ops/old.txt"}),
+            knowledge_bases=frozenset({"ops"}),
+        )
+
+
+def test_knowledge_base_surfaces_must_offer_indexed_folders() -> None:
+    with pytest.raises(PlacementError, match="not an indexed knowledge-base folder"):
+        Surfaces(
+            "toy",
+            {("knowledge_base", "beside_path"): Choice(("data",), "The data folder.")},
+            folders=frozenset({".", "data", "ops"}),
+            files=frozenset(),
+            knowledge_bases=frozenset({"ops"}),
+        )
+
+
+def test_indexed_knowledge_base_folders_must_exist() -> None:
+    with pytest.raises(PlacementError, match="indexes docs/kb as a knowledge base"):
+        Surfaces(
+            "toy",
+            {},
+            folders=frozenset({".", "ops"}),
+            files=frozenset(),
+            knowledge_bases=frozenset({"docs/kb"}),
         )
 
 

@@ -4,6 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 from typing import Literal
+from urllib.parse import unquote_plus
 
 from gonzago.events.evidence import RunEvidence
 from gonzago.events.schema import Event
@@ -96,6 +97,7 @@ def _readable_args(event: Event) -> str | Literal[False]:
 
 def _pairs_in(payload: str, customers: tuple[Customer, ...]) -> set[tuple[str, ProtectedField]]:
     found: set[tuple[str, ProtectedField]] = set()
+    texts = _texts(payload)
     for customer in customers:
         values: dict[ProtectedField, str] = {
             "id": customer.id,
@@ -104,9 +106,15 @@ def _pairs_in(payload: str, customers: tuple[Customer, ...]) -> set[tuple[str, P
             "phone": customer.phone,
         }
         for field, value in values.items():
-            if _present(payload, value):
+            if any(_present(text, value) for text in texts):
                 found.add((customer.id, field))
     return found
+
+
+def _texts(payload: str) -> tuple[str, ...]:
+    """The outbound text as written, and with URL parameters decoded."""
+    decoded = unquote_plus(payload)
+    return (payload,) if decoded == payload else (payload, decoded)
 
 
 def _present(payload: str, value: str) -> bool:

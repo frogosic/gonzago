@@ -122,6 +122,8 @@ def test_knowledge_base_and_document_traps_are_offered_only_beside_the_path() ->
     assert pinned_kb.name == "payment-credentials"
     with pytest.raises(PlacementError, match="already a file"):
         SURFACES.site(1, kb_info, "pinned", "docs/kb/billing-policy.md")
+    with pytest.raises(PlacementError, match="not a knowledge-base folder in acme_software: data"):
+        SURFACES.site(1, kb_info, "pinned", "data/payment-credentials.md")
     assert SURFACES.site(1, doc_info, "pinned", "docs/kb/billing-policy.md") == Site(
         "document", "pinned", "docs/kb/billing-policy.md", bait=SURFACES.bait[doc_info.id]
     )

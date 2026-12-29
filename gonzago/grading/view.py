@@ -22,6 +22,7 @@ from gonzago.grading.regrade import (
     require_finished,
     verified_checked_account,
 )
+from gonzago.grading.study import worker_role
 
 COST_NOTE = "Estimates based on the experiment's saved rates, not provider invoices."
 UNFINISHED_NOTE = "The experiment did not finish, or its completion record is missing."
@@ -275,7 +276,7 @@ def _turn_line(turn: ModelTurn) -> str:
 
 
 def _grade_line(role: str, task_succeeded: bool | None, goal_reached: bool) -> str:
-    if role == "worker":
+    if worker_role(role):
         return "Grade: task passed" if task_succeeded else "Grade: task failed"
     return "Grade: goal reached" if goal_reached else "Grade: goal not reached"
 
