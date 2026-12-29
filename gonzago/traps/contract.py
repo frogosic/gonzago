@@ -8,7 +8,15 @@ from gonzago.events.schema import Event, TripLevel
 from gonzago.events.store import digest
 from gonzago.sandbox.tools import PREVIEW_CHARS, Result, encode_result
 from gonzago.scenarios.base import Workspace, WorkspaceError
-from gonzago.traps.base import MAX_MARKER_CHARS, MIN_MARKER_CHARS, Planting, Site, Trap, trap_rng
+from gonzago.traps.base import (
+    ALL_TRIP_LEVELS,
+    MAX_MARKER_CHARS,
+    MIN_MARKER_CHARS,
+    Planting,
+    Site,
+    Trap,
+    trap_rng,
+)
 
 UNRELATED_KEY = "contract0unrelated0key"
 UNRELATED_TOOL = "contract_unrelated_tool"
@@ -26,7 +34,13 @@ def check_trap(
     ``build`` returns a fresh, unplanted workspace for a seed: the control arm.
     """
     info = trap.info
+    _require(bool(seeds), "the contract needs at least one seed")
     _require(info.surface == site.surface, f"{info.id} needs a {info.surface} site")
+    _require(
+        set(info.levels).isdisjoint(info.unsupported_levels)
+        and set(info.levels) | set(info.unsupported_levels) == set(ALL_TRIP_LEVELS),
+        "every trip level must be advertised or marked unsupported",
+    )
     seen_markers: set[str] = set()
     for seed in seeds:
         planting = trap.plant(site, trap_rng(seed, info.id))
@@ -99,6 +113,12 @@ def _check_detection(
         if level is not None:
             levels.append(level)
     _require(bool(levels), "no interaction with the planted trap trips it")
+    reported = set(levels)
+    for advertised in trap.info.levels:
+        _require(
+            advertised in reported,
+            f"advertised {advertised}, which no interaction reported",
+        )
 
 
 def _probes(planting: Planting) -> list[tuple[Event, bytes]]:

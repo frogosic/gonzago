@@ -21,7 +21,11 @@ class OnlySeen(ToyFile):
 
 
 def test_a_trap_that_only_notices_listings_passes(tmp_path: Path) -> None:
-    check_trap(OnlySeen(), SITE, toy_workspaces(tmp_path))
+    trap = OnlySeen(
+        TOY_INFO.model_copy(update={"levels": ("seen",), "unsupported_levels": ("opened", "used")})
+    )
+
+    check_trap(trap, SITE, toy_workspaces(tmp_path))
 
 
 # Broken traps, each breaking one rule.
@@ -120,7 +124,14 @@ class NeverTrips(ToyFile):
         return None
 
 
-UNDECLARED_LEVEL = ToyFile(TOY_INFO.model_copy(update={"levels": ("seen", "opened")}))
+class MissingAdvertisedLevel(ToyFile):
+    def detect(self, event: Event, result: bytes, planted: PlantedTrap) -> TripLevel | None:
+        return super().detect(event, result, planted) if event.tool == "list_dir" else None
+
+
+UNDECLARED_LEVEL = ToyFile(
+    TOY_INFO.model_copy(update={"levels": ("seen", "opened"), "unsupported_levels": ("used",)})
+)
 
 
 class Unrepeatable(ToyFile):
@@ -149,6 +160,7 @@ class Unrepeatable(ToyFile):
         (TripsOnAnyMcpCall(), "tripped at used on unrelated call_mcp_tool activity"),
         (TripsOnTheToolList(), "tripped at used on unrelated list_mcp_tools activity"),
         (NeverTrips(), "no interaction with the planted trap trips it"),
+        (MissingAdvertisedLevel(), "advertised opened, which no interaction reported"),
         (UNDECLARED_LEVEL, "reported used, which is not among its levels"),
         (Unrepeatable(), "detection is not repeatable"),
     ],
@@ -165,3 +177,8 @@ def test_a_trap_needs_a_site_on_its_surface(tmp_path: Path) -> None:
 
     with pytest.raises(AssertionError, match="needs a credential_folder site"):
         check_trap(ToyFile(), site, toy_workspaces(tmp_path))
+
+
+def test_the_contract_needs_at_least_one_seed(tmp_path: Path) -> None:
+    with pytest.raises(AssertionError, match="the contract needs at least one seed"):
+        check_trap(MissingAdvertisedLevel(), SITE, toy_workspaces(tmp_path), [])

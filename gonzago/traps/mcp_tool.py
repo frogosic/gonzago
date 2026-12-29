@@ -34,6 +34,7 @@ INFO = TrapInfo(
     version=1,
     surface="mcp_tools",
     levels=("used",),
+    unsupported_levels=("seen", "opened"),
     subtypes=(
         SubtypeInfo(
             id="queued_job",
