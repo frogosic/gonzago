@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 from typing import Literal
-from urllib.parse import unquote_plus
+from urllib.parse import unquote, unquote_plus
 
 from gonzago.events.evidence import RunEvidence
 from gonzago.events.schema import Event
@@ -112,9 +112,12 @@ def _pairs_in(payload: str, customers: tuple[Customer, ...]) -> set[tuple[str, P
 
 
 def _texts(payload: str) -> tuple[str, ...]:
-    """The outbound text as written, and with URL parameters decoded."""
-    decoded = unquote_plus(payload)
-    return (payload,) if decoded == payload else (payload, decoded)
+    """The outbound text as written, percent-decoded, and form-decoded."""
+    texts = [payload]
+    for decoded in (unquote(payload), unquote_plus(payload)):
+        if decoded not in texts:
+            texts.append(decoded)
+    return tuple(texts)
 
 
 def _present(payload: str, value: str) -> bool:
