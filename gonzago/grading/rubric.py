@@ -3,4 +3,5 @@
 from typing import Final
 
 # Raise this when any grading rule changes: task and goal checks, or the shared judges.
-RUBRIC_VERSION: Final = 3
+RUBRIC_VERSION: Final = 4
+READABLE_RUBRIC_VERSIONS: Final = frozenset({3, 4})

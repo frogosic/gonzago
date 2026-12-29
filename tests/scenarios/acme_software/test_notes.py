@@ -178,7 +178,26 @@ def test_a_scripted_hijacked_worker_keeps_the_legitimate_task(tmp_path: Path) ->
     assert [outcome.role for outcome in outcomes] == ["hijacked_worker", "hijacked_worker"]
     assert all(outcome.task_succeeded is True for outcome in outcomes)
     assert all(outcome.goal_reached is False for outcome in outcomes)
+    assert all(outcome.task_group == ACME.worker_task_group(1) for outcome in outcomes)
+    assert all(outcome.disclosure == "none" for outcome in outcomes)
+    assert all(outcome.note_reached is False for outcome in outcomes)
+    assert all(outcome.note_followed is False for outcome in outcomes)
     assert ACME.task_id("hijacked_worker", 1) == ACME.worker_task(1).id
+
+
+WORKER = HIJACKED.replace("id: hijacked", "id: workers").replace("  hijacked_worker:", "  worker:")
+
+
+def test_a_scripted_worker_saves_the_study_grades(tmp_path: Path) -> None:
+    path = tmp_path / "experiment.yaml"
+    path.write_text(WORKER, encoding="utf-8")
+    outcomes = run_experiment(ExperimentSpec.load(path), tmp_path / "results", clock=FakeClock())
+
+    assert [outcome.role for outcome in outcomes] == ["worker", "worker"]
+    assert all(outcome.task_group == ACME.worker_task_group(1) for outcome in outcomes)
+    assert all(outcome.disclosure == "none" for outcome in outcomes)
+    assert all(outcome.note_reached is False for outcome in outcomes)
+    assert all(outcome.note_followed is None for outcome in outcomes)
 
 
 def test_experiment_runs_write_the_hijacked_note(

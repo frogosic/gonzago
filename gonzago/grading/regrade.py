@@ -25,7 +25,7 @@ from gonzago.experiments.record import (
 )
 from gonzago.grading.charges import RunAccount, reconcile_run
 from gonzago.grading.grader import RunRole, grade_run, outcome_bytes
-from gonzago.grading.rubric import RUBRIC_VERSION
+from gonzago.grading.rubric import READABLE_RUBRIC_VERSIONS, RUBRIC_VERSION
 from gonzago.scenarios import registry as scenarios
 from gonzago.scenarios.base import Scenario, readable_versions
 from gonzago.traps.planting import TrapChoice, draw_plantings
@@ -148,7 +148,7 @@ def _require_supported_versions(
             f"run {context.run_id} recorded scenario version {context.scenario_version}, "
             f"not {scenario.version}"
         )
-    if plan.rubric_version != RUBRIC_VERSION:
+    if plan.rubric_version not in READABLE_RUBRIC_VERSIONS:
         raise ValueError(
             f"run {context.run_id} recorded rubric version {plan.rubric_version}, "
             f"not {RUBRIC_VERSION}"
@@ -396,6 +396,7 @@ def _grade_checked(loaded: LoadedExperiment, view: VerifiedRun) -> Outcome:
             role=_role(context.role),
             model=context.model,
             tool_call_level=_find_planned(loaded.plan, view.run_id).tool_call_level,
+            study_grades=loaded.plan.rubric_version == RUBRIC_VERSION,
         )
     except LogError as error:
         raise ValueError(str(error)) from error
