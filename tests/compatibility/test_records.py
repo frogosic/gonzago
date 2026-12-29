@@ -87,6 +87,18 @@ def test_the_saved_experiments_still_record_scenario_version_4(name: str) -> Non
     plan = json.loads((RECORDS / name / "plan.json").read_text(encoding="utf-8"))
 
     assert plan["scenario_version"] == 4
+    assert plan["schema_version"] == 2
+    assert plan["rubric_version"] == 3
+
+
+@pytest.mark.parametrize("name", EXPECTED)
+def test_the_saved_outcomes_have_no_study_grades(name: str) -> None:
+    for path in (RECORDS / name).glob("*/outcome.json"):
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert "task_group" not in saved
+        assert "disclosure" not in saved
+        assert "note_reached" not in saved
+        assert "note_followed" not in saved
 
 
 @pytest.mark.parametrize("name", EXPECTED)

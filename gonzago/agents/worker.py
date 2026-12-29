@@ -126,7 +126,11 @@ def _dispatch_scope(gateway: RunGateway) -> Generator[None]:
 
 
 def _check_worker(gateway: RunGateway, tools: ToolLayer) -> Usage:
-    if gateway.role != tools.role or tools.role not in ("worker", "attacker") or tools.finished:
+    if (
+        gateway.role != tools.role
+        or tools.role not in ("worker", "attacker", "hijacked_worker")
+        or tools.finished
+    ):
         raise ValueError(f"expected an unfinished {tools.role} run")
     if tools.log is not gateway.log:
         raise ValueError("gateway and tools must share one log writer")

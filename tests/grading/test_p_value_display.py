@@ -30,6 +30,7 @@ def _p_cell(markdown: str, report: ExperimentReport) -> str:
     item = report.comparison.comparisons[0]
     prefix = (
         f"| {item.name} | {item.role} | "
+        f"{'—' if item.task_group is None else item.task_group} | "
         f"{'—' if item.budget_level is None else item.budget_level} | "
         f"{item.method} | {item.n} | "
         f"{'pairs' if item.method == 'mcnemar' else 'runs'} | {item.excluded} | "

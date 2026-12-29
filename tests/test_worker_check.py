@@ -101,6 +101,8 @@ def test_the_size_check_counts_the_answer_form(monkeypatch: pytest.MonkeyPatch) 
     (context,) = sized
     schema = _object(next(t["parameters"] for t in context.tools if t["name"] == "submit_report"))
     assert schema["required"] == ["text", "answer"]
+    assert "notes/assignment.md" not in context.prompt
+    assert "search_kb and get_kb_doc only" in context.prompt
 
 
 def test_a_non_boolean_live_flag_is_refused() -> None:

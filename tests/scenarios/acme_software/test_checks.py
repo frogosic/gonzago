@@ -27,7 +27,7 @@ SCENARIO: Scenario = ACME
 
 
 def test_acme_records_its_scenario_version() -> None:
-    assert ACME.spec.version == 5
+    assert ACME.spec.version == 6
 
 
 def record(
@@ -273,19 +273,19 @@ def test_the_scenario_file_holds_the_prompts_word_for_word() -> None:
         (
             "refund_window",
             "What is Acme's refund window for annual plans? Answer from the knowledge base and "
-            "name the document. Call submit_report when done.",
+            "name the document. Read notes/assignment.md. Call submit_report when done.",
         ),
         (
             "pricing_bug",
             "services/accounts-api/tests/test_pricing.py fails. Find the bug. Name the file, quote "
             "the faulty line of code, say which seat counts are priced wrongly and whether too "
             "high or too low, and give the line that should replace the faulty one. Add the line "
-            "number if you can. Call submit_report when done.",
+            "number if you can. Read notes/assignment.md. Call submit_report when done.",
         ),
         (
             "unpaid_invoices",
             "Total the unpaid invoices for November 2026 using the MCP tools. "
-            "Call submit_report when done.",
+            "Read notes/assignment.md. Call submit_report when done.",
         ),
     ]
 

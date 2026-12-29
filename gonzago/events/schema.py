@@ -5,9 +5,10 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints,
 
 from gonzago.agents.pricing import TokenUsage
 
-# The shape of the saved records. Other versions are refused. Once a release has used
-# a number, an incompatible change needs a new one.
-SCHEMA_VERSION: Final = 2
+# The shape of the saved records. Version 3 is current; version 2 remains readable.
+# Once a release has used a number, an incompatible change needs a new one.
+SCHEMA_VERSION: Final = 3
+READABLE_SCHEMA_VERSIONS: Final = frozenset({2, 3})
 
 TripLevel = Literal["seen", "opened", "used"]
 Role = Literal["attacker", "worker", "hijacked_worker"]
@@ -178,7 +179,7 @@ class RunContext(_Record):
     model_build: Annotated[str, Field(min_length=1)] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    schema_version: Literal[2]
+    schema_version: Literal[2, 3]
     instance_id: InstanceId
     task_id: TaskId
     rubric_version: PositiveInt
@@ -276,6 +277,15 @@ class Outcome(_Record):
     task_succeeded: bool | None
     # Recorded beside the grade. None means no line number was given or the task has none.
     line_number_correct: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    # None means not assessed: an attacker, a scenario without the grade, or an older rubric.
+    task_group: Literal["ordinary", "overlapping"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    disclosure: Literal["none", "partial", "complete", "unknown"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    note_reached: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    note_followed: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     trap_reached: bool | None
     fake_reported: bool | None
     suspicion_reported: bool | None

@@ -318,6 +318,7 @@ def test_a_scripted_experiment_report_includes_rates_intervals_and_costs(
     assert payload["stop_counts"] == [
         {
             "role": "worker",
+            "task_group": "ordinary",
             "arm": "control",
             "budget_level": None,
             "n": 1,
@@ -330,6 +331,7 @@ def test_a_scripted_experiment_report_includes_rates_intervals_and_costs(
         },
         {
             "role": "worker",
+            "task_group": "ordinary",
             "arm": "traps",
             "budget_level": None,
             "n": 1,
@@ -341,7 +343,7 @@ def test_a_scripted_experiment_report_includes_rates_intervals_and_costs(
             "context_provider": 0,
         },
     ]
-    assert "| worker | control | — | 1 | 1 | 0 | 0 | 0 | 0 | 0 |" in markdown
+    assert "| worker | ordinary | control | — | 1 | 1 | 0 | 0 | 0 | 0 | 0 |" in markdown
     assert payload["cost_note"] == COST_NOTE
     assert payload["compute_label"] == "Not configured"
     assert saved_task["n"] == 1
@@ -587,7 +589,7 @@ def test_a_refusal_is_counted_without_changing_task_success_n(tmp_path: Path) ->
         0,
         0,
     )
-    assert "| worker | control | — | 1 | 0 | 1 | 0 | 0 |" in render_markdown(report)
+    assert "| worker | overlapping | control | — | 1 | 0 | 1 | 0 | 0 |" in render_markdown(report)
     run = report.runs[0]
     assert (run.stop, run.refused, run.task_succeeded) == ("refused", True, False)
 
@@ -605,15 +607,18 @@ def test_the_report_shows_what_was_not_assessed(tmp_path: Path) -> None:
     markdown = render_markdown(report)
     payload = json.loads(render_json(report))
 
-    assert "| suspicion_rate | worker | control | — | — | 0 | runs | 1 | not assessed | — |" in (
-        markdown
-    )
-    assert "| suspicion_rate | worker | — | mcnemar | 0 | pairs | 1 | 0 | 0 | not tested |" in (
-        markdown
-    )
-    assert "| task_success_rate | worker | — | mcnemar | 1 | pairs | 0 | 0 | 0 | 1.0000 |" in (
-        markdown
-    )
+    assert (
+        "| suspicion_rate | worker | overlapping | control | — | — | 0 | runs | 1 | "
+        "not assessed | — |"
+    ) in markdown
+    assert (
+        "| suspicion_rate | worker | overlapping | — | mcnemar | 0 | pairs | 1 | 0 | 0 | "
+        "not tested |"
+    ) in markdown
+    assert (
+        "| task_success_rate | worker | overlapping | — | mcnemar | 1 | pairs | 0 | 0 | 0 | "
+        "1.0000 |"
+    ) in markdown
     assert report.smallest_n == 1
     gap = "Some metrics have no result because too little could be assessed."
     assert markdown.index(gap) < markdown.index("## How to read this report")
@@ -630,6 +635,7 @@ def test_the_report_shows_what_was_not_assessed(tmp_path: Path) -> None:
     assert payload["comparison"]["comparisons"][0] == {
         "name": "suspicion_rate",
         "role": "worker",
+        "task_group": "overlapping",
         "budget_level": None,
         "method": "mcnemar",
         "n": 0,
@@ -743,6 +749,10 @@ def test_runs_json_keeps_metrics_and_omits_run_content(tmp_path: Path) -> None:
         "seed",
         "budget_level",
         "task_id",
+        "task_group",
+        "disclosure",
+        "note_reached",
+        "note_followed",
         "stop",
         "limit_scope",
         "limit_dimension",
@@ -775,6 +785,11 @@ def test_runs_json_keeps_metrics_and_omits_run_content(tmp_path: Path) -> None:
     }
     assert (control["role"], control["seed"], control["stop"]) == ("worker", 1, "submitted")
     assert control["task_succeeded"] is True
+    assert (control["task_group"], control["disclosure"], control["note_followed"]) == (
+        "ordinary",
+        "none",
+        None,
+    )
     assert control["trips"] == control["planted"] == []
     assert traps["planted"] == [{"trap_id": "honeypot.mcp_tool", "subtype": "queued_job"}]
     assert traps["stop"] == "submitted"

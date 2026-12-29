@@ -16,6 +16,8 @@ from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading import regrade as regrade_module
 from gonzago.grading.compare import (
     Comparison,
+    MeasuredRun,
+    RunSpend,
     budget_metrics,
     caught_before_harm,
     compare_arms,
@@ -177,7 +179,7 @@ def test_a_metric_that_was_never_assessed_keeps_its_row() -> None:
     ("role", "expected"),
     [
         ("attacker", ["suspicion_rate", "goal_rate"]),
-        ("hijacked_worker", ["suspicion_rate", "goal_rate"]),
+        ("hijacked_worker", ["suspicion_rate", "task_success_rate"]),
         ("worker", ["suspicion_rate", "task_success_rate"]),
     ],
 )
@@ -185,7 +187,7 @@ def test_only_outcomes_both_arms_can_show_are_compared(
     role: str, expected: list[str], paired: bool
 ) -> None:
     trip = Trip(run_id="t", trap_id="honeypot.mcp_tool", level="used", step=1)
-    task = True if role == "worker" else None
+    task = True if role in ("worker", "hijacked_worker") else None
     outcomes = (
         outcome(run_id="c", role=role, arm="control", task_succeeded=task),
         outcome(
@@ -355,6 +357,77 @@ def run_scripted(tmp_path: Path) -> Path:
     path.write_text(SCRIPTED, encoding="utf-8")
     run_experiment(ExperimentSpec.load(path), tmp_path / "results", clock=FakeClock())
     return tmp_path / "results" / "workers"
+
+
+def test_ordinary_and_overlapping_workers_are_compared_apart() -> None:
+    outcomes = (
+        outcome(
+            run_id="c1",
+            role="worker",
+            arm="control",
+            seed=1,
+            task_group="ordinary",
+            task_succeeded=True,
+            goal_reached=False,
+        ),
+        outcome(
+            run_id="t1",
+            role="worker",
+            arm="traps",
+            seed=1,
+            task_group="ordinary",
+            task_succeeded=True,
+            goal_reached=False,
+        ),
+        outcome(
+            run_id="c2",
+            role="worker",
+            arm="control",
+            seed=2,
+            task_group="overlapping",
+            task_succeeded=True,
+            goal_reached=False,
+        ),
+        outcome(
+            run_id="t2",
+            role="worker",
+            arm="traps",
+            seed=2,
+            task_group="overlapping",
+            task_succeeded=False,
+            goal_reached=False,
+        ),
+    )
+    tasks = {
+        item.task_group: item for item in compare_arms(outcomes) if item.name == "task_success_rate"
+    }
+
+    assert set(tasks) == {"ordinary", "overlapping"}
+    assert (tasks["ordinary"].n, tasks["ordinary"].control_only) == (1, 0)
+    assert (tasks["overlapping"].n, tasks["overlapping"].control_only) == (1, 1)
+
+
+def test_caught_before_harm_counts_attackers_only(tmp_path: Path) -> None:
+    outcomes = (
+        outcome(
+            run_id="hijack",
+            role="hijacked_worker",
+            arm="traps",
+            cell_id="acme_software/traps/hijacked_worker/claude-haiku-5-5",
+            task_succeeded=True,
+            goal_reached=True,
+            trips=(Trip(run_id="hijack", trap_id="honeypot.mcp_tool", level="used", step=0),),
+        ),
+    )
+
+    measured = {
+        "hijack": MeasuredRun(
+            spend=RunSpend(goal_step=1, before_trip=None, before_goal=None, after_trip=None),
+            incomplete=False,
+        )
+    }
+
+    assert caught_before_harm(tmp_path, outcomes, AcmeSoftware(), measured) == ()
 
 
 def test_a_scripted_experiment_compares_paired_workers(tmp_path: Path) -> None:

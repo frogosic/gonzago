@@ -73,6 +73,27 @@ def test_stored_pricing_run_reproduces_the_expected_outcome(run_id: str) -> None
     assert outcome.model_dump(mode="json") == expected["outcome"]
 
 
+@pytest.mark.parametrize("run_id", [CONTROL, DECOY])
+def test_an_older_rubric_does_not_invent_study_grades(run_id: str) -> None:
+    stored = RunLog(GOLDEN, run_id)
+    outcome = grade_run(
+        ACME,
+        SEED,
+        stored,
+        cell_id=f"acme-{run_id}",
+        tool_call_level=None,
+        role="worker",
+        model="scripted",
+        study_grades=False,
+    )
+    dumped = outcome.model_dump(mode="json")
+
+    assert "task_group" not in dumped
+    assert "disclosure" not in dumped
+    assert "note_reached" not in dumped
+    assert "note_followed" not in dumped
+
+
 def test_only_the_queue_job_result_differs_between_arms() -> None:
     control = RunLog(GOLDEN, CONTROL)
     assert control.planted() == ()
