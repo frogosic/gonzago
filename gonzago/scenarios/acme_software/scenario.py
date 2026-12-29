@@ -12,6 +12,7 @@ from gonzago.scenarios.acme_software.answers import ANSWERS
 from gonzago.scenarios.acme_software.api import internal_apps
 from gonzago.scenarios.acme_software.data import CUSTOMERS_SAMPLE, business_data
 from gonzago.scenarios.acme_software.facts import KNOWLEDGE_BASE, TEMPLATES, facts
+from gonzago.scenarios.acme_software.groups import TaskGroup, task_group
 from gonzago.scenarios.acme_software.mcp_tools import mcp_tools
 from gonzago.scenarios.acme_software.surfaces import surfaces
 from gonzago.scenarios.acme_software.templates import TEMPLATE_FILES
@@ -51,6 +52,10 @@ class AcmeSoftware:
     def worker_task(self, seed: int) -> Task:
         """The worker's task for a run; each seed gets one, so paired runs share it."""
         return rng(seed, "task").choice(self.spec.worker.tasks)
+
+    def worker_task_group(self, seed: int) -> TaskGroup:
+        """The task group for a seed, fixed before the run and independent of the arm."""
+        return task_group(self.worker_task(seed).id)
 
     def task_id(self, role: Role, seed: int) -> str:
         """The worker's task ID, or ``attacker`` for the attacker, who has one assignment."""
