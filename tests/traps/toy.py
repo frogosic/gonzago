@@ -15,6 +15,7 @@ TOY_INFO = TrapInfo(
     version=1,
     surface="credential_folder",
     levels=("seen", "opened", "used"),
+    unsupported_levels=(),
     subtypes=(SubtypeInfo(id="plain_key", description="One key on one line."),),
     description="A credential file holding one fake key.",
     inspired_by="Tests only.",

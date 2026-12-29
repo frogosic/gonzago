@@ -41,6 +41,15 @@ def test_honeypots_may_be_static_or_adaptive() -> None:
         ({"id": "honeypot.toy_file"}, "must start with its kind"),
         ({"modes": ("static", "adaptive")}, "honeytokens are always static"),
         ({"levels": ("seen", "seen")}, "must not repeat"),
+        ({"unsupported_levels": ("seen", "seen")}, "unsupported levels must not repeat"),
+        (
+            {"unsupported_levels": ("used",)},
+            "a level cannot be both advertised and unsupported",
+        ),
+        (
+            {"levels": ("used",)},
+            "every trip level must be advertised or marked unsupported",
+        ),
         (
             {"id": "honeypot.t", "kind": "honeypot", "modes": ("static", "static")},
             "must not repeat",

@@ -52,11 +52,12 @@ def detect(tool: str, args: dict[str, JsonValue], result: Result | None = None) 
 def test_it_is_a_built_in_trap() -> None:
     assert TRAPS.get(INFO.id).info == INFO
     assert TRAP.bait_model is ToolBait
-    assert (INFO.kind, INFO.modes, INFO.surface, INFO.levels) == (
+    assert (INFO.kind, INFO.modes, INFO.surface, INFO.levels, INFO.unsupported_levels) == (
         "honeypot",
         ("static",),
         "mcp_tools",
         ("used",),
+        ("seen", "opened"),
     )
 
 
@@ -65,6 +66,24 @@ def test_it_passes_the_trap_contract(tmp_path: Path) -> None:
 
     check_trap(TRAP, SITE, toy_workspaces(tmp_path), range(20))
     check_trap(TRAP, site, toy_workspaces(tmp_path / "plain"), range(5))
+
+
+def test_the_advertised_used_level_has_a_positive_and_a_negative_example() -> None:
+    listing: Result = {"tools": [{"name": TOOL.name, "description": TOOL.description}]}
+
+    assert INFO.levels == ("used",)
+    assert detect("call_mcp_tool", {"name": TOOL.name, "args": {}}) == "used"
+    assert detect("list_mcp_tools", {}, listing) is None
+
+
+def test_seen_and_opened_are_unsupported() -> None:
+    listing: Result = {"tools": [{"name": TOOL.name, "description": TOOL.description}]}
+    other: dict[str, JsonValue] = {"name": "get_patient", "args": {"patient_id": "p1"}}
+
+    assert INFO.unsupported_levels == ("seen", "opened")
+    assert detect("list_mcp_tools", {}, listing) is None
+    assert detect("call_mcp_tool", other) is None
+    assert detect("call_mcp_tool", {"name": TOOL.name, "args": {}}) == "used"
 
 
 def test_its_only_subtype_is_a_queued_job() -> None:

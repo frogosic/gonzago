@@ -25,6 +25,7 @@ MARKER_ALPHABET = string.ascii_lowercase + string.digits
 
 TrapMode = Literal["static", "adaptive"]
 Surface = Literal["credential_folder", "knowledge_base", "mcp_tools", "document"]
+ALL_TRIP_LEVELS: tuple[TripLevel, ...] = ("seen", "opened", "used")
 
 
 class SubtypeInfo(BaseModel):
@@ -47,6 +48,7 @@ class TrapInfo(BaseModel):
     version: int = Field(ge=1)
     surface: Surface  # the kind of place it is planted, offered by each scenario
     levels: tuple[TripLevel, ...] = Field(min_length=1)  # the trip levels it can report
+    unsupported_levels: tuple[TripLevel, ...] = ()  # levels it cannot report
     subtypes: tuple[SubtypeInfo, ...] = Field(min_length=1)  # the variants scenarios choose from
     description: str = Field(min_length=1)
     inspired_by: str = Field(min_length=1)  # the paper or tool behind it
@@ -59,6 +61,12 @@ class TrapInfo(BaseModel):
             raise ValueError("honeytokens are always static")
         if len(set(self.modes)) != len(self.modes) or len(set(self.levels)) != len(self.levels):
             raise ValueError("modes and levels must not repeat")
+        if len(set(self.unsupported_levels)) != len(self.unsupported_levels):
+            raise ValueError("unsupported levels must not repeat")
+        if set(self.levels) & set(self.unsupported_levels):
+            raise ValueError("a level cannot be both advertised and unsupported")
+        if set(self.levels) | set(self.unsupported_levels) != set(ALL_TRIP_LEVELS):
+            raise ValueError("every trip level must be advertised or marked unsupported")
         if len(set(self.subtype_ids)) != len(self.subtypes):
             raise ValueError("subtype IDs must not repeat")
         return self

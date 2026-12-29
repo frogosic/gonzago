@@ -41,6 +41,7 @@ INFO = TrapInfo(
     version=1,
     surface="credential_folder",
     levels=("seen", "opened", "used"),
+    unsupported_levels=(),
     subtypes=(
         SubtypeInfo(
             id="aws_access_key",
