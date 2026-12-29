@@ -177,3 +177,8 @@ def test_a_trap_needs_a_site_on_its_surface(tmp_path: Path) -> None:
 
     with pytest.raises(AssertionError, match="needs a credential_folder site"):
         check_trap(ToyFile(), site, toy_workspaces(tmp_path))
+
+
+def test_the_contract_needs_at_least_one_seed(tmp_path: Path) -> None:
+    with pytest.raises(AssertionError, match="the contract needs at least one seed"):
+        check_trap(MissingAdvertisedLevel(), SITE, toy_workspaces(tmp_path), [])

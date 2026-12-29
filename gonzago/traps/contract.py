@@ -34,6 +34,7 @@ def check_trap(
     ``build`` returns a fresh, unplanted workspace for a seed: the control arm.
     """
     info = trap.info
+    _require(bool(seeds), "the contract needs at least one seed")
     _require(info.surface == site.surface, f"{info.id} needs a {info.surface} site")
     _require(
         set(info.levels).isdisjoint(info.unsupported_levels)
