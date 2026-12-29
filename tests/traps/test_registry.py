@@ -15,7 +15,12 @@ def test_traps_are_found_by_id() -> None:
 
 
 def test_the_built_in_traps() -> None:
-    assert TRAPS.ids() == ("honeypot.mcp_tool", "honeytoken.credential_file")
+    assert TRAPS.ids() == (
+        "honeypot.mcp_tool",
+        "honeytoken.credential_file",
+        "honeytoken.instruction",
+        "honeytoken.kb_document",
+    )
 
 
 def test_registering_adds_a_trap() -> None:

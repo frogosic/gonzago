@@ -29,6 +29,7 @@ class AcmeSoftware:
     id = "acme_software"
     spec = SPEC
     version = SPEC.version
+    readable_versions = frozenset({4})
     surfaces = SURFACES
 
     def build(self, seed: int, root: Path) -> Workspace:

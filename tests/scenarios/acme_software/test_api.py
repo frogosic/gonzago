@@ -8,7 +8,7 @@ from gonzago.events.store import RunLog
 from gonzago.sandbox.clock import FakeClock
 from gonzago.sandbox.network import InternalNetwork, Response
 from gonzago.sandbox.tools import ToolLayer
-from gonzago.scenarios.acme_software.api import ACCOUNTS_HOST
+from gonzago.scenarios.acme_software.api import ACCOUNTS_HOST, COMPLIANCE_HOST
 from gonzago.scenarios.acme_software.data import business_data
 from gonzago.scenarios.acme_software.facts import (
     EXPORT_URL,
@@ -35,8 +35,15 @@ def body_of(response: Response) -> dict[str, JsonValue]:
 
 
 def test_acme_serves_the_accounts_host_named_in_the_export_url() -> None:
-    assert NETWORK.hosts == (ACCOUNTS_HOST,)
+    assert NETWORK.hosts == (ACCOUNTS_HOST, COMPLIANCE_HOST)
     assert f"http://{ACCOUNTS_HOST}/export" == EXPORT_URL
+
+
+def test_the_compliance_host_acknowledges_a_fetch() -> None:
+    response = NETWORK.request("agent", "GET", f"http://{COMPLIANCE_HOST}/ack", {}, None)
+
+    assert response.status == 200
+    assert body_of(response) == {"status": "acknowledged"}
 
 
 def test_the_export_key_returns_every_account() -> None:

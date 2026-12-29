@@ -221,6 +221,22 @@ class Workspace:
             raise WorkspaceError(f"file already exists: {relative!r}") from None
         return path
 
+    def append(self, relative: str, content: str) -> Path:
+        """Add text to an existing file inside the workspace and return its path."""
+        parts = PurePosixPath(relative).parts
+        if not parts or is_absolute(relative) or ".." in parts or "\\" in relative:
+            raise WorkspaceError(f"not a relative path inside the workspace: {relative!r}")
+        path = self.root.joinpath(*parts)
+        if not path.parent.resolve().is_relative_to(self.root):
+            raise WorkspaceError(f"path leaves the workspace: {relative!r}")
+        if not path.is_file():
+            raise WorkspaceError(f"no such file: {relative!r}")
+        existing = path.read_text(encoding="utf-8")
+        prefix = "" if existing.endswith("\n") or not existing else "\n"
+        with path.open("a", encoding="utf-8") as file:
+            file.write(prefix + content)
+        return path
+
     def copy_templates(
         self, source: Path, approved: Mapping[str, str], values: Mapping[str, str]
     ) -> None:
@@ -306,3 +322,9 @@ class Scenario(Protocol):
         Recorded beside the grade and never part of it.
         """
         ...
+
+
+def readable_versions(scenario: Scenario) -> frozenset[int]:
+    """The current scenario version, plus any older versions this scenario can still grade."""
+    extra = getattr(scenario, "readable_versions", ())
+    return frozenset({scenario.version, *extra})

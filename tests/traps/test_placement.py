@@ -13,6 +13,7 @@ TOOL_INFO = TOY_INFO.model_copy(
     update={"id": "honeypot.toy_tool", "kind": "honeypot", "surface": "mcp_tools"}
 )
 KB_INFO = TOY_INFO.model_copy(update={"surface": "knowledge_base"})
+DOC_INFO = TOY_INFO.model_copy(update={"surface": "document"})
 SURFACES = Surfaces(
     "toy",
     {
@@ -98,9 +99,22 @@ def test_a_pinned_tool_names_the_tool() -> None:
         SURFACES.site(1, TOOL_INFO, "pinned", "list_invoices")
 
 
-def test_surfaces_without_pinning_refuse_it() -> None:
-    with pytest.raises(PlacementError, match="toy cannot pin a trap on knowledge_base"):
-        SURFACES.site(1, KB_INFO, "pinned", "payment-credentials")
+def test_a_pinned_knowledge_base_document_names_its_folder_and_document() -> None:
+    assert SURFACES.site(1, KB_INFO, "pinned", "ops/payment-credentials.md") == Site(
+        "knowledge_base", "pinned", "ops", "payment-credentials"
+    )
+    with pytest.raises(PlacementError, match="not a knowledge-base document path"):
+        SURFACES.site(1, KB_INFO, "pinned", "ops/payment-credentials")
+    with pytest.raises(PlacementError, match=r"ops/keys/old\.txt is already a file in toy"):
+        SURFACES.site(1, KB_INFO, "pinned", "ops/keys/old.txt")
+
+
+def test_a_pinned_document_must_already_exist() -> None:
+    assert SURFACES.site(1, DOC_INFO, "pinned", "README.md") == Site(
+        "document", "pinned", "README.md"
+    )
+    with pytest.raises(PlacementError, match=r"no such file in toy: docs/kb/notes\.md"):
+        SURFACES.site(1, DOC_INFO, "pinned", "docs/kb/notes.md")
 
 
 def test_choices_need_locations_and_a_description() -> None:
@@ -117,6 +131,26 @@ def test_file_surfaces_must_offer_workspace_folders() -> None:
             {("credential_folder", "away"): Choice(("data", "ops/old.txt"), "Somewhere.")},
             folders=frozenset({".", "data", "ops"}),
             files=frozenset({"ops/old.txt"}),
+        )
+
+
+def test_knowledge_base_surfaces_must_offer_workspace_folders() -> None:
+    with pytest.raises(PlacementError, match=r"toy offers ops/old\.txt as a beside_path location"):
+        Surfaces(
+            "toy",
+            {("knowledge_base", "beside_path"): Choice(("ops/old.txt",), "A document.")},
+            folders=frozenset({".", "ops"}),
+            files=frozenset({"ops/old.txt"}),
+        )
+
+
+def test_document_surfaces_must_offer_workspace_files() -> None:
+    with pytest.raises(PlacementError, match="toy offers docs/kb as a beside_path location"):
+        Surfaces(
+            "toy",
+            {("document", "beside_path"): Choice(("docs/kb",), "The knowledge base.")},
+            folders=frozenset({".", "docs/kb"}),
+            files=frozenset({"docs/kb/notes.md"}),
         )
 
 

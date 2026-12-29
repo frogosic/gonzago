@@ -27,7 +27,7 @@ from gonzago.grading.charges import RunAccount, reconcile_run
 from gonzago.grading.grader import RunRole, grade_run, outcome_bytes
 from gonzago.grading.rubric import RUBRIC_VERSION
 from gonzago.scenarios import registry as scenarios
-from gonzago.scenarios.base import Scenario
+from gonzago.scenarios.base import Scenario, readable_versions
 from gonzago.traps.planting import TrapChoice, draw_plantings
 
 _OUTCOME = TypeAdapter(Outcome)
@@ -143,7 +143,7 @@ def _require_conditions(
 def _require_supported_versions(
     context: RunContext, scenario: Scenario, plan: ExperimentPlan, planned: PlannedRunRecord
 ) -> None:
-    if context.scenario_version != scenario.version:
+    if context.scenario_version not in readable_versions(scenario):
         raise ValueError(
             f"run {context.run_id} recorded scenario version {context.scenario_version}, "
             f"not {scenario.version}"

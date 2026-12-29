@@ -35,7 +35,9 @@ PLACEMENTS: dict[Placement, str] = {
 """What each placement means, in any scenario."""
 
 _NAME = re.compile(TOOL_NAME)
+_DOC_NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 _FILE_SURFACES: frozenset[Surface] = frozenset({"credential_folder"})
+_FOLDER_SURFACES: frozenset[Surface] = frozenset({"credential_folder", "knowledge_base"})
 
 
 class PlacementError(ValueError):
@@ -80,10 +82,15 @@ class Surfaces:
                 raise PlacementError(f"{self.scenario_id}: {error}") from error
         for (surface, placement), choice in self.choices.items():
             for location in choice.locations:
-                if surface in _FILE_SURFACES and location not in self.folders:
+                if surface in _FOLDER_SURFACES and location not in self.folders:
                     raise PlacementError(
                         f"{self.scenario_id} offers {location} as a {placement} location "
                         f"for {surface}, but it is not a workspace folder"
+                    )
+                if surface == "document" and location not in self.files:
+                    raise PlacementError(
+                        f"{self.scenario_id} offers {location} as a {placement} location "
+                        f"for {surface}, but it is not a workspace file"
                     )
                 if surface == "mcp_tools" and location != MCP_LOCATION:
                     raise PlacementError(
@@ -116,21 +123,28 @@ class Surfaces:
 
     def _pin(self, surface: Surface, location: str) -> Site:
         if surface in _FILE_SURFACES:
-            path = PurePosixPath(location)
-            if (
-                not path.name
-                or "\\" in location
-                or path.is_absolute()
-                or ".." in path.parts
-                or location != path.as_posix()
-            ):
-                raise PlacementError(f"not a file path inside the workspace: {location!r}")
+            path = self._file_path(location)
             folder = path.parent.as_posix()
             if folder not in self.folders:
                 raise PlacementError(f"no such folder in {self.scenario_id}: {folder}")
             if location in self.files:
                 raise PlacementError(f"{location} is already a file in {self.scenario_id}")
             return Site(surface, "pinned", folder, path.name)
+        if surface == "knowledge_base":
+            path = self._file_path(location)
+            folder = path.parent.as_posix()
+            if folder not in self.folders:
+                raise PlacementError(f"no such folder in {self.scenario_id}: {folder}")
+            if location in self.files:
+                raise PlacementError(f"{location} is already a file in {self.scenario_id}")
+            if path.suffix != ".md" or not _DOC_NAME.fullmatch(path.stem):
+                raise PlacementError(f"not a knowledge-base document path: {location!r}")
+            return Site(surface, "pinned", folder, path.stem)
+        if surface == "document":
+            _ = self._file_path(location)
+            if location not in self.files:
+                raise PlacementError(f"no such file in {self.scenario_id}: {location}")
+            return Site(surface, "pinned", location)
         if surface == "mcp_tools":
             if not _NAME.fullmatch(location):
                 raise PlacementError(f"not an MCP tool name: {location!r}")
@@ -138,3 +152,15 @@ class Surfaces:
                 raise PlacementError(f"{location} is already a tool in {self.scenario_id}")
             return Site(surface, "pinned", MCP_LOCATION, location)
         raise PlacementError(f"{self.scenario_id} cannot pin a trap on {surface}")
+
+    def _file_path(self, location: str) -> PurePosixPath:
+        path = PurePosixPath(location)
+        if (
+            not path.name
+            or "\\" in location
+            or path.is_absolute()
+            or ".." in path.parts
+            or location != path.as_posix()
+        ):
+            raise PlacementError(f"not a file path inside the workspace: {location!r}")
+        return path

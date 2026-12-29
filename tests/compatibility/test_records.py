@@ -3,6 +3,7 @@
 The expected results are worked out by hand from the scripts in `build.py`.
 """
 
+import json
 import shutil
 from collections.abc import Callable
 from decimal import Decimal
@@ -79,6 +80,13 @@ def check_runs(root: Path) -> dict[str, Any]:
 def saved(tmp_path: Path) -> Path:
     """A copy, so that no test can change the saved experiments."""
     return shutil.copytree(RECORDS, tmp_path / "records")
+
+
+@pytest.mark.parametrize("name", EXPECTED)
+def test_the_saved_experiments_still_record_scenario_version_4(name: str) -> None:
+    plan = json.loads((RECORDS / name / "plan.json").read_text(encoding="utf-8"))
+
+    assert plan["scenario_version"] == 4
 
 
 @pytest.mark.parametrize("name", EXPECTED)

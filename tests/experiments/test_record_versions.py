@@ -177,7 +177,7 @@ def test_the_saved_files_alone_give_the_run_conditions(tmp_path: Path) -> None:
         "instance_id": instance,
         "experiment_id": "workers",
         "scenario": "acme_software",
-        "scenario_version": 4,
+        "scenario_version": 5,
         "rubric_version": 3,
         "harness_version": __version__,
         "harness_commit": COMMIT,
@@ -414,8 +414,17 @@ def test_another_scenario_version_is_refused(tmp_path: Path) -> None:
     for path in (root / "plan.json", *root.glob("*/context.json")):
         change(path, lambda record: record.update(scenario_version=2))
     renew_hashes(root)
-    with pytest.raises(ValueError, match="recorded scenario version 2, not 4"):
+    with pytest.raises(ValueError, match="recorded scenario version 2, not 5"):
         regrade_experiment(root)
+
+
+def test_the_previous_scenario_version_is_still_read(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    for path in (root / "plan.json", *root.glob("*/context.json")):
+        change(path, lambda record: record.update(scenario_version=4))
+    renew_hashes(root)
+
+    assert regrade_experiment(root)
 
 
 def test_a_task_the_seed_does_not_give_is_refused(tmp_path: Path) -> None:

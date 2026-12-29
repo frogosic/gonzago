@@ -27,7 +27,7 @@ SCENARIO: Scenario = ACME
 
 
 def test_acme_records_its_scenario_version() -> None:
-    assert ACME.spec.version == 4
+    assert ACME.spec.version == 5
 
 
 def record(

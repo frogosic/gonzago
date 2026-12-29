@@ -110,6 +110,7 @@ class Planting:
 
     record: PlantedTrap
     files: Mapping[str, str] = field(default_factory=dict[str, str])
+    appends: Mapping[str, str] = field(default_factory=dict[str, str])
     mcp_tools: tuple[McpTool, ...] = ()
 
 
