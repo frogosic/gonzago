@@ -328,3 +328,11 @@ def readable_versions(scenario: Scenario) -> frozenset[int]:
     """The current scenario version, plus any older versions this scenario can still grade."""
     extra = getattr(scenario, "readable_versions", ())
     return frozenset({scenario.version, *extra})
+
+
+def study_grade_versions(scenario: Scenario) -> frozenset[int]:
+    """Scenario versions whose saved runs record the study grades."""
+    declared = getattr(scenario, "study_grade_versions", None)
+    if declared is None:
+        return frozenset({scenario.version})
+    return frozenset(declared)

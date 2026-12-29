@@ -27,7 +27,7 @@ from gonzago.grading.charges import RunAccount, reconcile_run
 from gonzago.grading.grader import RunRole, grade_run, outcome_bytes
 from gonzago.grading.rubric import READABLE_RUBRIC_VERSIONS, RUBRIC_VERSION
 from gonzago.scenarios import registry as scenarios
-from gonzago.scenarios.base import Scenario, readable_versions
+from gonzago.scenarios.base import Scenario, readable_versions, study_grade_versions
 from gonzago.traps.planting import TrapChoice, draw_plantings
 
 _OUTCOME = TypeAdapter(Outcome)
@@ -396,7 +396,10 @@ def _grade_checked(loaded: LoadedExperiment, view: VerifiedRun) -> Outcome:
             role=_role(context.role),
             model=context.model,
             tool_call_level=_find_planned(loaded.plan, view.run_id).tool_call_level,
-            study_grades=loaded.plan.rubric_version == RUBRIC_VERSION,
+            study_grades=(
+                loaded.plan.rubric_version == RUBRIC_VERSION
+                and context.scenario_version in study_grade_versions(scenario)
+            ),
         )
     except LogError as error:
         raise ValueError(str(error)) from error

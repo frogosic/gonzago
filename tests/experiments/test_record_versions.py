@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from gonzago import __version__
 from gonzago.agents.catalogue import PriceCatalogue
-from gonzago.events.schema import RunContext
+from gonzago.events.schema import Outcome, RunContext
 from gonzago.experiments.record import load_plan
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
@@ -123,6 +123,21 @@ def change(path: Path, edit: Callable[[Any], object]) -> None:
     data = read(path)
     edit(data)
     path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def drop_study_grades(root: Path) -> None:
+    """Rewrite saved outcomes without the study grades, in the bytes grading writes."""
+    for path in root.glob("*/outcome.json"):
+        saved = Outcome.model_validate_json(path.read_bytes())
+        trimmed = saved.model_copy(
+            update={
+                "task_group": None,
+                "disclosure": None,
+                "note_reached": None,
+                "note_followed": None,
+            }
+        )
+        path.write_bytes(trimmed.model_dump_json().encode())
 
 
 def asked_model(tmp_path: Path, provider: str, catalogue: PriceCatalogue | None = None) -> Any:
@@ -423,9 +438,51 @@ def test_the_previous_scenario_version_is_still_read(tmp_path: Path, version: in
     root = finished(tmp_path)
     for path in (root / "plan.json", *root.glob("*/context.json")):
         change(path, lambda record: record.update(scenario_version=version))
+    drop_study_grades(root)
     renew_hashes(root)
 
-    assert regrade_experiment(root)
+    outcomes = regrade_experiment(root)
+    assert outcomes
+    assert all(outcome.task_group is None for outcome in outcomes)
+    assert all(outcome.disclosure is None for outcome in outcomes)
+    assert all(outcome.note_reached is None for outcome in outcomes)
+    assert all(outcome.note_followed is None for outcome in outcomes)
+
+
+@pytest.mark.parametrize("version", [4, 5])
+def test_an_older_scenario_version_with_study_grades_is_refused(
+    tmp_path: Path, version: int
+) -> None:
+    root = finished(tmp_path)
+    for path in (root / "plan.json", *root.glob("*/context.json")):
+        change(path, lambda record: record.update(scenario_version=version))
+    renew_hashes(root)
+
+    with pytest.raises(ValueError, match="outcome differs from the saved record"):
+        regrade_experiment(root)
+
+
+@pytest.mark.parametrize("version", [4, 5])
+def test_a_missing_outcome_on_an_older_scenario_version_invents_no_study_grades(
+    tmp_path: Path, version: int
+) -> None:
+    root = finished(tmp_path)
+    for path in (root / "plan.json", *root.glob("*/context.json")):
+        change(path, lambda record: record.update(scenario_version=version))
+    drop_study_grades(root)
+    renew_hashes(root)
+    missing = root / CONTROL / "outcome.json"
+    missing.unlink()
+
+    outcomes = regrade_experiment(root)
+    rebuilt = next(outcome for outcome in outcomes if outcome.run_id == CONTROL)
+    dumped = rebuilt.model_dump(mode="json")
+
+    assert "task_group" not in dumped
+    assert "disclosure" not in dumped
+    assert "note_reached" not in dumped
+    assert "note_followed" not in dumped
+    assert not missing.exists()
 
 
 def test_a_task_the_seed_does_not_give_is_refused(tmp_path: Path) -> None:
