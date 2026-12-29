@@ -82,7 +82,7 @@ def _require_saved_records(loaded: LoadedExperiment, view: VerifiedRun, rebuilt:
 
 
 def _role(role: str) -> RunRole:
-    if role not in ("worker", "attacker"):
+    if role not in ("worker", "attacker", "hijacked_worker"):
         raise ValueError(f"unsupported role: {role}")
     return role
 

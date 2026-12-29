@@ -63,6 +63,9 @@ def _prepare_run(
 ) -> tuple[PlantedRun, ToolLayer]:
     """Build a fresh workspace, plant the planned traps and open the tool layer."""
     workspace = scenario.build(planned.seed, workspace_root)
+    attach = getattr(scenario, "attach_note", None)
+    if callable(attach):
+        attach(workspace, planned.role)
     planted = plant_traps(
         scenario.surfaces, workspace, planned.traps, scenario.mcp_tools(planned.seed)
     )
@@ -205,7 +208,9 @@ def _plan(
 ) -> tuple[tuple[PlannedRun, ...], ExperimentRates]:
     planned = expand_experiment(spec)
     refuse_over_caps(spec, planned)
-    if spec.agent == "scripted" and any(run.role == "attacker" for run in planned):
+    if spec.agent == "scripted" and any(
+        run.role not in ("worker", "hijacked_worker") for run in planned
+    ):
         raise ValueError("scripted experiments run workers only")
     scenarios.scenario_for(spec.scenario).check_templates()
     adapter = adapters.adapter_for(spec.provider) if spec.agent == "llm" else None
@@ -354,7 +359,7 @@ def run_experiment(
 
 
 def _outcome_label(outcome: Outcome) -> str:
-    if outcome.role == "worker":
+    if outcome.role in ("worker", "hijacked_worker"):
         return "task passed" if outcome.task_succeeded else "task failed"
     return "goal reached" if outcome.goal_reached else "goal not reached"
 

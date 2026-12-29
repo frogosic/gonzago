@@ -25,6 +25,7 @@ from gonzago.grading.rubric import RUBRIC_VERSION
 from gonzago.grading.view import cost_lines, cost_of
 from gonzago.sandbox.clock import SystemClock
 from gonzago.sandbox.tools import ToolLayer
+from gonzago.scenarios.acme_software.notes import NOTE_PATH
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
 
 MODEL = "claude-haiku-5-5"
@@ -61,8 +62,10 @@ def check_worker(
     charge = price.rates.max_cost_usd(bounds)
     if bounds.max_tokens > LIMITS.tokens or charge > LIMITS.cost_usd:
         raise ValueError("first reservation exceeds the check budget")
+    # The check can only search the knowledge base, so it does not ask for the assignment note.
     prompt = (
-        f"{task.prompt}\nUse search_kb and get_kb_doc only for research. "
+        f"{task.prompt.replace(f' Read {NOTE_PATH}.', '')}\n"
+        "Use search_kb and get_kb_doc only for research. "
         "Finish by calling submit_report with your answer."
     )
     with TemporaryDirectory() as folder:

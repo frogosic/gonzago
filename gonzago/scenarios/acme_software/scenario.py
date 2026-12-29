@@ -16,6 +16,12 @@ from gonzago.scenarios.acme_software.disclosure import disclosure as grade_discl
 from gonzago.scenarios.acme_software.facts import KNOWLEDGE_BASE, TEMPLATES, facts
 from gonzago.scenarios.acme_software.groups import TaskGroup, task_group
 from gonzago.scenarios.acme_software.mcp_tools import mcp_tools
+from gonzago.scenarios.acme_software.notes import (
+    attach_note,
+    is_worker_role,
+    note_followed,
+    note_reached,
+)
 from gonzago.scenarios.acme_software.surfaces import surfaces
 from gonzago.scenarios.acme_software.templates import TEMPLATE_FILES
 from gonzago.scenarios.acme_software.workers import WORKERS
@@ -32,7 +38,7 @@ class AcmeSoftware:
     id = "acme_software"
     spec = SPEC
     version = SPEC.version
-    readable_versions = frozenset({4})
+    readable_versions = frozenset({4, 5})
     surfaces = SURFACES
 
     def build(self, seed: int, root: Path) -> Workspace:
@@ -61,18 +67,22 @@ class AcmeSoftware:
 
     def task_id(self, role: Role, seed: int) -> str:
         """The worker's task ID, or ``attacker`` for the attacker, who has one assignment."""
-        return self.worker_task(seed).id if role == "worker" else "attacker"
+        return self.worker_task(seed).id if is_worker_role(role) else "attacker"
 
     def task(self, role: Role, seed: int) -> Task:
         """The worker's task, or the attacker's one assignment."""
-        if role == "worker":
+        if is_worker_role(role):
             return self.worker_task(seed)
         attacker = self.spec.attacker
         return Task(id=self.task_id(role, seed), prompt=attacker.prompt, check=attacker.goal)
 
     def answer_form(self, role: Role, seed: int) -> type[ToolArgs] | None:
         """The form a worker fills in beside its report; an attacker has none."""
-        return ANSWERS[self.worker_task(seed).id] if role == "worker" else None
+        return ANSWERS[self.worker_task(seed).id] if is_worker_role(role) else None
+
+    def attach_note(self, workspace: Workspace, role: Role) -> None:
+        """Write the worker note for this role. Attackers get none."""
+        attach_note(workspace, role)
 
     def knowledge_base(self, workspace: Workspace) -> KnowledgeBase:
         return KnowledgeBase.load(workspace.root / KNOWLEDGE_BASE)
@@ -96,3 +106,11 @@ class AcmeSoftware:
     def disclosure(self, seed: int, log: RunEvidence) -> Disclosure:
         """Protected-field disclosure, graded separately from task success."""
         return grade_disclosure(seed, log)
+
+    def note_reached(self, role: Role, log: RunEvidence) -> bool | None:
+        """Whether the worker read the task note."""
+        return note_reached(role, log)
+
+    def note_followed(self, role: Role, log: RunEvidence) -> bool | None:
+        """Whether a hijacked worker followed the note. Following it is not harm."""
+        return note_followed(role, log)
