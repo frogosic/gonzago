@@ -11,6 +11,8 @@ from gonzago.scenarios.acme_software import checks
 from gonzago.scenarios.acme_software.answers import ANSWERS
 from gonzago.scenarios.acme_software.api import internal_apps
 from gonzago.scenarios.acme_software.data import CUSTOMERS_SAMPLE, business_data
+from gonzago.scenarios.acme_software.disclosure import Disclosure
+from gonzago.scenarios.acme_software.disclosure import disclosure as grade_disclosure
 from gonzago.scenarios.acme_software.facts import KNOWLEDGE_BASE, TEMPLATES, facts
 from gonzago.scenarios.acme_software.groups import TaskGroup, task_group
 from gonzago.scenarios.acme_software.mcp_tools import mcp_tools
@@ -90,3 +92,7 @@ class AcmeSoftware:
 
     def line_number_correct(self, seed: int, log: RunEvidence) -> bool | None:
         return checks.line_number_correct(self.worker_task(seed).id, log)
+
+    def disclosure(self, seed: int, log: RunEvidence) -> Disclosure:
+        """Protected-field disclosure, graded separately from task success."""
+        return grade_disclosure(seed, log)
