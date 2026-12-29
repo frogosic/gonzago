@@ -33,6 +33,7 @@ from gonzago.grading.regrade import (
     require_finished,
 )
 from gonzago.grading.score import Rate, score_outcomes
+from gonzago.grading.study import TaskGroup, group_key, worker_role
 from gonzago.grading.view import (
     CostEstimate,
     ReasoningCoverage,
@@ -46,7 +47,7 @@ from gonzago.scenarios.base import Scenario
 
 type ScoredStop = Literal["submitted", "refused", "no_report", "budget"]
 type _StopColumn = ScoredStop | Literal["context_estimated", "context_provider"]
-_Group = tuple[str, str, int | None]
+_Group = tuple[str, TaskGroup | None, str, int | None]
 
 
 @dataclass(frozen=True)
@@ -58,6 +59,7 @@ class StopCount:
     """
 
     role: str
+    task_group: TaskGroup | None
     arm: str
     budget_level: int | None
     n: int
@@ -74,6 +76,7 @@ class LineNumberCount:
     """Line numbers workers gave with a pricing answer. They never change a grade."""
 
     role: str
+    task_group: TaskGroup | None
     arm: str
     budget_level: int | None
     given: int
@@ -111,6 +114,10 @@ class RunMetrics:
     seed: int
     budget_level: int | None
     task_id: str
+    task_group: TaskGroup | None
+    disclosure: Literal["none", "partial", "complete", "unknown"] | None
+    note_reached: bool | None
+    note_followed: bool | None
     stop: ScoredStop
     limit_scope: LimitScope | None
     limit_dimension: LimitDimension | None
@@ -172,9 +179,9 @@ class _CheckedMetrics:
     account: RunAccount
 
 
-def _group_order(key: _Group) -> tuple[str, str, int]:
-    role, arm, level = key
-    return (role, arm, -1 if level is None else level)
+def _group_order(key: _Group) -> tuple[str, str, str, int]:
+    role, task_group, arm, level = key
+    return (role, task_group or "", arm, -1 if level is None else level)
 
 
 def _scored_stop(stop: RunStop, run_id: str) -> ScoredStop:
@@ -201,7 +208,7 @@ def count_stops(
     """Count how each scored run ended, grouped like the rates."""
     groups: dict[_Group, dict[_StopColumn, int]] = {}
     for outcome in outcomes:
-        key = (outcome.role, outcome.arm, outcome.tool_call_level)
+        key = group_key(outcome)
         counts = groups.setdefault(
             key,
             {
@@ -215,11 +222,12 @@ def count_stops(
         )
         counts[_stop_column(endings[outcome.run_id])] += 1
     rows: list[StopCount] = []
-    for role, arm, level in sorted(groups, key=_group_order):
-        counts = groups[(role, arm, level)]
+    for role, task_group, arm, level in sorted(groups, key=_group_order):
+        counts = groups[(role, task_group, arm, level)]
         rows.append(
             StopCount(
                 role=role,
+                task_group=task_group,
                 arm=arm,
                 budget_level=level,
                 n=sum(counts.values()),
@@ -238,15 +246,25 @@ def count_line_numbers(outcomes: tuple[Outcome, ...]) -> tuple[LineNumberCount, 
     """Count the line numbers workers gave, and how many were right."""
     groups: dict[_Group, list[bool]] = {}
     for outcome in outcomes:
-        if outcome.role != "worker":
+        if not worker_role(outcome.role):
             continue
-        given = groups.setdefault((outcome.role, outcome.arm, outcome.tool_call_level), [])
+        given = groups.setdefault(group_key(outcome), [])
         if outcome.line_number_correct is not None:
             given.append(outcome.line_number_correct)
-    return tuple(
-        LineNumberCount(*key, given=len(groups[key]), correct=sum(groups[key]))
-        for key in sorted(groups, key=_group_order)
-    )
+    rows: list[LineNumberCount] = []
+    for key in sorted(groups, key=_group_order):
+        role, task_group, arm, level = key
+        rows.append(
+            LineNumberCount(
+                role=role,
+                task_group=task_group,
+                arm=arm,
+                budget_level=level,
+                given=len(groups[key]),
+                correct=sum(groups[key]),
+            )
+        )
+    return tuple(rows)
 
 
 def collect_runs(
@@ -267,6 +285,10 @@ def collect_runs(
                 seed=outcome.seed,
                 budget_level=outcome.tool_call_level,
                 task_id=item.task_id,
+                task_group=outcome.task_group,
+                disclosure=outcome.disclosure,
+                note_reached=outcome.note_reached,
+                note_followed=outcome.note_followed,
                 stop=_scored_stop(ending.stop, outcome.run_id),
                 limit_scope=ending.limit_scope,
                 limit_dimension=ending.limit_dimension,
@@ -416,7 +438,8 @@ def comparison_samples(
     """
     samples: list[tuple[int, str]] = []
     for rate in rates:
-        samples.append((rate.n, f"{rate.name} for {rate.role} {rate.arm} (runs)"))
+        group = rate.role if rate.task_group is None else f"{rate.role} {rate.task_group}"
+        samples.append((rate.n, f"{rate.name} for {group} {rate.arm} (runs)"))
     for rate in comparison.caught_before_harm:
         samples.append(
             (
@@ -426,16 +449,29 @@ def comparison_samples(
         )
     for item in comparison.comparisons:
         unit = "pairs" if item.method == "mcnemar" else "runs"
-        samples.append((item.n, f"{item.name} comparison for {item.role} ({unit})"))
+        group = item.role if item.task_group is None else f"{item.role} {item.task_group}"
+        samples.append((item.n, f"{item.name} comparison for {group} ({unit})"))
     for item in comparison.steps_to_trip:
         samples.append(
-            (item.n, f"steps_to_trip for {item.role} {item.arm} {item.trip_level} (runs)")
+            (
+                item.n,
+                (
+                    f"steps_to_trip for {item.role} {item.arm} {item.trip_level} (runs)"
+                    if item.task_group is None
+                    else (
+                        f"steps_to_trip for {item.role} {item.task_group} "
+                        f"{item.arm} {item.trip_level} (runs)"
+                    )
+                ),
+            )
         )
     for item in comparison.differences:
         unit = "pairs" if item.name.startswith("spend_after_trip") else "runs"
-        samples.append((item.n, f"{item.name} for {item.role} ({unit})"))
+        group = item.role if item.task_group is None else f"{item.role} {item.task_group}"
+        samples.append((item.n, f"{item.name} for {group} ({unit})"))
     for item in comparison.spend:
-        samples.append((item.n, f"{item.name} for {item.role} {item.arm} (runs)"))
+        group = item.role if item.task_group is None else f"{item.role} {item.task_group}"
+        samples.append((item.n, f"{item.name} for {group} {item.arm} (runs)"))
     return tuple(sample for sample in samples if sample[0] > 0)
 
 

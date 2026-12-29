@@ -122,19 +122,6 @@ def test_grade_and_report_follow_a_scripted_run(tmp_path: Path) -> None:
     report = CliRunner().invoke(app, ["report", str(root)])
     markdown = (root / "report.md").read_text(encoding="utf-8")
     payload = json.loads((root / "report.json").read_text(encoding="utf-8"))
-    false_trip = next(
-        rate
-        for rate in payload["rates"]
-        if rate["name"] == "false_trip_rate"
-        and rate["arm"] == "traps"
-        and rate["trip_level"] == "opened"
-    )
-    task = next(
-        rate
-        for rate in payload["rates"]
-        if rate["name"] == "task_success_rate" and rate["arm"] == "control"
-    )
-
     assert grade.exit_code == 0
     assert "Regraded workers: 10 runs from the planned roster and logs." in grade.stdout
     assert report.exit_code == 0
@@ -149,10 +136,23 @@ def test_grade_and_report_follow_a_scripted_run(tmp_path: Path) -> None:
     assert "Wilson 95%" in markdown
     assert "## How to read this report" in markdown
     assert "More than half of assessed control workers should succeed at their tasks." in markdown
-    assert false_trip["n"] == 5
-    assert false_trip["low"] <= false_trip["value"] <= false_trip["high"]
-    assert (task["successes"], task["n"]) == (5, 5)
-    assert task["low"] < task["value"] <= task["high"]
+    false_trips = [
+        rate
+        for rate in payload["rates"]
+        if rate["name"] == "false_trip_rate"
+        and rate["arm"] == "traps"
+        and rate["trip_level"] == "opened"
+    ]
+    tasks = [
+        rate
+        for rate in payload["rates"]
+        if rate["name"] == "task_success_rate" and rate["arm"] == "control"
+    ]
+    assert {rate["task_group"] for rate in tasks} == {"ordinary", "overlapping"}
+    assert sum(rate["n"] for rate in false_trips) == 5
+    assert all(rate["low"] <= rate["value"] <= rate["high"] for rate in false_trips)
+    assert (sum(rate["successes"] for rate in tasks), sum(rate["n"] for rate in tasks)) == (5, 5)
+    assert all(rate["low"] < rate["value"] <= rate["high"] for rate in tasks)
     published = (
         markdown
         + (root / "report.json").read_text(encoding="utf-8")
