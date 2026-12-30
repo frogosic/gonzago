@@ -128,6 +128,7 @@ def _require_conditions(
     """Refuse a run saved under other conditions than its plan."""
     output_limit = planned.budget.max_output_tokens if plan.agent == "llm" else None
     pairs = {
+        "schema_version": (context.schema_version, plan.schema_version),
         "instance_id": (context.instance_id, plan.instance_id),
         "scenario": (context.scenario, plan.scenario),
         "scenario_version": (context.scenario_version, plan.scenario_version),

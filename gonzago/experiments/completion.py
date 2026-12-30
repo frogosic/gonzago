@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from gonzago.events.index import EventIndex
-from gonzago.events.schema import SCHEMA_VERSION, InstanceId, Sha256Hex
+from gonzago.events.schema import InstanceId, Sha256Hex
 from gonzago.events.store import digest
 from gonzago.experiments.record import ExperimentPlan
 
@@ -68,7 +68,7 @@ def save_completion(directory: Path, plan: ExperimentPlan, index: EventIndex) ->
     if path.exists():
         raise ValueError(f"experiment {plan.experiment_id} already records its completion")
     record = CompletionRecord(
-        schema_version=SCHEMA_VERSION,
+        schema_version=plan.schema_version,
         instance_id=plan.instance_id,
         plan=_file_digest(directory / "plan.json"),
         pricing=_file_digest(directory / "pricing.json"),
@@ -121,7 +121,11 @@ def require_sealed(
     path = directory / COMPLETION_FILE
     sealed = {run.run_id: run for run in record.runs}
     roster = [run.run_id for run in plan.runs]
-    if record.instance_id != plan.instance_id or [run.run_id for run in record.runs] != roster:
+    if (
+        record.schema_version != plan.schema_version
+        or record.instance_id != plan.instance_id
+        or [run.run_id for run in record.runs] != roster
+    ):
         raise ValueError(f"{path}: the completion record does not match the plan")
     run = sealed[run_id]
     changed = [

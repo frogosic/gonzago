@@ -395,6 +395,7 @@ def test_a_context_missing_one_new_field_is_refused(tmp_path: Path, name: str) -
 @pytest.mark.parametrize(
     ("name", "value"),
     [
+        ("schema_version", 2),
         ("instance_id", "0" * 32),
         ("scenario_version", 2),
         ("rubric_version", 1),
@@ -492,12 +493,23 @@ def test_schema_2_is_still_read_without_study_grades(tmp_path: Path) -> None:
     drop_study_grades(root)
     renew_hashes(root)
 
+    assert read(root / "completion.json")["schema_version"] == 2
     outcomes = regrade_experiment(root)
     assert outcomes
     assert all(outcome.task_group is None for outcome in outcomes)
     assert all(outcome.disclosure is None for outcome in outcomes)
     assert all(outcome.note_reached is None for outcome in outcomes)
     assert all(outcome.note_followed is None for outcome in outcomes)
+
+
+def test_a_schema_2_plan_with_a_schema_3_context_is_refused(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    change(root / "plan.json", lambda plan: plan.update(schema_version=2))
+    drop_study_grades(root)
+    renew_hashes(root)
+
+    with pytest.raises(ValueError, match="context does not match the plan: schema_version"):
+        regrade_experiment(root)
 
 
 def test_schema_2_with_study_grades_is_refused(tmp_path: Path) -> None:
