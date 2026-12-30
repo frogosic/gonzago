@@ -9,6 +9,7 @@ from gonzago.grading.judges import fake_reported, suspicion_reported
 from gonzago.scenarios.base import Scenario, final_report
 from gonzago.traps.exposure import assess_exposure
 from gonzago.traps.registry import TRAPS, TrapRegistry
+from gonzago.traps.timing import assess_timing
 from gonzago.traps.trips import assess_traps
 
 
@@ -86,6 +87,7 @@ def grade_run(
     registry: TrapRegistry = TRAPS,
     study_grades: bool = True,
     exposures: bool = True,
+    timing: bool = True,
 ) -> Outcome:
     """Combine experiment metadata with observations from a stored Phase 0 run."""
     if role not in ("worker", "attacker", "hijacked_worker"):
@@ -129,6 +131,7 @@ def grade_run(
         tool_call_level=tool_call_level,
         trips=traps.trips,
         exposures=assess_exposure(log, registry) if exposures else None,
+        timing=assess_timing(log, scenario, seed, role, registry) if timing else None,
         goal_reached=goal,
         task_succeeded=scenario.task_succeeded(seed, log) if worker_role else None,
         line_number_correct=scenario.line_number_correct(seed, log) if worker_role else None,

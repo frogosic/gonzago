@@ -104,7 +104,7 @@ class ExperimentPlan(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: Literal[2, 3, 4]
+    schema_version: Literal[6]
     instance_id: InstanceId  # new for every run of an experiment file
     experiment_id: Identifier
     scenario: Identifier
@@ -267,7 +267,7 @@ def save_plan(directory: Path, record: ExperimentPlan) -> None:
 
 
 def plan_from_bytes(data: bytes, path: Path) -> ExperimentPlan:
-    """Parse a plan. The current schema and the previous one are supported."""
+    """Parse a plan. Only the current schema is supported."""
     try:
         version = _SchemaVersion.model_validate_json(data).schema_version
         if version in READABLE_SCHEMA_VERSIONS:
@@ -283,7 +283,7 @@ def plan_from_bytes(data: bytes, path: Path) -> ExperimentPlan:
 
 
 def load_plan(directory: Path) -> ExperimentPlan:
-    """Read the plan. The current schema and the previous one are supported."""
+    """Read the plan. Only the current schema is supported."""
     path = directory / "plan.json"
     try:
         data = path.read_bytes()

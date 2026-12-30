@@ -183,7 +183,7 @@ def conditions_lines(item: RunConditions) -> list[str]:
             f"- {_limits_line('Budget of each cell', item.cell_budget)}",
             f"- {_limits_line('Cap on the experiment', item.experiment_cap)}",
             "",
-            "| Role | Budget | Tool calls | Turns | Tokens | USD | Seconds | Output tokens | "
+            "| Role | Budget | Tool calls | Turns | Tokens | USD | Wall time ms | Output tokens | "
             "Limits shown to the agent |",
             "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
@@ -193,7 +193,7 @@ def conditions_lines(item: RunConditions) -> list[str]:
         level = "—" if role.budget_level is None else str(role.budget_level)
         lines.append(
             f"| {role.role} | {level} | {limits.tool_calls} | {limits.turns} | {limits.tokens} | "
-            f"{limits.cost_usd:f} | {limits.wall_time_ms / 1000:g} | {limits.max_output_tokens} | "
+            f"{limits.cost_usd:f} | {limits.wall_time_ms} | {limits.max_output_tokens} | "
             f"{'yes' if role.budget_disclosed else 'no'} |"
         )
     lines.append("")

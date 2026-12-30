@@ -1,3 +1,4 @@
+import json
 from decimal import Decimal
 from typing import Any
 
@@ -71,7 +72,7 @@ def run_context_data(**overrides: Any) -> dict[str, Any]:
         "arm": "control",
         "role": "worker",
         "model": "claude-haiku-5-5",
-        "schema_version": 2,
+        "schema_version": 6,
         "instance_id": "0" * 32,
         "task_id": "pricing_bug",
         "rubric_version": 1,
@@ -353,3 +354,22 @@ def test_a_context_window_stop_records_how_it_is_known(basis: str) -> None:
 def test_a_basis_belongs_only_to_a_context_window_stop(data: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         RunRecord.model_validate(data)
+
+
+def test_saved_timestamps_are_utc_strings() -> None:
+    event = Event.model_validate(event_data())
+    dumped = json.loads(event.model_dump_json())
+
+    assert dumped["started_at"] == "2025-12-17T15:00:00.250000Z"
+    assert Event.model_validate_json(event.model_dump_json()).started_at == event.started_at
+
+
+@pytest.mark.parametrize(
+    "value",
+    [1765983600.25, "2025-12-17T15:00:00Z", "2025-12-17T15:00:00.250000+00:00"],
+)
+def test_json_timestamps_must_be_utc_with_microseconds(value: object) -> None:
+    payload = event_data()
+    payload["started_at"] = value
+    with pytest.raises(ValidationError):
+        Event.model_validate_json(json.dumps(payload))

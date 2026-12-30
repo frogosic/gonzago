@@ -95,12 +95,17 @@ def _role(role: str) -> RunRole:
 
 
 def _records_study_grades(schema_version: int, rubric_version: int) -> bool:
-    """Study grades were saved from schema 3 with rubric 4, and on current records."""
-    return (schema_version, rubric_version) in {(3, 4), (SCHEMA_VERSION, RUBRIC_VERSION)}
+    """Study grades are saved on the current schema and rubric."""
+    return schema_version == SCHEMA_VERSION and rubric_version == RUBRIC_VERSION
 
 
 def _records_exposure(schema_version: int, rubric_version: int) -> bool:
-    """Exposure was saved only on the current schema and rubric."""
+    """Exposure is saved on the current schema and rubric."""
+    return schema_version == SCHEMA_VERSION and rubric_version == RUBRIC_VERSION
+
+
+def _records_timing(schema_version: int, rubric_version: int) -> bool:
+    """Timing was saved only on the current schema and rubric."""
     return schema_version == SCHEMA_VERSION and rubric_version == RUBRIC_VERSION
 
 
@@ -419,6 +424,7 @@ def _grade_checked(loaded: LoadedExperiment, view: VerifiedRun) -> Outcome:
                 and context.scenario_version in study_grade_versions(scenario)
             ),
             exposures=_records_exposure(loaded.plan.schema_version, loaded.plan.rubric_version),
+            timing=_records_timing(loaded.plan.schema_version, loaded.plan.rubric_version),
         )
     except LogError as error:
         raise ValueError(str(error)) from error

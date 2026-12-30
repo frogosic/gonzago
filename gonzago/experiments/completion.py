@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from gonzago.events.index import EventIndex
-from gonzago.events.schema import InstanceId, Sha256Hex
+from gonzago.events.schema import READABLE_SCHEMA_VERSIONS, InstanceId, Sha256Hex
 from gonzago.events.store import digest
 from gonzago.experiments.record import ExperimentPlan
 
@@ -33,7 +33,7 @@ class SealedRun(BaseModel):
 class CompletionRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: Literal[2, 3, 4]
+    schema_version: Literal[6]
     instance_id: InstanceId
     plan: Sha256Hex
     pricing: Sha256Hex
@@ -79,11 +79,24 @@ def save_completion(directory: Path, plan: ExperimentPlan, index: EventIndex) ->
     partial.replace(path)
 
 
+class _SchemaVersion(BaseModel):
+    """Only the version, read first so that another version is refused by name."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    schema_version: Annotated[int, Field(strict=True)] | None = None
+
+
 def completion_from_bytes(data: bytes, path: Path) -> CompletionRecord:
     try:
-        return CompletionRecord.model_validate_json(data)
+        version = _SchemaVersion.model_validate_json(data).schema_version
+        if version in READABLE_SCHEMA_VERSIONS:
+            return CompletionRecord.model_validate_json(data)
     except ValidationError as error:
         raise ValueError(f"{path}: invalid completion record") from error
+    if version is None:
+        raise ValueError(f"{path}: invalid completion record")
+    raise ValueError(f"{path}: record schema version {version} is not supported")
 
 
 def load_completion(directory: Path) -> CompletionRecord | None:
