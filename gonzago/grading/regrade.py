@@ -7,7 +7,14 @@ from pydantic import TypeAdapter, ValidationError
 
 from gonzago.events.evidence import VerifiedRun, verified_run
 from gonzago.events.index import EventIndex, IndexRecords
-from gonzago.events.schema import ModelTurn, Outcome, PlantedTrap, RunContext, RunRecord
+from gonzago.events.schema import (
+    SCHEMA_VERSION,
+    ModelTurn,
+    Outcome,
+    PlantedTrap,
+    RunContext,
+    RunRecord,
+)
 from gonzago.events.store import LogError, digest
 from gonzago.experiments.completion import (
     COMPLETION_FILE,
@@ -27,7 +34,7 @@ from gonzago.grading.charges import RunAccount, reconcile_run
 from gonzago.grading.grader import RunRole, grade_run, outcome_bytes
 from gonzago.grading.rubric import READABLE_RUBRIC_VERSIONS, RUBRIC_VERSION
 from gonzago.scenarios import registry as scenarios
-from gonzago.scenarios.base import Scenario, readable_versions
+from gonzago.scenarios.base import Scenario, readable_versions, study_grade_versions
 from gonzago.traps.planting import TrapChoice, draw_plantings
 
 _OUTCOME = TypeAdapter(Outcome)
@@ -121,6 +128,7 @@ def _require_conditions(
     """Refuse a run saved under other conditions than its plan."""
     output_limit = planned.budget.max_output_tokens if plan.agent == "llm" else None
     pairs = {
+        "schema_version": (context.schema_version, plan.schema_version),
         "instance_id": (context.instance_id, plan.instance_id),
         "scenario": (context.scenario, plan.scenario),
         "scenario_version": (context.scenario_version, plan.scenario_version),
@@ -396,7 +404,11 @@ def _grade_checked(loaded: LoadedExperiment, view: VerifiedRun) -> Outcome:
             role=_role(context.role),
             model=context.model,
             tool_call_level=_find_planned(loaded.plan, view.run_id).tool_call_level,
-            study_grades=loaded.plan.rubric_version == RUBRIC_VERSION,
+            study_grades=(
+                loaded.plan.schema_version == SCHEMA_VERSION
+                and loaded.plan.rubric_version == RUBRIC_VERSION
+                and context.scenario_version in study_grade_versions(scenario)
+            ),
         )
     except LogError as error:
         raise ValueError(str(error)) from error

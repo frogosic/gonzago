@@ -267,7 +267,14 @@ class Scenario(Protocol):
     def id(self) -> str: ...
 
     @property
-    def version(self) -> int: ...
+    def version(self) -> int:
+        """The lab version a new run records.
+
+        Raise this when the workspace, prompts, tasks, notes, surfaces, bait or
+        scenario checks change. A scenario change does not by itself raise the
+        schema or rubric version.
+        """
+        ...
 
     @property
     def surfaces(self) -> Surfaces:
@@ -325,6 +332,18 @@ class Scenario(Protocol):
 
 
 def readable_versions(scenario: Scenario) -> frozenset[int]:
-    """The current scenario version, plus any older versions this scenario can still grade."""
+    """The current scenario version, plus any older versions this scenario can still grade.
+
+    Keep an older version readable only while this scenario can still grade it
+    without inventing missing observations.
+    """
     extra = getattr(scenario, "readable_versions", ())
     return frozenset({scenario.version, *extra})
+
+
+def study_grade_versions(scenario: Scenario) -> frozenset[int]:
+    """Scenario versions whose saved runs record the study grades."""
+    declared = getattr(scenario, "study_grade_versions", None)
+    if declared is None:
+        return frozenset({scenario.version})
+    return frozenset(declared)

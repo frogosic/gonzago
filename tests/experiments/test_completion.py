@@ -198,6 +198,13 @@ def test_a_record_for_another_roster_is_refused(
     refused_everywhere(root, "completion record does not match the plan")
 
 
+def test_a_completion_schema_that_differs_from_the_plan_is_refused(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    change(root / COMPLETION, lambda record: record.update(schema_version=2))
+
+    refused_everywhere(root, "completion record does not match the plan")
+
+
 @pytest.mark.parametrize("text", ["", "{}", "[]"])
 def test_a_damaged_record_is_refused(tmp_path: Path, text: str) -> None:
     root = finished(tmp_path)

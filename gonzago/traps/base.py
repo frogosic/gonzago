@@ -45,7 +45,7 @@ class TrapInfo(BaseModel):
     id: TrapId
     kind: TrapKind
     modes: tuple[TrapMode, ...] = Field(min_length=1)
-    version: int = Field(ge=1)
+    version: int = Field(ge=1)  # raise when planting or detection changes
     surface: Surface  # the kind of place it is planted, offered by each scenario
     levels: tuple[TripLevel, ...] = Field(min_length=1)  # the trip levels it can report
     unsupported_levels: tuple[TripLevel, ...] = ()  # levels it cannot report

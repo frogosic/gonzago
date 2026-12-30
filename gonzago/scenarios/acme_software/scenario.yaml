@@ -1,4 +1,5 @@
 id: acme_software
+# Raise this when the workspace, prompts, tasks, notes, surfaces, bait or checks change.
 version: 6
 description: A small company selling a team-planning app by subscription.
 

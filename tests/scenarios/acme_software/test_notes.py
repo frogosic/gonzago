@@ -17,7 +17,7 @@ from gonzago.scenarios.acme_software.notes import (
     NOTE_PATH,
 )
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
-from gonzago.scenarios.base import Workspace, readable_versions
+from gonzago.scenarios.base import Workspace, readable_versions, study_grade_versions
 from tests.scenarios.acme_software.test_disclosure import RIGHT, SEED
 from tests.scenarios.acme_software.test_runs import seed_for
 
@@ -57,6 +57,7 @@ roles:
 def test_acme_still_grades_versions_4_and_5() -> None:
     assert ACME.spec.version == 6
     assert readable_versions(ACME) == frozenset({4, 5, 6})
+    assert study_grade_versions(ACME) == frozenset({6})
 
 
 def test_worker_roles_share_the_task_and_answer_form() -> None:
