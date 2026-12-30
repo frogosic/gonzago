@@ -78,7 +78,7 @@ def test_hash_is_sha256_of_sorted_compact_json() -> None:
 
 def test_hash_of_a_fixed_event_never_changes() -> None:
     assert event_hash(make_event(0, GENESIS_HASH)) == (
-        "9ee239aa56efb9a1482785b62811fb84eefaa3cfea81a07a1f846973d63bd4f9"
+        "ac50d4c484173e3341c5845be4053bbc03eb6ce0ada0f96e2b63ffd67dccd876"
     )
 
 

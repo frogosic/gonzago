@@ -114,6 +114,7 @@ def test_a_scripted_run_view_shows_steps_grade_and_unconfigured_compute(tmp_path
     cost = experiment_cost(root)
 
     assert "Step 0  read_file" in view
+    assert "2026-12-01T00:00:00." in view
     assert "Grade: task passed" in view
     assert "Grade: goal not reached" not in view
     assert "Estimates based on the experiment's saved rates, not provider invoices." in view

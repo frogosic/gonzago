@@ -12,8 +12,8 @@ from gonzago.events.schema import ModelTurn
 from gonzago.experiments.load import LoadedExperiment, load_experiment
 from gonzago.experiments.record import PlannedRunRecord
 from gonzago.grading.charges import RunAccount, reconcile_ending, reconcile_run
-from tests.compatibility.build import RECORDS
-from tests.compatibility.test_records import MODEL_RUNS
+from tests.replay.build import RECORDS
+from tests.replay.test_records import MODEL_RUNS
 
 TIMEOUT = "model-traps-worker-2"
 WORKER = "model-control-worker-1"

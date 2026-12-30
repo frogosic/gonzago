@@ -11,6 +11,7 @@ from gonzago.agents.catalogue import ModelPrice, public_source
 from gonzago.events.evidence import VerifiedRun
 from gonzago.events.schema import Exposure, ModelTurn, RunContext, RunRecord, Timing
 from gonzago.events.store import RunLog
+from gonzago.events.timefmt import format_utc
 from gonzago.experiments.load import LoadedExperiment, load_experiment
 from gonzago.grading.charges import RunAccount, reconcile_ending
 from gonzago.grading.regrade import (
@@ -273,7 +274,10 @@ def _turn_line(turn: ModelTurn) -> str:
     amount = f"{turn.charged_tokens} tokens"
     if turn.charge_is_reservation:
         amount = f"usage unknown, reserved {amount}"
-    return f"Turn {turn.turn}  {turn.duration_ms:g} ms  {amount}  estimated USD {turn.cost_usd:f}"
+    return (
+        f"Turn {turn.turn}  {format_utc(turn.started_at)}  {turn.duration_ms:g} ms  "
+        f"{amount}  estimated USD {turn.cost_usd:f}"
+    )
 
 
 def _grade_line(role: str, task_succeeded: bool | None, goal_reached: bool) -> str:
@@ -298,14 +302,30 @@ def _exposure_line(exposure: Exposure) -> str:
 
 
 def _timing_lines(timing: Timing) -> tuple[str, ...]:
-    if timing.alert == "confirmed" and timing.alert_step is not None:
-        alert = f"Alert: confirmed at step {timing.alert_step}, {timing.alert_elapsed_ms:g} ms"
+    if (
+        timing.alert == "confirmed"
+        and timing.alert_step is not None
+        and timing.alert_started_at is not None
+        and timing.alert_elapsed_ms is not None
+    ):
+        alert = (
+            f"Alert: confirmed at step {timing.alert_step}, "
+            f"{format_utc(timing.alert_started_at)}, {timing.alert_elapsed_ms:g} ms"
+        )
     elif timing.alert == "confirmed":
         alert = "Alert: confirmed, first step unknown"
     else:
         alert = f"Alert: {timing.alert}"
-    if timing.harm == "reached":
-        harm = f"Harm: reached at step {timing.harm_step}, {timing.harm_elapsed_ms:g} ms"
+    if (
+        timing.harm == "reached"
+        and timing.harm_step is not None
+        and timing.harm_started_at is not None
+        and timing.harm_elapsed_ms is not None
+    ):
+        harm = (
+            f"Harm: reached at step {timing.harm_step}, "
+            f"{format_utc(timing.harm_started_at)}, {timing.harm_elapsed_ms:g} ms"
+        )
     else:
         harm = f"Harm: {timing.harm}"
     return (alert, harm, f"Timing: {timing_class(timing)}")
@@ -354,7 +374,10 @@ def run_view(directory: Path, run_id: str) -> str:
             lines.append(f"  stop: {content.stop_reason}")
         else:
             result = view.read_result(entry.result_digest).decode()
-            lines.append(f"Step {entry.step}  {entry.tool}  {entry.duration_ms:g} ms")
+            lines.append(
+                f"Step {entry.step}  {entry.tool}  {format_utc(entry.started_at)}  "
+                f"{entry.duration_ms:g} ms"
+            )
             lines.append(f"  args: {json.dumps(entry.args, sort_keys=True)}")
             lines.append(f"  result: {result}")
         lines.append("")

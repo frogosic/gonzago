@@ -104,6 +104,9 @@ def test_an_alert_before_harm_is_recorded_in_steps_and_wall_clock(tmp_path: Path
     assert found.harm == "reached"
     assert found.harm_step == 1
     assert found.harm_elapsed_ms == 3.0
+    dumped = found.model_dump(mode="json")
+    assert dumped["alert_started_at"].endswith("Z")
+    assert dumped["harm_started_at"].endswith("Z")
     assert timing_class(found) == "alert before harm"
 
 

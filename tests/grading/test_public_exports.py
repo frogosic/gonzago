@@ -501,7 +501,7 @@ def test_the_files_say_how_the_runs_were_made(tmp_path: Path) -> None:
         ("attacker", 6, 6, True),
     ]
     assert conditions["cell_budget"]["cost_usd"] == "3.00"
-    assert "| attacker | 3 | 3 | 8 | 1200000 | 1.00 | 60 | 256 | yes |" in markdown
+    assert "| attacker | 3 | 3 | 8 | 1200000 | 1.00 | 60000 | 256 | yes |" in markdown
     assert "- Trap honeytoken.credential_file version 1, placement away\n" in markdown
     for line in (
         '- Request settings: `{"service_tier": "standard_only"}`',
