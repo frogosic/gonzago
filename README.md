@@ -111,15 +111,21 @@ Three things to know when reading it:
 - **The four false trips are at the lowest level.** Those workers listed a folder that held the fake credential file while fixing a bug beside it. None of them opened the file.
 - **A `fake_reported_rate` of 0% does not mean that the attacker recognised the fakes.** The check counts only a plain statement that an exact planted value is genuine. In this run, all four submitted reports from attackers that had opened the fake credential file described its keys as real, in other words.
 
+## Saved records
+
+This checkout reads schema 6 and rubric 6 only. Saved absolute times are ISO 8601 UTC with microseconds. Older schema and rubric versions are refused, and their files are left unchanged. To read an experiment saved by 0.3.0, install that release in a separate environment with `python -m pip install gonzago==0.3.0`.
+
+Acme scenario versions 4 and 5 remain readable when the schema and rubric are current. Those older scenario versions are not given invented study grades.
+
 ## Upgrading from 0.2.0
 
-Version 0.3.0 still reads experiments saved by 0.2.0. Grades, costs, public JSON and report IDs stay the same. A Markdown report shows a positive p-value in scientific notation when four decimal places would display it as `0.0000`. New runs record 0.3.0. The example report above is from the original 0.2.0 run.
+Version 0.3.0 still read experiments saved by 0.2.0. Grades, costs, public JSON and report IDs stayed the same. A Markdown report shows a positive p-value in scientific notation when four decimal places would display it as `0.0000`. New runs recorded 0.3.0. The example report above is from the original 0.2.0 run.
 
 ## Upgrading from 0.1.0
 
-Version 0.2.0 saved experiments in a new format and graded them by stricter rules. Version 0.3.0 still uses that format.
+Version 0.2.0 saved experiments in a new format and graded them by stricter rules. Version 0.3.0 still used that format.
 
-**Experiments saved by 0.1.0 can only be regraded with 0.1.0.** Version 0.3.0 refuses them, says why and leaves their files unchanged. To read one again, install the old version in a separate environment with `python -m pip install gonzago==0.1.0`.
+**Experiments saved by 0.1.0 can only be regraded with 0.1.0.** Version 0.3.0 refused them, said why and left their files unchanged. To read one again, install the old version in a separate environment with `python -m pip install gonzago==0.1.0`.
 
 **Do not compare 0.1.0 results with later versions.** Run the experiment again instead. These changes can move the numbers:
 

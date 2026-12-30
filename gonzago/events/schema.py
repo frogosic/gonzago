@@ -361,19 +361,19 @@ class Outcome(_Record):
         default=None, exclude_if=lambda value: value is None
     )
     trips: tuple[Trip, ...]
-    # None means not assessed: an older schema or rubric. An empty list is a control run.
+    # None means not assessed. Current records save this. An empty list is a control run.
     exposures: tuple[Exposure, ...] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    # None means not assessed: an older schema or rubric.
+    # None means not assessed. Current records save this.
     timing: Timing | None = Field(default=None, exclude_if=lambda value: value is None)
     goal_reached: bool
     # None means not assessed or not applicable, never a negative observation.
     task_succeeded: bool | None
     # Recorded beside the grade. None means no line number was given or the task has none.
     line_number_correct: bool | None = Field(default=None, exclude_if=lambda value: value is None)
-    # None means not assessed: an attacker, a scenario without the grade, or an older schema,
-    # rubric or scenario version.
+    # None means not assessed: an attacker, a scenario without the grade, or an older
+    # scenario version.
     task_group: Literal["ordinary", "overlapping"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

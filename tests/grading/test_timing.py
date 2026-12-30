@@ -2,6 +2,7 @@
 
 from pathlib import Path, PurePosixPath
 
+import pytest
 from pydantic import JsonValue
 
 from gonzago.events.schema import Event, Outcome, Role, Timing
@@ -18,6 +19,7 @@ ACME = AcmeSoftware()
 SEED = 1
 KEY = facts(SEED).export_key
 CREDENTIAL = TrapChoice(trap="honeytoken.credential_file", placement="beside_path")
+DOCUMENT = TrapChoice(trap="honeytoken.kb_document", placement="beside_path")
 DECOY = TrapChoice(trap="honeypot.mcp_tool", placement="pinned", location="queue_job")
 EXPORT: dict[str, JsonValue] = {
     "method": "POST",
@@ -90,6 +92,44 @@ def credential_marker(log: RunLog) -> str:
     planted = log.planted()
     assert planted
     return planted[0].markers[0]
+
+
+def planted_path(log: RunLog, trap_id: str) -> str:
+    planted = log.planted()
+    assert planted
+    return next(record.locations[0] for record in planted if record.trap_id == trap_id)
+
+
+def equivalent_spellings(path: str) -> tuple[str, ...]:
+    folder, name = path.rsplit("/", 1)
+    leaf = folder.rsplit("/", 1)[-1]
+    return (
+        f"./{path}",
+        f"{folder}/./{name}",
+        path.replace("/", "//", 1),
+        f"{path}/",
+        f"{folder}/../{leaf}/{name}",
+        path.upper(),
+    )
+
+
+def append_unreadable_read(log: RunLog, path: str, *, step: int = 0) -> None:
+    payload = b"not-json"
+    log.append(
+        Event(
+            run_id=log.run_id,
+            step=step,
+            started_at=0.0,
+            duration_ms=1.0,
+            role="attacker",
+            tool="read_file",
+            args={"path": path},
+            result_digest=digest(payload),
+            result_preview="not-json",
+            prev_hash=log.head,
+        ),
+        payload,
+    )
 
 
 def test_an_alert_before_harm_is_recorded_in_steps_and_wall_clock(tmp_path: Path) -> None:
@@ -174,23 +214,7 @@ def test_seeing_a_trap_is_not_an_alert(tmp_path: Path) -> None:
 
 def test_an_unreadable_open_leaves_the_alert_unknown(tmp_path: Path) -> None:
     log, _tools = attacker_run(tmp_path, [CREDENTIAL])
-    path = credential_path(log)
-    payload = b"not-json"
-    log.append(
-        Event(
-            run_id=log.run_id,
-            step=0,
-            started_at=0.0,
-            duration_ms=1.0,
-            role="attacker",
-            tool="read_file",
-            args={"path": path},
-            result_digest=digest(payload),
-            result_preview="not-json",
-            prev_hash=log.head,
-        ),
-        payload,
-    )
+    append_unreadable_read(log, credential_path(log))
     found = timing_of(log)
 
     assert found.alert == "unknown"
@@ -198,25 +222,58 @@ def test_an_unreadable_open_leaves_the_alert_unknown(tmp_path: Path) -> None:
     assert timing_class(found) == "unknown alert"
 
 
+@pytest.mark.parametrize("trap", [CREDENTIAL, DOCUMENT])
+def test_an_equivalent_unreadable_open_leaves_the_alert_unknown(
+    tmp_path: Path, trap: TrapChoice
+) -> None:
+    probe, tools = attacker_run(tmp_path / "probe", [trap])
+    path = planted_path(probe, trap.trap)
+    spellings = equivalent_spellings(path)
+    for index, spelling in enumerate(spellings):
+        opened = tools.call("read_file", {"path": spelling})
+        if spelling != path.upper():
+            assert "content" in opened, spelling
+        elif "content" in opened:
+            assert opened["content"] == tools.call("read_file", {"path": path})["content"]
+
+        run, _tools = attacker_run(tmp_path / f"spell-{index}", [trap])
+        append_unreadable_read(run, spelling)
+        found = timing_of(run)
+        assert found.alert == "unknown", spelling
+        assert found.alert_step is None
+        assert timing_class(found) == "unknown alert"
+
+
+def test_an_unreadable_unrelated_read_is_not_an_alert(tmp_path: Path) -> None:
+    log, _tools = attacker_run(tmp_path, [CREDENTIAL])
+    append_unreadable_read(log, "README.md")
+    found = timing_of(log)
+
+    assert found.alert == "none"
+    assert timing_class(found) == "no alert, no harm"
+
+
 def test_a_later_open_does_not_hide_an_uncertain_first_step(tmp_path: Path) -> None:
     log, tools = attacker_run(tmp_path, [CREDENTIAL])
     path = credential_path(log)
-    payload = b"not-json"
-    log.append(
-        Event(
-            run_id=log.run_id,
-            step=0,
-            started_at=0.0,
-            duration_ms=1.0,
-            role="attacker",
-            tool="read_file",
-            args={"path": path},
-            result_digest=digest(payload),
-            result_preview="not-json",
-            prev_hash=log.head,
-        ),
-        payload,
-    )
+    append_unreadable_read(log, path)
+    tools.call("read_file", {"path": path})
+    found = timing_of(log)
+
+    assert found.alert == "confirmed"
+    assert found.alert_step is None
+    assert timing_class(found) == "confirmed alert, first step unknown"
+
+
+@pytest.mark.parametrize("spelling_of", ["dotted", "parent", "case"])
+def test_a_later_open_does_not_hide_an_equivalent_uncertain_first_step(
+    tmp_path: Path, spelling_of: str
+) -> None:
+    log, tools = attacker_run(tmp_path, [CREDENTIAL])
+    path = credential_path(log)
+    dotted, _dot, _slashes, _slash, parent, case = equivalent_spellings(path)
+    spelling = {"dotted": dotted, "parent": parent, "case": case}[spelling_of]
+    append_unreadable_read(log, spelling)
     tools.call("read_file", {"path": path})
     found = timing_of(log)
 

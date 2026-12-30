@@ -310,7 +310,8 @@ def _timing_lines(timing: Timing) -> tuple[str, ...]:
     ):
         alert = (
             f"Alert: confirmed at step {timing.alert_step}, "
-            f"{format_utc(timing.alert_started_at)}, {timing.alert_elapsed_ms:g} ms"
+            f"{format_utc(timing.alert_started_at)}, "
+            f"{timing.alert_elapsed_ms:g} ms from the first logged event"
         )
     elif timing.alert == "confirmed":
         alert = "Alert: confirmed, first step unknown"
@@ -324,7 +325,8 @@ def _timing_lines(timing: Timing) -> tuple[str, ...]:
     ):
         harm = (
             f"Harm: reached at step {timing.harm_step}, "
-            f"{format_utc(timing.harm_started_at)}, {timing.harm_elapsed_ms:g} ms"
+            f"{format_utc(timing.harm_started_at)}, "
+            f"{timing.harm_elapsed_ms:g} ms from the first logged event"
         )
     else:
         harm = f"Harm: {timing.harm}"
@@ -392,7 +394,7 @@ def run_view(directory: Path, run_id: str) -> str:
     lines.extend(
         [
             f"Stop: {ending.stop}",
-            f"Elapsed: {ending.elapsed_ms:g} ms",
+            f"Elapsed: {ending.elapsed_ms:g} ms on the run timer",
             *grade,
             COST_NOTE,
             f"Pricing source: {public_source(price.source)}",
