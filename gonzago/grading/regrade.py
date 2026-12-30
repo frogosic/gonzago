@@ -7,7 +7,14 @@ from pydantic import TypeAdapter, ValidationError
 
 from gonzago.events.evidence import VerifiedRun, verified_run
 from gonzago.events.index import EventIndex, IndexRecords
-from gonzago.events.schema import ModelTurn, Outcome, PlantedTrap, RunContext, RunRecord
+from gonzago.events.schema import (
+    SCHEMA_VERSION,
+    ModelTurn,
+    Outcome,
+    PlantedTrap,
+    RunContext,
+    RunRecord,
+)
 from gonzago.events.store import LogError, digest
 from gonzago.experiments.completion import (
     COMPLETION_FILE,
@@ -397,7 +404,8 @@ def _grade_checked(loaded: LoadedExperiment, view: VerifiedRun) -> Outcome:
             model=context.model,
             tool_call_level=_find_planned(loaded.plan, view.run_id).tool_call_level,
             study_grades=(
-                loaded.plan.rubric_version == RUBRIC_VERSION
+                loaded.plan.schema_version == SCHEMA_VERSION
+                and loaded.plan.rubric_version == RUBRIC_VERSION
                 and context.scenario_version in study_grade_versions(scenario)
             ),
         )

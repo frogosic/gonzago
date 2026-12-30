@@ -277,8 +277,8 @@ class Outcome(_Record):
     task_succeeded: bool | None
     # Recorded beside the grade. None means no line number was given or the task has none.
     line_number_correct: bool | None = Field(default=None, exclude_if=lambda value: value is None)
-    # None means not assessed: an attacker, a scenario without the grade, or an older rubric
-    # or scenario version.
+    # None means not assessed: an attacker, a scenario without the grade, or an older schema,
+    # rubric or scenario version.
     task_group: Literal["ordinary", "overlapping"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

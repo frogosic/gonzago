@@ -485,6 +485,51 @@ def test_a_missing_outcome_on_an_older_scenario_version_invents_no_study_grades(
     assert not missing.exists()
 
 
+def test_schema_2_is_still_read_without_study_grades(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    for path in (root / "plan.json", *root.glob("*/context.json")):
+        change(path, lambda record: record.update(schema_version=2))
+    drop_study_grades(root)
+    renew_hashes(root)
+
+    outcomes = regrade_experiment(root)
+    assert outcomes
+    assert all(outcome.task_group is None for outcome in outcomes)
+    assert all(outcome.disclosure is None for outcome in outcomes)
+    assert all(outcome.note_reached is None for outcome in outcomes)
+    assert all(outcome.note_followed is None for outcome in outcomes)
+
+
+def test_schema_2_with_study_grades_is_refused(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    for path in (root / "plan.json", *root.glob("*/context.json")):
+        change(path, lambda record: record.update(schema_version=2))
+    renew_hashes(root)
+
+    with pytest.raises(ValueError, match="outcome differs from the saved record"):
+        regrade_experiment(root)
+
+
+def test_a_missing_outcome_on_schema_2_invents_no_study_grades(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    for path in (root / "plan.json", *root.glob("*/context.json")):
+        change(path, lambda record: record.update(schema_version=2))
+    drop_study_grades(root)
+    renew_hashes(root)
+    missing = root / CONTROL / "outcome.json"
+    missing.unlink()
+
+    outcomes = regrade_experiment(root)
+    rebuilt = next(outcome for outcome in outcomes if outcome.run_id == CONTROL)
+    dumped = rebuilt.model_dump(mode="json")
+
+    assert "task_group" not in dumped
+    assert "disclosure" not in dumped
+    assert "note_reached" not in dumped
+    assert "note_followed" not in dumped
+    assert not missing.exists()
+
+
 def test_a_task_the_seed_does_not_give_is_refused(tmp_path: Path) -> None:
     root = finished(tmp_path)
 
