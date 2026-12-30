@@ -61,7 +61,7 @@ def test_the_record_holds_the_hash_of_every_other_record(tmp_path: Path) -> None
     heads = dict(query(root, "SELECT run_id, head FROM heads"))
 
     assert read(root / COMPLETION) == {
-        "schema_version": 4,
+        "schema_version": 5,
         "instance_id": read(root / "plan.json")["instance_id"],
         "plan": sha256(root / "plan.json"),
         "pricing": sha256(root / "pricing.json"),

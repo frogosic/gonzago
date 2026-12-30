@@ -33,7 +33,7 @@ class SealedRun(BaseModel):
 class CompletionRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: Literal[2, 3, 4]
+    schema_version: Literal[2, 3, 4, 5]
     instance_id: InstanceId
     plan: Sha256Hex
     pricing: Sha256Hex

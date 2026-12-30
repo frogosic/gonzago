@@ -21,6 +21,10 @@
     "tokens": 0,
     "cost_usd": 0.0,
     "trips": [],
-    "exposures": []
+    "exposures": [],
+    "timing": {
+      "alert": "none",
+      "harm": "unassessed"
+    }
   }
 }

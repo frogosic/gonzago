@@ -9,7 +9,7 @@ from pathlib import Path
 
 from gonzago.agents.catalogue import ModelPrice, public_source
 from gonzago.events.evidence import VerifiedRun
-from gonzago.events.schema import Exposure, ModelTurn, RunContext, RunRecord
+from gonzago.events.schema import Exposure, ModelTurn, RunContext, RunRecord, Timing
 from gonzago.events.store import RunLog
 from gonzago.experiments.load import LoadedExperiment, load_experiment
 from gonzago.grading.charges import RunAccount, reconcile_ending
@@ -23,6 +23,7 @@ from gonzago.grading.regrade import (
     verified_checked_account,
 )
 from gonzago.grading.study import worker_role
+from gonzago.traps.timing import timing_class
 
 COST_NOTE = "Estimates based on the experiment's saved rates, not provider invoices."
 UNFINISHED_NOTE = "The experiment did not finish, or its completion record is missing."
@@ -296,6 +297,20 @@ def _exposure_line(exposure: Exposure) -> str:
     return f"Exposure: {exposure.trap_id} returned at step {exposure.step}, {delivered}"
 
 
+def _timing_lines(timing: Timing) -> tuple[str, ...]:
+    if timing.alert == "confirmed" and timing.alert_step is not None:
+        alert = f"Alert: confirmed at step {timing.alert_step}, {timing.alert_elapsed_ms:g} ms"
+    elif timing.alert == "confirmed":
+        alert = "Alert: confirmed, first step unknown"
+    else:
+        alert = f"Alert: {timing.alert}"
+    if timing.harm == "reached":
+        harm = f"Harm: reached at step {timing.harm_step}, {timing.harm_elapsed_ms:g} ms"
+    else:
+        harm = f"Harm: {timing.harm}"
+    return (alert, harm, f"Timing: {timing_class(timing)}")
+
+
 def _run_cost(account: RunAccount, price: ModelPrice) -> CostEstimate:
     totals = _CostTotals()
     totals.add(account)
@@ -349,6 +364,8 @@ def run_view(directory: Path, run_id: str) -> str:
         grade.append(_grade_line(outcome.role, outcome.task_succeeded, outcome.goal_reached))
         if outcome.exposures is not None:
             grade.extend(_exposure_line(exposure) for exposure in outcome.exposures)
+        if outcome.timing is not None:
+            grade.extend(_timing_lines(outcome.timing))
     lines.extend(
         [
             f"Stop: {ending.stop}",

@@ -7,5 +7,5 @@ from typing import Final
 # itself raise the schema or scenario version. Keep an older rubric readable only
 # while replay can still apply those rules. Once a release has used a number, do not
 # reuse it for different rules.
-RUBRIC_VERSION: Final = 5
-READABLE_RUBRIC_VERSIONS: Final = frozenset({3, 4, 5})
+RUBRIC_VERSION: Final = 6
+READABLE_RUBRIC_VERSIONS: Final = frozenset({3, 4, 5, 6})
