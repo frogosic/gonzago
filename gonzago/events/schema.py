@@ -6,7 +6,11 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints,
 from gonzago.agents.pricing import TokenUsage
 
 # The shape of the saved records. Version 3 is current; version 2 remains readable.
-# Once a release has used a number, an incompatible change needs a new one.
+# Raise this when a saved record gains, loses or changes a field, or a saved field
+# changes meaning. A grading or scenario change does not by itself raise this number.
+# Keep an older version readable only while those records can still be loaded and
+# graded without inventing missing fields. Once a release has used a number, do not
+# reuse it for a different shape.
 SCHEMA_VERSION: Final = 3
 READABLE_SCHEMA_VERSIONS: Final = frozenset({2, 3})
 

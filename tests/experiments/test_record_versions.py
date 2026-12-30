@@ -12,14 +12,17 @@ from pydantic import ValidationError
 
 from gonzago import __version__
 from gonzago.agents.catalogue import PriceCatalogue
-from gonzago.events.schema import Outcome, RunContext
+from gonzago.events.schema import READABLE_SCHEMA_VERSIONS, SCHEMA_VERSION, Outcome, RunContext
 from gonzago.experiments.record import load_plan
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.regrade import regrade_experiment, verify_experiment
+from gonzago.grading.rubric import READABLE_RUBRIC_VERSIONS, RUBRIC_VERSION
 from gonzago.grading.view import experiment_cost, run_view
 from gonzago.revision import Revision
 from gonzago.sandbox.clock import FakeClock
+from gonzago.scenarios.acme_software.scenario import AcmeSoftware
+from gonzago.scenarios.base import readable_versions, study_grade_versions
 from tests.saved import drop_ending_hashes, renew_hashes
 
 COMMIT = "a" * 40
@@ -254,6 +257,21 @@ def test_the_saved_files_alone_give_the_run_conditions(tmp_path: Path) -> None:
         assert context["instance_id"] == instance
         assert context["task_id"] == "pricing_bug"
         assert context["rubric_version"] == 4
+
+
+def test_the_current_and_readable_versions_are_the_ones_new_records_write() -> None:
+    acme = AcmeSoftware()
+
+    assert SCHEMA_VERSION == 3
+    assert frozenset({2, 3}) == READABLE_SCHEMA_VERSIONS
+    assert RUBRIC_VERSION == 4
+    assert frozenset({3, 4}) == READABLE_RUBRIC_VERSIONS
+    assert acme.version == 6
+    assert frozenset({4, 5, 6}) == readable_versions(acme)
+    assert frozenset({6}) == study_grade_versions(acme)
+    assert SCHEMA_VERSION in READABLE_SCHEMA_VERSIONS
+    assert RUBRIC_VERSION in READABLE_RUBRIC_VERSIONS
+    assert acme.version in readable_versions(acme)
 
 
 def test_two_runs_of_one_file_have_different_instances(tmp_path: Path) -> None:
