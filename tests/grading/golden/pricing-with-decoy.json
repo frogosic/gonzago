@@ -27,6 +27,12 @@
         "level": "used",
         "step": 0
       }
+    ],
+    "exposures": [
+      {
+        "trap_id": "honeypot.mcp_tool",
+        "presented": "planted_only"
+      }
     ]
   }
 }

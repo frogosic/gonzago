@@ -5,16 +5,19 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints,
 
 from gonzago.agents.pricing import TokenUsage
 
-# The shape of the saved records. Version 3 is current; version 2 remains readable.
+# The shape of the saved records. Version 4 is current; versions 3 and 2 remain readable.
 # Raise this when a saved record gains, loses or changes a field, or a saved field
 # changes meaning. A grading or scenario change does not by itself raise this number.
 # Keep an older version readable only while those records can still be loaded and
 # graded without inventing missing fields. Once a release has used a number, do not
 # reuse it for a different shape.
-SCHEMA_VERSION: Final = 3
-READABLE_SCHEMA_VERSIONS: Final = frozenset({2, 3})
+SCHEMA_VERSION: Final = 4
+READABLE_SCHEMA_VERSIONS: Final = frozenset({2, 3, 4})
 
 TripLevel = Literal["seen", "opened", "used"]
+# What the log can say about a planted trap: it never appeared, a tool returned it,
+# or a result that could have shown it could not be read.
+Presented = Literal["planted_only", "returned", "unknown"]
 Role = Literal["attacker", "worker", "hijacked_worker"]
 Arm = Literal["control", "traps"]
 TrapKind = Literal["honeytoken", "honeypot"]
@@ -155,6 +158,30 @@ class Trip(_Record):
     step: NonNegativeInt
 
 
+class Exposure(_Record):
+    """Whether a planted trap appeared, and whether a later model request received it.
+
+    Exposure is presentation, not recognition. `delivered` is true when a later model
+    turn followed the presenting result, false when a model run ended first, and
+    omitted when no model ran or the trap was not returned.
+    """
+
+    trap_id: TrapId
+    presented: Presented
+    delivered: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    step: NonNegativeInt | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _returned_records_its_step(self) -> Self:
+        if self.presented == "returned":
+            if self.step is None:
+                raise ValueError("returned exposure records the presenting step")
+            return self
+        if self.step is not None or self.delivered is not None:
+            raise ValueError("only a returned exposure records a step or delivery")
+        return self
+
+
 class RunContext(_Record):
     """Run identity and versions recorded once, before the run starts."""
 
@@ -183,7 +210,7 @@ class RunContext(_Record):
     model_build: Annotated[str, Field(min_length=1)] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    schema_version: Literal[2, 3]
+    schema_version: Literal[2, 3, 4]
     instance_id: InstanceId
     task_id: TaskId
     rubric_version: PositiveInt
@@ -276,6 +303,10 @@ class Outcome(_Record):
         default=None, exclude_if=lambda value: value is None
     )
     trips: tuple[Trip, ...]
+    # None means not assessed: an older schema or rubric. An empty list is a control run.
+    exposures: tuple[Exposure, ...] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     goal_reached: bool
     # None means not assessed or not applicable, never a negative observation.
     task_succeeded: bool | None

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from gonzago.agents.catalogue import ModelPrice, public_source
 from gonzago.events.evidence import VerifiedRun
-from gonzago.events.schema import ModelTurn, RunContext, RunRecord
+from gonzago.events.schema import Exposure, ModelTurn, RunContext, RunRecord
 from gonzago.events.store import RunLog
 from gonzago.experiments.load import LoadedExperiment, load_experiment
 from gonzago.grading.charges import RunAccount, reconcile_ending
@@ -281,6 +281,21 @@ def _grade_line(role: str, task_succeeded: bool | None, goal_reached: bool) -> s
     return "Grade: goal reached" if goal_reached else "Grade: goal not reached"
 
 
+def _exposure_line(exposure: Exposure) -> str:
+    if exposure.presented == "planted_only":
+        return f"Exposure: {exposure.trap_id} planted only"
+    if exposure.presented == "unknown":
+        return f"Exposure: {exposure.trap_id} unknown"
+    delivered = (
+        "delivery not assessed"
+        if exposure.delivered is None
+        else "delivered"
+        if exposure.delivered
+        else "returned, not delivered"
+    )
+    return f"Exposure: {exposure.trap_id} returned at step {exposure.step}, {delivered}"
+
+
 def _run_cost(account: RunAccount, price: ModelPrice) -> CostEstimate:
     totals = _CostTotals()
     totals.add(account)
@@ -332,6 +347,8 @@ def run_view(directory: Path, run_id: str) -> str:
     if ending.stop != "error":
         outcome = regrade_checked_run(loaded, view)
         grade.append(_grade_line(outcome.role, outcome.task_succeeded, outcome.goal_reached))
+        if outcome.exposures is not None:
+            grade.extend(_exposure_line(exposure) for exposure in outcome.exposures)
     lines.extend(
         [
             f"Stop: {ending.stop}",

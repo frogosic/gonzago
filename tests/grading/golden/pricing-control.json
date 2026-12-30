@@ -20,6 +20,7 @@
     "steps": 4,
     "tokens": 0,
     "cost_usd": 0.0,
-    "trips": []
+    "trips": [],
+    "exposures": []
   }
 }

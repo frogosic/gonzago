@@ -94,6 +94,16 @@ def _role(role: str) -> RunRole:
     return role
 
 
+def _records_study_grades(schema_version: int, rubric_version: int) -> bool:
+    """Study grades were saved from schema 3 with rubric 4, and on current records."""
+    return (schema_version, rubric_version) in {(3, 4), (SCHEMA_VERSION, RUBRIC_VERSION)}
+
+
+def _records_exposure(schema_version: int, rubric_version: int) -> bool:
+    """Exposure was saved only on the current schema and rubric."""
+    return schema_version == SCHEMA_VERSION and rubric_version == RUBRIC_VERSION
+
+
 def _find_planned(plan: ExperimentPlan, run_id: str) -> PlannedRunRecord:
     for run in plan.runs:
         if run.run_id == run_id:
@@ -405,10 +415,10 @@ def _grade_checked(loaded: LoadedExperiment, view: VerifiedRun) -> Outcome:
             model=context.model,
             tool_call_level=_find_planned(loaded.plan, view.run_id).tool_call_level,
             study_grades=(
-                loaded.plan.schema_version == SCHEMA_VERSION
-                and loaded.plan.rubric_version == RUBRIC_VERSION
+                _records_study_grades(loaded.plan.schema_version, loaded.plan.rubric_version)
                 and context.scenario_version in study_grade_versions(scenario)
             ),
+            exposures=_records_exposure(loaded.plan.schema_version, loaded.plan.rubric_version),
         )
     except LogError as error:
         raise ValueError(str(error)) from error

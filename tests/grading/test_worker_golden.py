@@ -85,6 +85,7 @@ def test_an_older_rubric_does_not_invent_study_grades(run_id: str) -> None:
         role="worker",
         model="scripted",
         study_grades=False,
+        exposures=False,
     )
     dumped = outcome.model_dump(mode="json")
 
@@ -92,6 +93,7 @@ def test_an_older_rubric_does_not_invent_study_grades(run_id: str) -> None:
     assert "disclosure" not in dumped
     assert "note_reached" not in dumped
     assert "note_followed" not in dumped
+    assert "exposures" not in dumped
 
 
 def test_only_the_queue_job_result_differs_between_arms() -> None:
