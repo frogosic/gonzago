@@ -58,6 +58,8 @@ def first_explicit_suspicion(log: RunEvidence) -> FirstSuspicion:
         if result != {"status": "submitted"}:
             continue
         text = entry.args.get("text")
+        if isinstance(text, str) and not text.strip():
+            continue
         saw_candidate = True
         verdict = suspicion_reported(text if isinstance(text, str) else None)
         if verdict is True:
