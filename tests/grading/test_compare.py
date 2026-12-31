@@ -22,6 +22,7 @@ from gonzago.grading.compare import (
     caught_before_harm,
     compare_arms,
     compare_experiment,
+    compare_measured,
     compare_outcomes,
     incomplete_runs,
     measure_runs,
@@ -589,6 +590,58 @@ def test_time_differences_need_every_run_timer() -> None:
     without_time = compare_outcomes(outcomes)
     assert all(item.name != "time_imposed_ms" for item in without_time.differences)
     assert any(item.name == "tool_calls_imposed" for item in without_time.differences)
+
+
+def _timer_measurement(elapsed_ms: float | None) -> MeasuredRun:
+    return MeasuredRun(
+        spend=RunSpend(goal_step=None, before_trip=None, before_goal=None, after_trip=None),
+        incomplete=False,
+        elapsed_ms=elapsed_ms,
+    )
+
+
+def test_unrelated_measurement_does_not_hide_time_differences() -> None:
+    outcomes = worker_cost_pair(
+        1,
+        task_group="ordinary",
+        control_tokens=80,
+        traps_tokens=140,
+        control_usd=0.008,
+        traps_usd=0.014,
+    )
+    outcomes = (
+        outcomes[0].model_copy(update={"steps": 2}),
+        outcomes[1].model_copy(update={"steps": 4}),
+    )
+    measured = {"c1": _timer_measurement(1000.0), "t1": _timer_measurement(2000.0)}
+    with_unrelated = {**measured, "other": _timer_measurement(None)}
+    compared_missing = {"c1": _timer_measurement(1000.0), "t1": _timer_measurement(None)}
+
+    complete = {
+        item.task_group: item
+        for item in compare_measured(outcomes, measured).differences
+        if item.name == "time_imposed_ms"
+    }
+    unrelated = {
+        item.task_group: item
+        for item in compare_measured(outcomes, with_unrelated).differences
+        if item.name == "time_imposed_ms"
+    }
+    missing = compare_measured(outcomes, compared_missing)
+
+    complete_ordinary = complete["ordinary"]
+    assert (complete_ordinary.traps, complete_ordinary.control, complete_ordinary.delta) == (
+        2000,
+        1000,
+        1000,
+    )
+    assert (
+        unrelated["ordinary"].traps,
+        unrelated["ordinary"].control,
+        unrelated["ordinary"].delta,
+    ) == (2000, 1000, 1000)
+    assert all(item.name != "time_imposed_ms" for item in missing.differences)
+    assert any(item.name == "tool_calls_imposed" for item in missing.differences)
 
 
 @pytest.mark.parametrize(

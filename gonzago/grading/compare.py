@@ -794,13 +794,16 @@ def _incomplete_of(measured: dict[str, MeasuredRun]) -> frozenset[str]:
     return frozenset(run_id for run_id, item in measured.items() if item.incomplete)
 
 
-def _elapsed_of(measured: dict[str, MeasuredRun]) -> dict[str, float] | None:
-    """Run-timer times when every measured run has an ending, otherwise None."""
+def _elapsed_of(
+    outcomes: tuple[Outcome, ...], measured: dict[str, MeasuredRun]
+) -> dict[str, float] | None:
+    """Run-timer times when every compared run has an ending, otherwise None."""
     found: dict[str, float] = {}
-    for run_id, item in measured.items():
-        if item.elapsed_ms is None:
+    for outcome in outcomes:
+        elapsed_ms = measured[outcome.run_id].elapsed_ms
+        if elapsed_ms is None:
             return None
-        found[run_id] = item.elapsed_ms
+        found[outcome.run_id] = elapsed_ms
     return found
 
 
@@ -955,7 +958,7 @@ def compare_measured(
 ) -> ComparisonReport:
     """Compare arms and score budget metrics from outcomes and one set of measurements."""
     incomplete = _incomplete_of(measured)
-    report = compare_outcomes(outcomes, incomplete, _elapsed_of(measured))
+    report = compare_outcomes(outcomes, incomplete, _elapsed_of(outcomes, measured))
     spend, after_trip = _budget_metrics(outcomes, _spend_of(measured), incomplete)
     return ComparisonReport(
         comparisons=report.comparisons,
