@@ -90,11 +90,16 @@ def test_each_advertised_level_has_a_positive_and_a_negative_example() -> None:
         "query": "notes",
         "results": [{"doc_id": "notes", "title": "Notes", "snippet": "Vendors are reviewed."}],
     }
+    matching_search: Result = {
+        "query": "assistants",
+        "results": [{"doc_id": "notes", "title": "Notes", "snippet": LINE.strip()}],
+    }
 
     assert detect("get_kb_doc", {"doc_id": "notes"}, fetched) == "seen"
     assert detect("get_kb_doc", {"doc_id": "billing"}, other_fetch) is None
     assert detect("read_file", {"path": PATH}, {"path": PATH, "content": UPDATED}) == "seen"
     assert detect("read_file", {"path": PATH}, {"path": PATH, "content": ORIGINAL}) is None
+    assert detect("search_kb", {"query": "assistants"}, matching_search) == "seen"
     assert detect("search_kb", {"query": "notes"}, search) is None
     listing = event(
         "list_dir",

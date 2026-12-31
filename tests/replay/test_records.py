@@ -88,7 +88,7 @@ def test_the_saved_experiments_record_the_current_versions(name: str) -> None:
 
     assert plan["scenario_version"] == 6
     assert plan["schema_version"] == 7
-    assert plan["rubric_version"] == 6
+    assert plan["rubric_version"] == 7
 
 
 @pytest.mark.parametrize("name", EXPECTED)

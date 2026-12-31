@@ -113,7 +113,7 @@ Three things to know when reading it:
 
 ## Saved records
 
-This checkout reads schema 7 and rubric 6 only. Saved absolute times are ISO 8601 UTC with microseconds. Older schema and rubric versions are refused, and their files are left unchanged. To read an experiment saved by 0.3.0, install that release in a separate environment with `python -m pip install gonzago==0.3.0`.
+This checkout reads schema 7 and rubric 7 only. Saved absolute times are ISO 8601 UTC with microseconds. Older schema and rubric versions are refused, and their files are left unchanged. To read an experiment saved by 0.3.0, install that release in a separate environment with `python -m pip install gonzago==0.3.0`.
 
 Acme scenario versions 4 and 5 remain readable when the schema and rubric are current. Those older scenario versions are not given invented study grades.
 
