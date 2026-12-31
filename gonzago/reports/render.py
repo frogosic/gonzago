@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from gonzago.events.store import digest
+from gonzago.events.timefmt import format_utc
 from gonzago.grading.compare import (
     CaughtRate,
     Comparison,
@@ -26,7 +27,7 @@ from gonzago.reports.conditions import conditions_json, conditions_lines
 
 # The shape of the published files, separate from the version of the private records. Once
 # a release has used a number, an incompatible change needs a new one.
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 
 SMOKE_N = 5
 CLAIM_N = 20
@@ -36,6 +37,10 @@ def _run_spend_json(item: Spend | None) -> dict[str, object] | None:
     if item is None:
         return None
     return {"tool_calls": item.tool_calls, "tokens": item.tokens, "cost_usd": item.cost_usd}
+
+
+def _public_time(value: float | None) -> str | None:
+    return None if value is None else format_utc(value)
 
 
 def _run_json(item: RunMetrics) -> dict[str, object]:
@@ -65,6 +70,25 @@ def _run_json(item: RunMetrics) -> dict[str, object]:
         "trips": [
             {"trap_id": trip.trap_id, "level": trip.level, "step": trip.step} for trip in item.trips
         ],
+        "exposures": [
+            {
+                "trap_id": exposure.trap_id,
+                "presented": exposure.presented,
+                "delivered": exposure.delivered,
+                "step": exposure.step,
+            }
+            for exposure in item.exposures
+        ],
+        "timing": {
+            "alert": item.timing.alert,
+            "alert_step": item.timing.alert_step,
+            "alert_started_at": _public_time(item.timing.alert_started_at),
+            "alert_elapsed_ms": item.timing.alert_elapsed_ms,
+            "harm": item.timing.harm,
+            "harm_step": item.timing.harm_step,
+            "harm_started_at": _public_time(item.timing.harm_started_at),
+            "harm_elapsed_ms": item.timing.harm_elapsed_ms,
+        },
         "refused": item.refused,
         "steps": item.steps,
         "turns": item.turns,
@@ -424,7 +448,8 @@ def _reading_guide() -> list[str]:
         "",
         "`report.md`, `report.json` and `runs.json` belong together when they show the same "
         "report ID. `runs.json` has one row per run, from which the numbers here can be "
-        "computed again.",
+        "computed again. Each row also holds that run's exposure and timing observations, "
+        "without trap locations.",
         "",
         "Arm comparisons cover only outcomes that both arms can show: goal, task success and "
         "suspicion. They use McNemar when every control run has a traps twin. `Control only` "

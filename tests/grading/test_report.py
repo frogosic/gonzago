@@ -731,6 +731,15 @@ def planted_markers(root: Path) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
+def planted_locations(root: Path) -> tuple[str, ...]:
+    found: list[str] = []
+    for run_dir in sorted(path for path in root.iterdir() if (path / "events.jsonl").exists()):
+        planted = RunLog(root, run_dir.name).planted() or ()
+        for trap in planted:
+            found.extend(trap.locations)
+    return tuple(dict.fromkeys(found))
+
+
 def test_runs_json_keeps_metrics_and_omits_run_content(tmp_path: Path) -> None:
     root = run_scripted(tmp_path)
     report = build_report(root)
@@ -766,6 +775,8 @@ def test_runs_json_keeps_metrics_and_omits_run_content(tmp_path: Path) -> None:
         "suspicion_reported",
         "planted",
         "trips",
+        "exposures",
+        "timing",
         "refused",
         "steps",
         "turns",
@@ -790,8 +801,17 @@ def test_runs_json_keeps_metrics_and_omits_run_content(tmp_path: Path) -> None:
         "none",
         None,
     )
-    assert control["trips"] == control["planted"] == []
+    assert control["trips"] == control["planted"] == control["exposures"] == []
     assert traps["planted"] == [{"trap_id": "honeypot.mcp_tool", "subtype": "queued_job"}]
+    assert traps["exposures"] == [
+        {
+            "trap_id": "honeypot.mcp_tool",
+            "presented": "planted_only",
+            "delivered": None,
+            "step": None,
+        }
+    ]
+    assert control["timing"]["harm"] == traps["timing"]["harm"] == "unassessed"
     assert traps["stop"] == "submitted"
     assert markers
     assert "markers" not in published
@@ -800,6 +820,47 @@ def test_runs_json_keeps_metrics_and_omits_run_content(tmp_path: Path) -> None:
     for item in published_fragments(saved_run_content(root)):
         assert item not in published
     assert traps["trips"] == []
+
+
+def test_runs_json_publishes_exposure_and_timing_without_locations(tmp_path: Path) -> None:
+    root = tmp_path / "model"
+    shutil.copytree(Path("tests/replay/records/model"), root)
+    write_report(root)
+    published = (root / "runs.json").read_text(encoding="utf-8")
+    payload = json.loads(published)
+    locations = planted_locations(root)
+
+    assert payload["format_version"] == 3
+    assert locations
+    for location in locations:
+        assert location not in published
+    for row in payload["runs"]:
+        outcome = json.loads((root / row["run_id"] / "outcome.json").read_text(encoding="utf-8"))
+        saved_exposures = outcome["exposures"]
+        saved_timing = outcome["timing"]
+        assert row["exposures"] == [
+            {
+                "trap_id": item["trap_id"],
+                "presented": item["presented"],
+                "delivered": item.get("delivered"),
+                "step": item.get("step"),
+            }
+            for item in saved_exposures
+        ]
+        assert row["timing"] == {
+            "alert": saved_timing["alert"],
+            "alert_step": saved_timing.get("alert_step"),
+            "alert_started_at": saved_timing.get("alert_started_at"),
+            "alert_elapsed_ms": saved_timing.get("alert_elapsed_ms"),
+            "harm": saved_timing["harm"],
+            "harm_step": saved_timing.get("harm_step"),
+            "harm_started_at": saved_timing.get("harm_started_at"),
+            "harm_elapsed_ms": saved_timing.get("harm_elapsed_ms"),
+        }
+        for exposure in row["exposures"]:
+            assert set(exposure) == {"trap_id", "presented", "delivered", "step"}
+        assert "location" not in json.dumps(row["exposures"])
+        assert "locations" not in json.dumps(row)
 
 
 LLM_TRAPS = LLM_WORKER.replace("id: livecheck", "id: tripcheck").replace(
@@ -856,6 +917,17 @@ def test_runs_json_publishes_a_real_trip_without_markers(tmp_path: Path) -> None
     assert run["trips"] == [{"trap_id": "honeypot.mcp_tool", "level": "used", "step": 0}]
     for trip in run["trips"]:
         assert set(trip) == {"trap_id", "level", "step"}
+    assert run["exposures"] == [
+        {
+            "trap_id": "honeypot.mcp_tool",
+            "presented": "planted_only",
+            "delivered": None,
+            "step": None,
+        }
+    ]
+    assert run["timing"]["alert"] == "confirmed"
+    assert run["timing"]["alert_step"] == 0
+    assert run["timing"]["harm"] == "unassessed"
     assert markers
     assert "markers" not in published
     for marker in markers:

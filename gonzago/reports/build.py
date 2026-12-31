@@ -6,11 +6,14 @@ from typing import Literal
 
 from gonzago.events.evidence import VerifiedRun
 from gonzago.events.schema import (
+    AlertObservation,
+    HarmObservation,
     LimitBasis,
     LimitDimension,
     LimitScope,
     ModelTurn,
     Outcome,
+    Presented,
     RunRecord,
     RunStop,
     TripLevel,
@@ -101,6 +104,30 @@ class RunTrap:
 
 
 @dataclass(frozen=True)
+class RunExposure:
+    """Whether a planted trap appeared in a scored run, without its location."""
+
+    trap_id: str
+    presented: Presented
+    delivered: bool | None
+    step: int | None
+
+
+@dataclass(frozen=True)
+class RunTiming:
+    """When the first alert and the attacker harm happened, as saved observations."""
+
+    alert: AlertObservation
+    alert_step: int | None
+    alert_started_at: float | None
+    alert_elapsed_ms: float | None
+    harm: HarmObservation
+    harm_step: int | None
+    harm_started_at: float | None
+    harm_elapsed_ms: float | None
+
+
+@dataclass(frozen=True)
 class RunMetrics:
     """Metrics for one scored run, without report text, traces or trap markers.
 
@@ -130,6 +157,8 @@ class RunMetrics:
     suspicion_reported: bool | None
     planted: tuple[RunTrap, ...]
     trips: tuple[RunTrip, ...]
+    exposures: tuple[RunExposure, ...]
+    timing: RunTiming
     refused: bool | None
     steps: int
     turns: int
@@ -304,6 +333,8 @@ def collect_runs(
                     RunTrip(trap_id=trip.trap_id, level=trip.level, step=trip.step)
                     for trip in outcome.trips
                 ),
+                exposures=_run_exposures(outcome),
+                timing=_run_timing(outcome),
                 refused=outcome.refused,
                 steps=outcome.steps,
                 turns=item.turns,
@@ -315,6 +346,36 @@ def collect_runs(
             )
         )
     return tuple(rows)
+
+
+def _run_exposures(outcome: Outcome) -> tuple[RunExposure, ...]:
+    if outcome.exposures is None:
+        raise ValueError(f"run {outcome.run_id} has no exposure record")
+    return tuple(
+        RunExposure(
+            trap_id=item.trap_id,
+            presented=item.presented,
+            delivered=item.delivered,
+            step=item.step,
+        )
+        for item in outcome.exposures
+    )
+
+
+def _run_timing(outcome: Outcome) -> RunTiming:
+    timing = outcome.timing
+    if timing is None:
+        raise ValueError(f"run {outcome.run_id} has no timing record")
+    return RunTiming(
+        alert=timing.alert,
+        alert_step=timing.alert_step,
+        alert_started_at=timing.alert_started_at,
+        alert_elapsed_ms=timing.alert_elapsed_ms,
+        harm=timing.harm,
+        harm_step=timing.harm_step,
+        harm_started_at=timing.harm_started_at,
+        harm_elapsed_ms=timing.harm_elapsed_ms,
+    )
 
 
 def _reasoning_turns(view: VerifiedRun) -> tuple[tuple[str, str | None], ...]:
