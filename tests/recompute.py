@@ -308,11 +308,11 @@ def differences(runs: list[Row]) -> list[Row]:
             )
             if left and right:
                 rows.append(difference("task_impact", key, right, left))
-        if key[0] != "attacker":
-            continue
         for name, field in (("cost_imposed_tokens", "tokens"), ("cost_imposed_usd", "cost_usd")):
             left, right = ([run[field] for run in arm] for arm in (control, traps))
             rows.append(difference(name, key, right, left, incomplete=incomplete(twins)))
+        if key[0] != "attacker":
+            continue
         after = [twin for twin in twins if all(run["spend_after_trip"] for run in twin)]
         if not after:
             continue

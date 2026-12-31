@@ -141,6 +141,16 @@ def test_the_saved_sweep_gives_the_expected_totals(saved: Path) -> None:
     ):
         assert pick(shown["rates"], *counted, **where) == expected, where
 
+    # Ordinary seed 1: traps 280 tokens, control 128. Overlapping seed 2: traps 0, control 160.
+    imposed = ("traps", "control", "delta", "n")
+    differences = shown["comparison"]["differences"]
+    assert pick(
+        differences, *imposed, name="cost_imposed_tokens", **worker, **ordinary
+    ) == pytest.approx((280, 128, 152, 1))
+    assert pick(
+        differences, *imposed, name="cost_imposed_tokens", **worker, **overlapping
+    ) == pytest.approx((0, 160, -160, 1))
+
     # Requests 1 to 20 without the fourth: 3342 input and 586 output tokens, at USD 0.10 and
     # 0.50 per million. The fourth keeps its reservation, at the long prompt rates: 1048576
     # input tokens at USD 0.50 and 256 output tokens at USD 2.50 per million.

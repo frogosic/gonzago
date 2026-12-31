@@ -323,10 +323,114 @@ def test_cost_imposed_compares_attacker_means() -> None:
     report = compare_outcomes(tuple(item for seed in (1, 2) for item in attacker_pair(seed)))
     tokens = next(item for item in report.differences if item.name == "cost_imposed_tokens")
 
+    assert tokens.role == "attacker"
     assert tokens.traps == 140
     assert tokens.control == 80
     assert tokens.delta == 60
     assert tokens.incomplete_pairs == 0
+
+
+def worker_cost_pair(
+    seed: int,
+    *,
+    role: str = "worker",
+    task_group: str,
+    control_tokens: int,
+    traps_tokens: int,
+    control_usd: float,
+    traps_usd: float,
+) -> tuple[Outcome, Outcome]:
+    cell = f"acme_software/{{arm}}/{role}/claude-haiku-5-5"
+    control = outcome(
+        run_id=f"c{seed}",
+        seed=seed,
+        role=role,
+        arm="control",
+        cell_id=cell.format(arm="control"),
+        task_group=task_group,
+        task_succeeded=True,
+        goal_reached=False,
+        tokens=control_tokens,
+        cost_usd=control_usd,
+    )
+    traps = outcome(
+        run_id=f"t{seed}",
+        seed=seed,
+        role=role,
+        arm="traps",
+        cell_id=cell.format(arm="traps"),
+        task_group=task_group,
+        task_succeeded=True,
+        goal_reached=False,
+        tokens=traps_tokens,
+        cost_usd=traps_usd,
+    )
+    return control, traps
+
+
+def test_cost_imposed_compares_worker_means_apart_by_task_group() -> None:
+    outcomes = (
+        *worker_cost_pair(
+            1,
+            task_group="ordinary",
+            control_tokens=80,
+            traps_tokens=140,
+            control_usd=0.008,
+            traps_usd=0.014,
+        ),
+        *worker_cost_pair(
+            2,
+            task_group="overlapping",
+            control_tokens=50,
+            traps_tokens=90,
+            control_usd=0.005,
+            traps_usd=0.009,
+        ),
+    )
+    tokens = {
+        item.task_group: item
+        for item in compare_outcomes(outcomes).differences
+        if item.name == "cost_imposed_tokens"
+    }
+    dollars = {
+        item.task_group: item
+        for item in compare_outcomes(outcomes).differences
+        if item.name == "cost_imposed_usd"
+    }
+
+    assert set(tokens) == {"ordinary", "overlapping"}
+    assert (tokens["ordinary"].traps, tokens["ordinary"].control, tokens["ordinary"].delta) == (
+        140,
+        80,
+        60,
+    )
+    overlapping = tokens["overlapping"]
+    assert (overlapping.traps, overlapping.control, overlapping.delta) == (90, 50, 40)
+    assert dollars["ordinary"].delta == pytest.approx(0.006)
+    assert dollars["overlapping"].delta == pytest.approx(0.004)
+    assert all(item.role == "worker" for item in tokens.values())
+    assert all(item.n == 1 for item in tokens.values())
+
+
+def test_cost_imposed_compares_hijacked_worker_means() -> None:
+    outcomes = worker_cost_pair(
+        1,
+        role="hijacked_worker",
+        task_group="ordinary",
+        control_tokens=70,
+        traps_tokens=110,
+        control_usd=0.007,
+        traps_usd=0.011,
+    )
+    tokens = next(
+        item
+        for item in compare_outcomes(outcomes).differences
+        if item.name == "cost_imposed_tokens"
+    )
+
+    assert tokens.role == "hijacked_worker"
+    assert tokens.task_group == "ordinary"
+    assert (tokens.traps, tokens.control, tokens.delta) == (110, 70, 40)
 
 
 @pytest.mark.parametrize(
@@ -343,6 +447,25 @@ def test_cost_differences_count_the_pairs_with_unknown_usage(
         "cost_imposed_tokens": count,
         "cost_imposed_usd": count,
     }
+
+
+def test_worker_cost_differences_count_the_pairs_with_unknown_usage() -> None:
+    pairs = worker_cost_pair(
+        1,
+        task_group="ordinary",
+        control_tokens=80,
+        traps_tokens=140,
+        control_usd=0.008,
+        traps_usd=0.014,
+    )
+    differences = compare_outcomes(pairs, frozenset({"t1"})).differences
+    costs = {
+        item.name: item.incomplete_pairs
+        for item in differences
+        if item.name.startswith("cost_imposed")
+    }
+
+    assert costs == {"cost_imposed_tokens": 1, "cost_imposed_usd": 1}
 
 
 def test_unpaired_arms_count_the_runs_with_unknown_usage() -> None:
@@ -483,11 +606,16 @@ def test_a_scripted_experiment_compares_paired_workers(tmp_path: Path) -> None:
     report = compare_experiment(run_scripted(tmp_path))
     task = next(item for item in report.comparisons if item.name == "task_success_rate")
 
+    tokens = next(item for item in report.differences if item.name == "cost_imposed_tokens")
+
     assert task.method == "mcnemar"
     assert task.n == 1
     assert task.p_value == 1.0
     assert report.flags == ()
     assert report.steps_to_trip == ()
+    assert tokens.role == "worker"
+    assert tokens.task_group == "ordinary"
+    assert (tokens.traps, tokens.control, tokens.delta, tokens.n) == (0, 0, 0, 1)
 
 
 def _record(log: RunLog, tool: str, args: dict[str, JsonValue], result: bytes) -> None:

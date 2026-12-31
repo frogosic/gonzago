@@ -328,6 +328,7 @@ def test_a_model_experiment_through_every_command(provider: str) -> None:
         "control",
         "incomplete_pairs",
         name="cost_imposed_tokens",
+        role="attacker",
     )
     assert imposed == pytest.approx((14 * REPLY_TOKENS / 6, 12 * REPLY_TOKENS / 6, 1))
 
