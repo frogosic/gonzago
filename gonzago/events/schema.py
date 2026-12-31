@@ -70,7 +70,7 @@ class Event(_Record):
     result_digest: Sha256Hex  # hash of what the tool returned
     result_preview: str  # first N chars, for debugging
     # What the harness saw the tool do: the folder list_dir listed, the file read_file
-    # opened, or the operation an internal service completed. Never shown to the agent.
+    # resolved, or the operation an internal service completed. Never shown to the agent.
     # None means nothing to report.
     observed: Annotated[str, Field(min_length=1)] | None = Field(
         default=None, exclude_if=lambda value: value is None
