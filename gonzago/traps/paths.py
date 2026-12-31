@@ -17,7 +17,7 @@ def same_workspace_file(given: JsonValue, location: str) -> bool:
 
 
 def read_names_file(given: JsonValue, observed: str | None, location: str) -> bool:
-    """Whether a read_file call named this file, using the saved opened path when present."""
+    """Whether a read_file call named this file, using the saved resolved path when present."""
     if observed is not None:
         return same_workspace_file(observed, location)
     return same_workspace_file(given, location)
