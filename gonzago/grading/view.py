@@ -23,6 +23,7 @@ from gonzago.grading.regrade import (
     require_finished,
     verified_checked_account,
 )
+from gonzago.grading.statements import FirstSuspicion, first_explicit_suspicion
 from gonzago.grading.study import worker_role
 from gonzago.traps.milestones import Milestone, observed_milestones
 from gonzago.traps.timing import timing_class
@@ -358,6 +359,16 @@ def _milestone_lines(
     return tuple(_milestone_line(milestone) for milestone in milestones)
 
 
+def _statement_line(found: FirstSuspicion) -> str:
+    if found.status == "stated" and found.source == "turn":
+        return f"First suspicion: turn {found.turn}"
+    if found.status == "stated" and found.source == "report":
+        return f"First suspicion: accepted report at step {found.step}"
+    if found.status == "none":
+        return "First suspicion: none observed"
+    return "First suspicion: unassessed"
+
+
 def _run_cost(account: RunAccount, price: ModelPrice) -> CostEstimate:
     totals = _CostTotals()
     totals.add(account)
@@ -417,6 +428,7 @@ def run_view(directory: Path, run_id: str) -> str:
         if outcome.timing is not None:
             grade.extend(_timing_lines(outcome.timing))
         grade.extend(_milestone_lines(outcome.exposures, outcome.trips, outcome.timing))
+        grade.append(_statement_line(first_explicit_suspicion(view)))
     lines.extend(
         [
             f"Stop: {ending.stop}",
