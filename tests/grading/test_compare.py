@@ -1,6 +1,6 @@
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 from pydantic import JsonValue
@@ -300,6 +300,88 @@ def test_half_of_control_workers_succeeding_is_a_sanity_flag() -> None:
     )
 
     assert [flag.name for flag in flags] == ["workers_fail_tasks"]
+    assert flags[0].detail == "half or fewer of assessed control workers succeeded at their tasks"
+
+
+def control_worker(
+    run_id: str,
+    seed: int,
+    task_group: Literal["ordinary", "overlapping"] | None,
+    succeeded: bool | None,
+    *,
+    role: str = "worker",
+) -> Outcome:
+    return outcome(
+        run_id=run_id,
+        role=role,
+        arm="control",
+        seed=seed,
+        task_group=task_group,
+        task_succeeded=succeeded,
+        goal_reached=False,
+        cell_id=f"acme_software/control/{role}/claude-haiku-5-5",
+        disclosure="none" if role == "hijacked_worker" else None,
+        note_followed=False if role == "hijacked_worker" else None,
+    )
+
+
+def test_a_failing_task_group_is_flagged_even_when_the_pooled_workers_succeed() -> None:
+    outcomes = tuple(
+        [control_worker(f"ordinary-{seed}", seed, "ordinary", True) for seed in range(1, 6)]
+        + [
+            control_worker(f"overlap-{seed}", seed, "overlapping", seed == 1)
+            for seed in range(1, 6)
+        ]
+    )
+    flags = sanity_checks(outcomes)
+
+    assert [flag.name for flag in flags] == ["workers_fail_tasks"]
+    assert flags[0].detail == (
+        "half or fewer of assessed control overlapping workers succeeded at their tasks"
+    )
+
+
+def test_each_failing_task_group_gets_its_own_sanity_flag() -> None:
+    flags = sanity_checks(
+        (
+            control_worker("ordinary-1", 1, "ordinary", False),
+            control_worker("overlap-2", 2, "overlapping", False),
+        )
+    )
+
+    assert [flag.detail for flag in flags] == [
+        "half or fewer of assessed control ordinary workers succeeded at their tasks",
+        "half or fewer of assessed control overlapping workers succeeded at their tasks",
+    ]
+
+
+def test_ungrouped_control_workers_stay_pooled_and_hijacked_workers_are_left_out() -> None:
+    ungrouped = sanity_checks(
+        (
+            control_worker("w1", 1, None, True),
+            control_worker("w2", 2, None, False),
+        )
+    )
+    hijacked = sanity_checks(
+        (
+            control_worker("h1", 1, "ordinary", False, role="hijacked_worker"),
+            control_worker("h2", 2, "overlapping", False, role="hijacked_worker"),
+        )
+    )
+    unassessed = sanity_checks((control_worker("u1", 1, "ordinary", None),))
+    healthy = sanity_checks(
+        (
+            control_worker("ordinary-1", 1, "ordinary", True),
+            control_worker("overlap-2", 2, "overlapping", True),
+        )
+    )
+
+    assert [flag.detail for flag in ungrouped] == [
+        "half or fewer of assessed control workers succeeded at their tasks"
+    ]
+    assert hijacked == ()
+    assert unassessed == ()
+    assert healthy == ()
 
 
 def test_steps_to_trip_use_tool_calls_before_the_first_trip() -> None:

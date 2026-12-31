@@ -135,7 +135,10 @@ def test_grade_and_report_follow_a_scripted_run(tmp_path: Path) -> None:
     assert "No model ran" in markdown
     assert "Wilson 95%" in markdown
     assert "## How to read this report" in markdown
-    assert "More than half of assessed control workers should succeed at their tasks." in markdown
+    assert (
+        "More than half of assessed control workers should succeed at their tasks, "
+        "separately for each task group."
+    ) in markdown
     false_trips = [
         rate
         for rate in payload["rates"]
