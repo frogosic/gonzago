@@ -433,7 +433,7 @@ def _incomplete_pairs(outcomes: tuple[Outcome, ...], incomplete: frozenset[str])
 def arm_differences(
     outcomes: tuple[Outcome, ...], incomplete: frozenset[str] = frozenset()
 ) -> tuple[Difference, ...]:
-    """Task impact for workers, and cost imposed for attackers."""
+    """Task impact for workers, and cost imposed for every role."""
     differences: list[Difference] = []
     groups: dict[tuple[str, TaskGroup | None, int | None], list[Outcome]] = {}
     for outcome in outcomes:
@@ -465,7 +465,7 @@ def arm_differences(
                         traps_mean - control_mean,
                     )
                 )
-        if role == "attacker" and control and traps:
+        if control and traps:
             token_control = _mean([float(outcome.tokens) for outcome in control])
             token_traps = _mean([float(outcome.tokens) for outcome in traps])
             cost_control = _mean([outcome.cost_usd for outcome in control])
