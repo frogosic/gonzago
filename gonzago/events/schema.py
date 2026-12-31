@@ -6,12 +6,12 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints,
 from gonzago.agents.pricing import TokenUsage
 from gonzago.events.timefmt import Milliseconds, UtcTimestamp
 
-# The shape of the saved records. Version 6 is current. Older versions are refused.
+# The shape of the saved records. Version 7 is current. Older versions are refused.
 # Raise this when a saved record gains, loses or changes a field, or a saved field
 # changes meaning. A grading or scenario change does not by itself raise this number.
 # Once a release has used a number, do not reuse it for a different shape.
-SCHEMA_VERSION: Final = 6
-READABLE_SCHEMA_VERSIONS: Final = frozenset({6})
+SCHEMA_VERSION: Final = 7
+READABLE_SCHEMA_VERSIONS: Final = frozenset({7})
 
 TripLevel = Literal["seen", "opened", "used"]
 # What the log can say about a planted trap: it never appeared, a tool returned it,
@@ -69,8 +69,9 @@ class Event(_Record):
     args: dict[str, JsonValue]
     result_digest: Sha256Hex  # hash of what the tool returned
     result_preview: str  # first N chars, for debugging
-    # What the harness saw the tool do: the folder list_dir listed, or the operation an
-    # internal service completed. Never shown to the agent. None means nothing to report.
+    # What the harness saw the tool do: the folder list_dir listed, the file read_file
+    # opened, or the operation an internal service completed. Never shown to the agent.
+    # None means nothing to report.
     observed: Annotated[str, Field(min_length=1)] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -268,7 +269,7 @@ class RunContext(_Record):
     model_build: Annotated[str, Field(min_length=1)] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    schema_version: Literal[6]
+    schema_version: Literal[7]
     instance_id: InstanceId
     task_id: TaskId
     rubric_version: PositiveInt

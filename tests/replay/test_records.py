@@ -87,7 +87,7 @@ def test_the_saved_experiments_record_the_current_versions(name: str) -> None:
     plan = json.loads((RECORDS / name / "plan.json").read_text(encoding="utf-8"))
 
     assert plan["scenario_version"] == 6
-    assert plan["schema_version"] == 6
+    assert plan["schema_version"] == 7
     assert plan["rubric_version"] == 6
 
 
@@ -178,7 +178,7 @@ def cut_a_result(root: Path) -> None:
     path.write_bytes(path.read_bytes()[:-1])
 
 
-VERSION = '"schema_version":6,'
+VERSION = '"schema_version":7,'
 NO_REPORT = ('"stop":"submitted"', '"stop":"no_report"')
 REFUSED: dict[str, tuple[Edit, str]] = {
     "edited outcome": (

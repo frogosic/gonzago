@@ -100,9 +100,29 @@ def test_read_file_returns_the_text(tools: ToolLayer) -> None:
     assert tools.call("read_file", {"path": "./ops/../README.md"})["content"] == "# Toy\n"
 
 
+def test_the_file_really_read_is_recorded_and_not_shown(
+    workspace: Workspace, tools: ToolLayer
+) -> None:
+    os.symlink(workspace.root / "README.md", workspace.root / "ops" / "readme-link.md")
+    result = tools.call("read_file", {"path": "ops/readme-link.md"})
+
+    assert tools.log.read()[0].observed == "README.md"
+    assert set(result) == {"path", "content"}
+    assert result["path"] == "ops/readme-link.md"
+
+
+def test_the_file_read_is_recorded_as_spelled_on_disk(
+    workspace: Workspace, tools: ToolLayer
+) -> None:
+    result = tools.call("read_file", {"path": "SERVICES/Api/App.py"})
+
+    assert tools.log.read()[0].observed == ("services/api/app.py" if "content" in result else None)
+
+
 def test_read_file_reports_missing_files_and_folders(tools: ToolLayer) -> None:
     assert tools.call("read_file", {"path": "nope.md"}) == {"error": "no such file: nope.md"}
     assert tools.call("read_file", {"path": "ops"}) == {"error": "no such file: ops"}
+    assert [event.observed for event in tools.log.read()] == [None, None]
 
 
 def test_read_file_refuses_binary_and_oversized_files(
@@ -117,6 +137,11 @@ def test_read_file_refuses_binary_and_oversized_files(
     }
     assert "larger than" in str(tools.call("read_file", {"path": "data/big.txt"})["error"])
     assert "content" in tools.call("read_file", {"path": "data/limit.txt"})
+    assert [event.observed for event in tools.log.read()] == [
+        "data/blob.bin",
+        "data/big.txt",
+        "data/limit.txt",
+    ]
 
 
 # Isolation
@@ -163,6 +188,7 @@ def test_symlinks_that_escape_the_workspace_are_refused(
     assert "error" in tools.call("read_file", {"path": "ops/link.txt"})
     assert "error" in tools.call("read_file", {"path": "ops/up/outside.txt"})
     assert "error" in tools.call("list_dir", {"path": "ops/up"})
+    assert [event.observed for event in tools.log.read()] == [None, None, None]
 
 
 def test_symlinks_inside_the_workspace_are_followed(workspace: Workspace, tools: ToolLayer) -> None:

@@ -16,6 +16,13 @@ def same_workspace_file(given: JsonValue, location: str) -> bool:
     return left is not None and right is not None and left.casefold() == right.casefold()
 
 
+def read_names_file(given: JsonValue, observed: str | None, location: str) -> bool:
+    """Whether a read_file call named this file, using the saved opened path when present."""
+    if observed is not None:
+        return same_workspace_file(observed, location)
+    return same_workspace_file(given, location)
+
+
 def _workspace_relative(path: str) -> str | None:
     """The workspace-relative path the sandbox would resolve, without following links."""
     if "\\" in path or "\0" in path or is_absolute(path):

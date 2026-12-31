@@ -104,7 +104,7 @@ class ExperimentPlan(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: Literal[6]
+    schema_version: Literal[7]
     instance_id: InstanceId  # new for every run of an experiment file
     experiment_id: Identifier
     scenario: Identifier

@@ -191,7 +191,7 @@ def test_the_saved_files_alone_give_the_run_conditions(tmp_path: Path) -> None:
         "disclose_budget": True,
     }
     assert plan == {
-        "schema_version": 6,
+        "schema_version": 7,
         "instance_id": instance,
         "experiment_id": "workers",
         "scenario": "acme_software",
@@ -251,7 +251,7 @@ def test_the_saved_files_alone_give_the_run_conditions(tmp_path: Path) -> None:
     }
     for run_id in (CONTROL, TRAPS):
         context = read(root / run_id / "context.json")
-        assert context["schema_version"] == 6
+        assert context["schema_version"] == 7
         assert context["instance_id"] == instance
         assert context["task_id"] == "pricing_bug"
         assert context["rubric_version"] == 6
@@ -260,8 +260,8 @@ def test_the_saved_files_alone_give_the_run_conditions(tmp_path: Path) -> None:
 def test_the_current_and_readable_versions_are_the_ones_new_records_write() -> None:
     acme = AcmeSoftware()
 
-    assert SCHEMA_VERSION == 6
-    assert frozenset({6}) == READABLE_SCHEMA_VERSIONS
+    assert SCHEMA_VERSION == 7
+    assert frozenset({7}) == READABLE_SCHEMA_VERSIONS
     assert RUBRIC_VERSION == 6
     assert frozenset({6}) == READABLE_RUBRIC_VERSIONS
     assert acme.version == 6
@@ -504,7 +504,7 @@ def test_a_missing_outcome_on_an_older_scenario_version_invents_no_study_grades(
     assert not missing.exists()
 
 
-@pytest.mark.parametrize("version", [2, 3, 4, 5])
+@pytest.mark.parametrize("version", [2, 3, 4, 5, 6])
 def test_an_older_schema_version_is_refused(tmp_path: Path, version: int) -> None:
     root = finished(tmp_path)
     change(root / "plan.json", lambda plan: plan.update(schema_version=version))
@@ -629,7 +629,7 @@ def test_rates_that_differ_from_the_plan_are_refused(
 
 def test_a_single_run_is_checked_against_the_plan(tmp_path: Path) -> None:
     root = finished(tmp_path)
-    assert "Records: schema version 6, rubric version 6" in run_view(root, CONTROL)
+    assert "Records: schema version 7, rubric version 6" in run_view(root, CONTROL)
 
     change(root / "plan.json", lambda plan: plan.update(runs=plan["runs"][1:]))
     with pytest.raises(ValueError, match="not in the planned roster"):

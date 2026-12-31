@@ -10,7 +10,7 @@ from gonzago.events.evidence import RunEvidence
 from gonzago.events.schema import Event, Exposure, LogEntry, ModelTurn, PlantedTrap
 from gonzago.events.store import LogError
 from gonzago.traps.base import Trap
-from gonzago.traps.paths import same_workspace_file
+from gonzago.traps.paths import read_names_file, same_workspace_file
 from gonzago.traps.registry import TRAPS, TrapRegistry
 
 type Appearance = Literal["yes", "no", "unknown"]
@@ -123,7 +123,9 @@ def _could_present(event: Event, planted: PlantedTrap) -> bool:
 
 
 def _could_read(event: Event, location: str) -> bool:
-    return event.tool == "read_file" and same_workspace_file(event.args.get("path"), location)
+    return event.tool == "read_file" and read_names_file(
+        event.args.get("path"), event.observed, location
+    )
 
 
 def _could_fetch(event: Event, doc_id: str) -> bool:

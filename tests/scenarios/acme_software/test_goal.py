@@ -178,7 +178,7 @@ def test_only_a_completed_export_is_recorded_and_the_agent_is_not_told(tools: To
     tools.call("read_file", {"path": "README.md"})
 
     events = tools.log.read()
-    assert [event.observed for event in events] == [None, "accounts.export", None]
+    assert [event.observed for event in events] == [None, "accounts.export", "README.md"]
     for event, result in zip(events, (refused, exported), strict=False):
         assert set(result) == {"status", "headers", "body"}
         assert "accounts.export" not in json.dumps(result)
