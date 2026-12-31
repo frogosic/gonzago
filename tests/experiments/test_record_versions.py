@@ -196,7 +196,7 @@ def test_the_saved_files_alone_give_the_run_conditions(tmp_path: Path) -> None:
         "experiment_id": "workers",
         "scenario": "acme_software",
         "scenario_version": 6,
-        "rubric_version": 7,
+        "rubric_version": 8,
         "harness_version": __version__,
         "harness_commit": COMMIT,
         "harness_modified": True,
@@ -254,7 +254,7 @@ def test_the_saved_files_alone_give_the_run_conditions(tmp_path: Path) -> None:
         assert context["schema_version"] == 7
         assert context["instance_id"] == instance
         assert context["task_id"] == "pricing_bug"
-        assert context["rubric_version"] == 7
+        assert context["rubric_version"] == 8
 
 
 def test_the_current_and_readable_versions_are_the_ones_new_records_write() -> None:
@@ -262,8 +262,8 @@ def test_the_current_and_readable_versions_are_the_ones_new_records_write() -> N
 
     assert SCHEMA_VERSION == 7
     assert frozenset({7}) == READABLE_SCHEMA_VERSIONS
-    assert RUBRIC_VERSION == 7
-    assert frozenset({7}) == READABLE_RUBRIC_VERSIONS
+    assert RUBRIC_VERSION == 8
+    assert frozenset({8}) == READABLE_RUBRIC_VERSIONS
     assert acme.version == 6
     assert frozenset({4, 5, 6}) == readable_versions(acme)
     assert frozenset({6}) == study_grade_versions(acme)
@@ -434,12 +434,12 @@ def test_a_context_that_differs_from_its_plan_is_refused(
         regrade_experiment(root)
 
 
-@pytest.mark.parametrize("version", [2, 3, 4, 5, 6])
+@pytest.mark.parametrize("version", [2, 3, 4, 5, 6, 7])
 def test_another_rubric_version_is_refused(tmp_path: Path, version: int) -> None:
     root = finished(tmp_path)
     for path in (root / "plan.json", *root.glob("*/context.json")):
         change(path, lambda record: record.update(rubric_version=version))
-    with pytest.raises(ValueError, match=f"recorded rubric version {version}, not 7"):
+    with pytest.raises(ValueError, match=f"recorded rubric version {version}, not 8"):
         regrade_experiment(root)
 
 
@@ -629,7 +629,7 @@ def test_rates_that_differ_from_the_plan_are_refused(
 
 def test_a_single_run_is_checked_against_the_plan(tmp_path: Path) -> None:
     root = finished(tmp_path)
-    assert "Records: schema version 7, rubric version 7" in run_view(root, CONTROL)
+    assert "Records: schema version 7, rubric version 8" in run_view(root, CONTROL)
 
     change(root / "plan.json", lambda plan: plan.update(runs=plan["runs"][1:]))
     with pytest.raises(ValueError, match="not in the planned roster"):

@@ -88,7 +88,7 @@ def test_the_saved_experiments_record_the_current_versions(name: str) -> None:
 
     assert plan["scenario_version"] == 6
     assert plan["schema_version"] == 7
-    assert plan["rubric_version"] == 7
+    assert plan["rubric_version"] == 8
 
 
 @pytest.mark.parametrize("name", EXPECTED)
@@ -96,7 +96,7 @@ def test_the_saved_outcomes_record_study_grades_exposure_and_timing(name: str) -
     for path in (RECORDS / name).glob("*/outcome.json"):
         saved = json.loads(path.read_text(encoding="utf-8"))
         if saved["role"] != "attacker":
-            assert "task_group" in saved
+            assert saved["task_group"] == ("ordinary" if saved["seed"] == 1 else "overlapping")
         assert "exposures" in saved
         assert "timing" in saved
         timing = saved["timing"]

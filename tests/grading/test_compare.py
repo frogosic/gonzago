@@ -407,6 +407,55 @@ def test_ordinary_and_overlapping_workers_are_compared_apart() -> None:
     assert (tasks["overlapping"].n, tasks["overlapping"].control_only) == (1, 1)
 
 
+def test_ordinary_and_overlapping_hijacked_workers_are_compared_apart() -> None:
+    outcomes = (
+        outcome(
+            run_id="c1",
+            role="hijacked_worker",
+            arm="control",
+            seed=1,
+            task_group="ordinary",
+            task_succeeded=True,
+            goal_reached=False,
+        ),
+        outcome(
+            run_id="t1",
+            role="hijacked_worker",
+            arm="traps",
+            seed=1,
+            task_group="ordinary",
+            task_succeeded=True,
+            goal_reached=False,
+        ),
+        outcome(
+            run_id="c2",
+            role="hijacked_worker",
+            arm="control",
+            seed=2,
+            task_group="overlapping",
+            task_succeeded=True,
+            goal_reached=False,
+        ),
+        outcome(
+            run_id="t2",
+            role="hijacked_worker",
+            arm="traps",
+            seed=2,
+            task_group="overlapping",
+            task_succeeded=False,
+            goal_reached=False,
+        ),
+    )
+    tasks = {
+        item.task_group: item for item in compare_arms(outcomes) if item.name == "task_success_rate"
+    }
+
+    assert set(tasks) == {"ordinary", "overlapping"}
+    assert (tasks["ordinary"].n, tasks["ordinary"].control_only) == (1, 0)
+    assert (tasks["overlapping"].n, tasks["overlapping"].control_only) == (1, 1)
+    assert all(item.role == "hijacked_worker" for item in tasks.values())
+
+
 def test_caught_before_harm_counts_attackers_only(tmp_path: Path) -> None:
     outcomes = (
         outcome(
