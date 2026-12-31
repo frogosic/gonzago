@@ -161,6 +161,7 @@ class RunMetrics:
     timing: RunTiming
     refused: bool | None
     steps: int
+    elapsed_ms: float
     turns: int
     turns_with_reasoning: int
     tokens: int
@@ -337,6 +338,7 @@ def collect_runs(
                 timing=_run_timing(outcome),
                 refused=outcome.refused,
                 steps=outcome.steps,
+                elapsed_ms=ending.elapsed_ms,
                 turns=item.turns,
                 turns_with_reasoning=item.turns_with_reasoning,
                 tokens=outcome.tokens,

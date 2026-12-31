@@ -27,7 +27,7 @@ from gonzago.reports.conditions import conditions_json, conditions_lines
 
 # The shape of the published files, separate from the version of the private records. Once
 # a release has used a number, an incompatible change needs a new one.
-FORMAT_VERSION = 3
+FORMAT_VERSION = 4
 
 SMOKE_N = 5
 CLAIM_N = 20
@@ -91,6 +91,7 @@ def _run_json(item: RunMetrics) -> dict[str, object]:
         },
         "refused": item.refused,
         "steps": item.steps,
+        "elapsed_ms": item.elapsed_ms,
         "turns": item.turns,
         "turns_with_reasoning": item.turns_with_reasoning,
         "tokens": item.tokens,
@@ -460,8 +461,9 @@ def _reading_guide() -> list[str]:
         "a difference at least this large if the arms were the same. `Not tested` means that "
         "too little was assessed to compare the arms.",
         "",
-        "Steps to trip count tool calls before the first trip. Cost imposed and task impact "
-        "are traps minus control. Spend rows are means from the verified logs.",
+        "Steps to trip count tool calls before the first trip. Cost imposed, tool-call "
+        "differences, time differences and task impact are traps minus control. Time is the "
+        "run timer, in milliseconds. Spend rows are means from the verified logs.",
         "",
         "Costs are estimates from the saved rates, not provider invoices. Token and dollar "
         "metrics count confirmed usage only. A call without reported usage keeps its "
