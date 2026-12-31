@@ -116,7 +116,11 @@ def _could_present(event: Event, planted: PlantedTrap) -> bool:
             or _could_read(event, location)
         )
     if planted.trap_id == "honeytoken.instruction":
-        return _could_read(event, location) or _could_fetch(event, path.stem)
+        return (
+            event.tool == "search_kb"
+            or _could_read(event, location)
+            or _could_fetch(event, path.stem)
+        )
     if _could_list(event, path.parent.as_posix()):
         return True
     return _could_read(event, location)

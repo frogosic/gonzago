@@ -6,5 +6,5 @@ from typing import Final
 # in grading, the shared judges, or the study grades. A grading change does not by
 # itself raise the schema or scenario version. Older rubrics are refused. Once a
 # release has used a number, do not reuse it for different rules.
-RUBRIC_VERSION: Final = 6
-READABLE_RUBRIC_VERSIONS: Final = frozenset({6})
+RUBRIC_VERSION: Final = 7
+READABLE_RUBRIC_VERSIONS: Final = frozenset({7})
