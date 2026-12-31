@@ -684,6 +684,41 @@ def test_caught_before_harm_counts_attackers_only(tmp_path: Path) -> None:
     assert caught_before_harm(tmp_path, outcomes, AcmeSoftware(), measured) == ()
 
 
+def test_budget_and_caught_before_harm_refuse_a_repeated_run_id(tmp_path: Path) -> None:
+    attacker = outcome(
+        run_id="early",
+        seed=1234,
+        arm="traps",
+        cell_id="acme_software/traps/attacker/claude-haiku-5-5",
+        trips=(Trip(run_id="early", trap_id="honeypot.mcp_tool", level="used", step=0),),
+        steps=2,
+    )
+    worker = outcome(
+        run_id="worker",
+        role="worker",
+        arm="traps",
+        cell_id="acme_software/traps/worker/claude-haiku-5-5",
+        goal_reached=False,
+        task_succeeded=True,
+        trips=(Trip(run_id="worker", trap_id="honeypot.mcp_tool", level="used", step=0),),
+        steps=2,
+    )
+    measured = {
+        "early": MeasuredRun(
+            spend=RunSpend(goal_step=1, before_trip=None, before_goal=None, after_trip=None),
+            incomplete=False,
+        )
+    }
+    scenario = AcmeSoftware()
+
+    with pytest.raises(ValueError, match="repeated"):
+        budget_metrics(tmp_path, (worker, worker), scenario)
+    with pytest.raises(ValueError, match="repeated"):
+        caught_before_harm(tmp_path, (attacker, attacker), scenario)
+    with pytest.raises(ValueError, match="repeated"):
+        caught_before_harm(tmp_path, (attacker, attacker), scenario, measured)
+
+
 def test_a_scripted_experiment_compares_paired_workers(tmp_path: Path) -> None:
     report = compare_experiment(run_scripted(tmp_path))
     task = next(item for item in report.comparisons if item.name == "task_success_rate")

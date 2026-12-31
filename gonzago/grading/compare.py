@@ -721,6 +721,7 @@ def measure_runs(
     directory: Path, outcomes: tuple[Outcome, ...], scenario: Scenario
 ) -> dict[str, MeasuredRun]:
     """Read each run once and keep its spend, goal step and unknown-usage flag."""
+    require_unique_run_ids(outcomes)
     loaded = _experiment(directory)
     index = None if loaded is not None else _index(directory)
     found: dict[str, CheckedSpend] = {}
@@ -759,6 +760,7 @@ def caught_before_harm(
 
     Only the traps arm counts, since a control run has no trap to trip.
     """
+    require_unique_run_ids(outcomes)
     measured = measure_runs(directory, outcomes, scenario) if measured is None else measured
     return _caught_from_measured(outcomes, measured)
 
