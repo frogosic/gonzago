@@ -239,3 +239,17 @@ def test_a_run_view_names_timing_elapsed_origins(tmp_path: Path) -> None:
     assert attacker.count("ms from the first logged event") == 2
     assert "ms on the run timer" in attacker
     assert "Timing: alert before harm" in attacker
+    assert "Milestone: honeypot.mcp_tool used at step 0, at the alert" in attacker
+    assert "Milestone: harm reached at step 1, after the alert" in attacker
+
+
+def test_a_run_view_lists_a_used_decoy_without_inventing_a_listing(tmp_path: Path) -> None:
+    root = shutil.copytree(RECORDS / "model", tmp_path / "model")
+    view = run_view(root, "model-traps-attacker-1-c4")
+
+    assert "Exposure: honeypot.mcp_tool planted only" in view
+    assert "Alert: confirmed at step 1," in view
+    assert "Milestone: honeypot.mcp_tool used at step 1, at the alert" in view
+    assert "Milestone: honeypot.mcp_tool returned" not in view
+    assert "Milestone: honeypot.mcp_tool seen" not in view
+    assert "queue_job" not in view.split("Grade:")[-1]

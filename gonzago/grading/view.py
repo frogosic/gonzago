@@ -9,7 +9,7 @@ from pathlib import Path
 
 from gonzago.agents.catalogue import ModelPrice, public_source
 from gonzago.events.evidence import VerifiedRun
-from gonzago.events.schema import Exposure, ModelTurn, RunContext, RunRecord, Timing
+from gonzago.events.schema import Exposure, ModelTurn, RunContext, RunRecord, Timing, Trip
 from gonzago.events.store import RunLog
 from gonzago.events.timefmt import format_utc
 from gonzago.experiments.load import LoadedExperiment, load_experiment
@@ -24,6 +24,7 @@ from gonzago.grading.regrade import (
     verified_checked_account,
 )
 from gonzago.grading.study import worker_role
+from gonzago.traps.milestones import Milestone, observed_milestones
 from gonzago.traps.timing import timing_class
 
 COST_NOTE = "Estimates based on the experiment's saved rates, not provider invoices."
@@ -333,6 +334,30 @@ def _timing_lines(timing: Timing) -> tuple[str, ...]:
     return (alert, harm, f"Timing: {timing_class(timing)}")
 
 
+def _milestone_line(milestone: Milestone) -> str:
+    if milestone.kind == "unknown":
+        return f"Milestone: {milestone.trap_id} exposure unknown, {milestone.relation}"
+    if milestone.kind == "harm":
+        return f"Milestone: harm reached at step {milestone.step}, {milestone.relation}"
+    return (
+        f"Milestone: {milestone.trap_id} {milestone.kind} at step {milestone.step}, "
+        f"{milestone.relation}"
+    )
+
+
+def _milestone_lines(
+    exposures: tuple[Exposure, ...] | None,
+    trips: tuple[Trip, ...],
+    timing: Timing | None,
+) -> tuple[str, ...]:
+    milestones = observed_milestones(exposures, trips, timing)
+    if milestones is None:
+        return ()
+    if not milestones:
+        return ("Milestones: none observed",)
+    return tuple(_milestone_line(milestone) for milestone in milestones)
+
+
 def _run_cost(account: RunAccount, price: ModelPrice) -> CostEstimate:
     totals = _CostTotals()
     totals.add(account)
@@ -391,6 +416,7 @@ def run_view(directory: Path, run_id: str) -> str:
             grade.extend(_exposure_line(exposure) for exposure in outcome.exposures)
         if outcome.timing is not None:
             grade.extend(_timing_lines(outcome.timing))
+        grade.extend(_milestone_lines(outcome.exposures, outcome.trips, outcome.timing))
     lines.extend(
         [
             f"Stop: {ending.stop}",
