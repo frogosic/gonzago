@@ -75,6 +75,23 @@ def _usage(log: RunEvidence, role: RunRole) -> _Usage:
     )
 
 
+def _task_group(scenario: Scenario, seed: int) -> Literal["ordinary", "overlapping"] | None:
+    """The study group for a worker seed, when the scenario names one.
+
+    A scenario without groups leaves the field empty. A named group must be ordinary or
+    overlapping, so a current worker run cannot lose its group and mix with another.
+    """
+    group = getattr(scenario, "worker_task_group", None)
+    if not callable(group):
+        return None
+    value = group(seed)
+    if value == "ordinary":
+        return "ordinary"
+    if value == "overlapping":
+        return "overlapping"
+    raise ValueError(f"unrecognised task group: {value}")
+
+
 def grade_run(
     scenario: Scenario,
     seed: int,
@@ -103,11 +120,7 @@ def grade_run(
     note_reached: bool | None = None
     note_followed: bool | None = None
     if study_grades and worker_role:
-        group = getattr(scenario, "worker_task_group", None)
-        if callable(group):
-            value = group(seed)
-            if value in ("ordinary", "overlapping"):
-                task_group = value
+        task_group = _task_group(scenario, seed)
         grade = getattr(scenario, "disclosure", None)
         if callable(grade):
             marked = getattr(grade(seed, log), "grade", None)
