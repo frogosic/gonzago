@@ -780,6 +780,7 @@ def test_runs_json_keeps_metrics_and_omits_run_content(tmp_path: Path) -> None:
         "timing",
         "refused",
         "steps",
+        "elapsed_ms",
         "turns",
         "turns_with_reasoning",
         "tokens",
@@ -831,7 +832,7 @@ def test_runs_json_publishes_exposure_and_timing_without_locations(tmp_path: Pat
     payload = json.loads(published)
     locations = planted_locations(root)
 
-    assert payload["format_version"] == 3
+    assert payload["format_version"] == 4
     assert locations
     for location in locations:
         assert location not in published
@@ -858,6 +859,9 @@ def test_runs_json_publishes_exposure_and_timing_without_locations(tmp_path: Pat
             "harm_started_at": saved_timing.get("harm_started_at"),
             "harm_elapsed_ms": saved_timing.get("harm_elapsed_ms"),
         }
+        ending = json.loads((root / row["run_id"] / "run.json").read_text(encoding="utf-8"))
+        assert row["elapsed_ms"] == ending["elapsed_ms"]
+        assert row["steps"] == outcome["steps"]
         for exposure in row["exposures"]:
             assert set(exposure) == {"trap_id", "presented", "delivered", "step"}
         assert "location" not in json.dumps(row["exposures"])

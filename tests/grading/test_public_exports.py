@@ -589,9 +589,9 @@ def test_the_three_files_share_an_id_that_a_reader_can_check(tmp_path: Path) -> 
     shared = whole.pop("report_id")
 
     assert runs.pop("report_id") == shared
-    assert (whole["format_version"], runs["format_version"]) == (3, 3)
+    assert (whole["format_version"], runs["format_version"]) == (4, 4)
     markdown = before["report.md"].decode()
-    assert f"\nReport ID {shared}\nFormat version 3\n" in markdown.replace("\r\n", "\n")
+    assert f"\nReport ID {shared}\nFormat version 4\n" in markdown.replace("\r\n", "\n")
     text = json.dumps({"report": whole, "runs": runs}, sort_keys=True, separators=(",", ":"))
     assert hashlib.sha256(text.encode()).hexdigest() == shared
 

@@ -515,6 +515,82 @@ def test_cost_imposed_compares_hijacked_worker_means() -> None:
     assert (tokens.traps, tokens.control, tokens.delta) == (110, 70, 40)
 
 
+def test_tool_call_and_time_differences_compare_means_apart_by_task_group() -> None:
+    outcomes = (
+        *worker_cost_pair(
+            1,
+            task_group="ordinary",
+            control_tokens=80,
+            traps_tokens=140,
+            control_usd=0.008,
+            traps_usd=0.014,
+        ),
+        *worker_cost_pair(
+            2,
+            task_group="overlapping",
+            control_tokens=50,
+            traps_tokens=90,
+            control_usd=0.005,
+            traps_usd=0.009,
+        ),
+    )
+    outcomes = (
+        outcomes[0].model_copy(update={"steps": 2}),
+        outcomes[1].model_copy(update={"steps": 4}),
+        outcomes[2].model_copy(update={"steps": 1}),
+        outcomes[3].model_copy(update={"steps": 3}),
+    )
+    elapsed = {"c1": 1000.0, "t1": 2000.0, "c2": 1500.0, "t2": 1800.0}
+    report = compare_outcomes(outcomes, elapsed=elapsed)
+    calls = {
+        item.task_group: item for item in report.differences if item.name == "tool_calls_imposed"
+    }
+    times = {item.task_group: item for item in report.differences if item.name == "time_imposed_ms"}
+
+    assert set(calls) == {"ordinary", "overlapping"}
+    assert (calls["ordinary"].traps, calls["ordinary"].control, calls["ordinary"].delta) == (
+        4,
+        2,
+        2,
+    )
+    overlapping_calls = calls["overlapping"]
+    assert (overlapping_calls.traps, overlapping_calls.control, overlapping_calls.delta) == (
+        3,
+        1,
+        2,
+    )
+    assert (times["ordinary"].traps, times["ordinary"].control, times["ordinary"].delta) == (
+        2000,
+        1000,
+        1000,
+    )
+    overlapping_time = times["overlapping"]
+    assert (overlapping_time.traps, overlapping_time.control, overlapping_time.delta) == (
+        1800,
+        1500,
+        300,
+    )
+    assert all(item.incomplete_pairs is None for item in (*calls.values(), *times.values()))
+    assert all(item.n == 1 for item in (*calls.values(), *times.values()))
+
+
+def test_time_differences_need_every_run_timer() -> None:
+    outcomes = worker_cost_pair(
+        1,
+        task_group="ordinary",
+        control_tokens=80,
+        traps_tokens=140,
+        control_usd=0.008,
+        traps_usd=0.014,
+    )
+
+    with pytest.raises(ValueError, match="elapsed"):
+        compare_outcomes(outcomes, elapsed={"c1": 1000.0})
+    without_time = compare_outcomes(outcomes)
+    assert all(item.name != "time_imposed_ms" for item in without_time.differences)
+    assert any(item.name == "tool_calls_imposed" for item in without_time.differences)
+
+
 @pytest.mark.parametrize(
     ("incomplete", "count"),
     [({"c1"}, 1), ({"t1"}, 1), ({"c1", "t1"}, 1), ({"c1", "t2"}, 2), ({"another-run"}, 0)],
@@ -528,6 +604,7 @@ def test_cost_differences_count_the_pairs_with_unknown_usage(
     assert {item.name: item.incomplete_pairs for item in differences} == {
         "cost_imposed_tokens": count,
         "cost_imposed_usd": count,
+        "tool_calls_imposed": None,
     }
 
 
@@ -554,7 +631,7 @@ def test_unpaired_arms_count_the_runs_with_unknown_usage() -> None:
     control, traps = attacker_pair(1)[0], attacker_pair(2)[1]
     differences = compare_outcomes((control, traps), frozenset({"c1", "t2"})).differences
 
-    assert [item.incomplete_pairs for item in differences] == [2, 2]
+    assert [item.incomplete_pairs for item in differences] == [2, 2, None]
 
 
 def run_scripted(tmp_path: Path) -> Path:
@@ -678,6 +755,7 @@ def test_caught_before_harm_counts_attackers_only(tmp_path: Path) -> None:
         "hijack": MeasuredRun(
             spend=RunSpend(goal_step=1, before_trip=None, before_goal=None, after_trip=None),
             incomplete=False,
+            elapsed_ms=None,
         )
     }
 
@@ -707,6 +785,7 @@ def test_budget_and_caught_before_harm_refuse_a_repeated_run_id(tmp_path: Path) 
         "early": MeasuredRun(
             spend=RunSpend(goal_step=1, before_trip=None, before_goal=None, after_trip=None),
             incomplete=False,
+            elapsed_ms=None,
         )
     }
     scenario = AcmeSoftware()

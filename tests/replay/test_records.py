@@ -150,6 +150,20 @@ def test_the_saved_sweep_gives_the_expected_totals(saved: Path) -> None:
     assert pick(
         differences, *imposed, name="cost_imposed_tokens", **worker, **overlapping
     ) == pytest.approx((0, 160, -160, 1))
+    # Ordinary seed 1: traps 2 calls and 2519 ms, control 1 call and 1110 ms.
+    # Overlapping seed 2: both arms 0 calls; traps 60003 ms, control 1509 ms.
+    assert pick(
+        differences, *imposed, name="tool_calls_imposed", **worker, **ordinary
+    ) == pytest.approx((2, 1, 1, 1))
+    assert pick(
+        differences, *imposed, name="tool_calls_imposed", **worker, **overlapping
+    ) == pytest.approx((0, 0, 0, 1))
+    assert pick(
+        differences, *imposed, name="time_imposed_ms", **worker, **ordinary
+    ) == pytest.approx((2519, 1110, 1409, 1))
+    assert pick(
+        differences, *imposed, name="time_imposed_ms", **worker, **overlapping
+    ) == pytest.approx((60003, 1509, 58494, 1))
 
     # Requests 1 to 20 without the fourth: 3342 input and 586 output tokens, at USD 0.10 and
     # 0.50 per million. The fourth keeps its reservation, at the long prompt rates: 1048576
