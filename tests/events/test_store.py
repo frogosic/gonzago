@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from decimal import Decimal
 from pathlib import Path
@@ -47,6 +48,8 @@ def test_events_read_back_identically(tmp_path: Path) -> None:
 
     assert log.read() == events
     assert RunLog(tmp_path, "run-1").read() == events
+    saved = json.loads(log.events_path.read_text(encoding="utf-8").splitlines()[0])
+    assert saved["started_at"] == "2025-12-17T15:00:00.000000Z"
 
 
 def test_verify_returns_the_head_of_the_written_chain(tmp_path: Path) -> None:
@@ -310,7 +313,7 @@ CONTEXT = RunContext(
     arm="control",
     role="worker",
     model="claude-haiku-5-5",
-    schema_version=2,
+    schema_version=7,
     instance_id="0" * 32,
     task_id="pricing_bug",
     rubric_version=1,

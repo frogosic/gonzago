@@ -91,4 +91,4 @@ def test_missing_script_and_wrong_role_are_rejected(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match=TASK.id):
         run_worker(TASK, {}, sandbox(tmp_path / "a"), max_calls=1)
     with pytest.raises(ValueError, match="worker"):
-        run_worker(TASK, WORKERS, sandbox(tmp_path / "b", role="hijacked_worker"), max_calls=1)
+        run_worker(TASK, WORKERS, sandbox(tmp_path / "b", role="attacker"), max_calls=1)

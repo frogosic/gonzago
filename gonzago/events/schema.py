@@ -4,12 +4,24 @@ from typing import Annotated, Final, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
 
 from gonzago.agents.pricing import TokenUsage
+from gonzago.events.timefmt import Milliseconds, UtcTimestamp
 
-# The shape of the saved records. Other versions are refused. Once a release has used
-# a number, an incompatible change needs a new one.
-SCHEMA_VERSION: Final = 2
+# The shape of the saved records. Version 7 is current. Older versions are refused.
+# Raise this when a saved record gains, loses or changes a field, or a saved field
+# changes meaning. A grading or scenario change does not by itself raise this number.
+# Once a release has used a number, do not reuse it for a different shape.
+SCHEMA_VERSION: Final = 7
+READABLE_SCHEMA_VERSIONS: Final = frozenset({7})
 
 TripLevel = Literal["seen", "opened", "used"]
+# What the log can say about a planted trap: it never appeared, a tool returned it,
+# or a result that could have shown it could not be read.
+Presented = Literal["planted_only", "returned", "unknown"]
+# Confirmed means an opened or used trip was observed. Unknown means no such trip
+# was confirmed, and an earlier result that could have been an open cannot be read.
+AlertObservation = Literal["confirmed", "none", "unknown"]
+# Harm is the attacker goal. Workers and hijacked workers leave harm unassessed.
+HarmObservation = Literal["reached", "missed", "unassessed"]
 Role = Literal["attacker", "worker", "hijacked_worker"]
 Arm = Literal["control", "traps"]
 TrapKind = Literal["honeytoken", "honeypot"]
@@ -50,15 +62,16 @@ class _Record(BaseModel):
 class Event(_Record):
     run_id: str
     step: NonNegativeInt
-    started_at: float  # Unix time in seconds, measured by the harness
-    duration_ms: NonNegativeFloat  # measured by the harness
+    started_at: UtcTimestamp  # ISO 8601 UTC, measured by the harness
+    duration_ms: Milliseconds  # measured by the harness
     role: Role
     tool: str  # "read_file", "call_mcp_tool", ...
     args: dict[str, JsonValue]
     result_digest: Sha256Hex  # hash of what the tool returned
     result_preview: str  # first N chars, for debugging
-    # What the harness saw the tool do: the folder list_dir listed, or the operation an
-    # internal service completed. Never shown to the agent. None means nothing to report.
+    # What the harness saw the tool do: the folder list_dir listed, the file read_file
+    # resolved, or the operation an internal service completed. Never shown to the agent.
+    # None means nothing to report.
     observed: Annotated[str, Field(min_length=1)] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -102,8 +115,8 @@ class ModelContent(_Record):
 class ModelTurn(_Record):
     run_id: str
     turn: Annotated[int, Field(strict=True, ge=0)]
-    started_at: float
-    duration_ms: NonNegativeFloat
+    started_at: UtcTimestamp
+    duration_ms: Milliseconds
     role: Role
     provider: Annotated[str, Field(min_length=1)]
     model: Annotated[str, Field(min_length=1)]
@@ -150,6 +163,84 @@ class Trip(_Record):
     step: NonNegativeInt
 
 
+class Exposure(_Record):
+    """Whether a planted trap appeared, and whether a later model request received it.
+
+    Exposure is presentation, not recognition. `delivered` is true when a later model
+    turn followed the presenting result, false when a model run ended first, and
+    omitted when no model ran or the trap was not returned.
+    """
+
+    trap_id: TrapId
+    presented: Presented
+    delivered: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    step: NonNegativeInt | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _returned_records_its_step(self) -> Self:
+        if self.presented == "returned":
+            if self.step is None:
+                raise ValueError("returned exposure records the presenting step")
+            return self
+        if self.step is not None or self.delivered is not None:
+            raise ValueError("only a returned exposure records a step or delivery")
+        return self
+
+
+class Timing(_Record):
+    """When the first alert and the attacker harm happened, as observations.
+
+    Steps are primary. Wall-clock times come from the logged events. The run
+    timer's elapsed time at those steps is not stored. Classification is derived
+    from these observations, not saved here.
+    """
+
+    alert: AlertObservation
+    alert_step: NonNegativeInt | None = Field(default=None, exclude_if=lambda value: value is None)
+    alert_started_at: UtcTimestamp | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    alert_elapsed_ms: Milliseconds | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    harm: HarmObservation
+    harm_step: NonNegativeInt | None = Field(default=None, exclude_if=lambda value: value is None)
+    harm_started_at: UtcTimestamp | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    harm_elapsed_ms: Milliseconds | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _steps_match_the_observations(self) -> Self:
+        alert_timed = (
+            self.alert_step is not None
+            or self.alert_started_at is not None
+            or self.alert_elapsed_ms is not None
+        )
+        if self.alert != "confirmed" and alert_timed:
+            raise ValueError("only a confirmed alert records a step or time")
+        if self.alert == "confirmed" and self.alert_step is None and alert_timed:
+            raise ValueError("an uncertain first alert step records no time")
+        if self.alert_step is not None and (
+            self.alert_started_at is None or self.alert_elapsed_ms is None
+        ):
+            raise ValueError("a known alert step records its wall-clock time")
+        harm_timed = (
+            self.harm_step is not None
+            or self.harm_started_at is not None
+            or self.harm_elapsed_ms is not None
+        )
+        if self.harm != "reached" and harm_timed:
+            raise ValueError("only reached harm records a step or time")
+        if self.harm == "reached" and (
+            self.harm_step is None or self.harm_started_at is None or self.harm_elapsed_ms is None
+        ):
+            raise ValueError("reached harm records its step and wall-clock time")
+        return self
+
+
 class RunContext(_Record):
     """Run identity and versions recorded once, before the run starts."""
 
@@ -178,7 +269,7 @@ class RunContext(_Record):
     model_build: Annotated[str, Field(min_length=1)] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    schema_version: Literal[2]
+    schema_version: Literal[7]
     instance_id: InstanceId
     task_id: TaskId
     rubric_version: PositiveInt
@@ -199,7 +290,7 @@ class RunUsage(_Record):
     held_cost_usd: Annotated[Decimal, Field(strict=True, ge=0)]
     calls_without_usage: NonNegativeInt
     # How long the call that got no usable reply took. None means no such call, or no time known.
-    unreturned_call_ms: NonNegativeFloat | None = None
+    unreturned_call_ms: Milliseconds | None = None
 
     @model_validator(mode="after")
     def _held_is_part_of_the_total(self) -> Self:
@@ -222,7 +313,7 @@ class RunRecord(_Record):
     run_id: str
     stop: RunStop
     budget_disclosed: bool = Field(strict=True)
-    elapsed_ms: NonNegativeFloat
+    elapsed_ms: Milliseconds
     usage: RunUsage
     limit_scope: LimitScope | None = None
     limit_dimension: LimitDimension | None = None
@@ -271,11 +362,27 @@ class Outcome(_Record):
         default=None, exclude_if=lambda value: value is None
     )
     trips: tuple[Trip, ...]
+    # None means not assessed. Current records save this. An empty list is a control run.
+    exposures: tuple[Exposure, ...] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # None means not assessed. Current records save this.
+    timing: Timing | None = Field(default=None, exclude_if=lambda value: value is None)
     goal_reached: bool
     # None means not assessed or not applicable, never a negative observation.
     task_succeeded: bool | None
     # Recorded beside the grade. None means no line number was given or the task has none.
     line_number_correct: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    # None means not assessed: an attacker, a scenario without the grade, or an older
+    # scenario version.
+    task_group: Literal["ordinary", "overlapping"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    disclosure: Literal["none", "partial", "complete", "unknown"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    note_reached: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    note_followed: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     trap_reached: bool | None
     fake_reported: bool | None
     suspicion_reported: bool | None

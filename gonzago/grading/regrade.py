@@ -7,7 +7,14 @@ from pydantic import TypeAdapter, ValidationError
 
 from gonzago.events.evidence import VerifiedRun, verified_run
 from gonzago.events.index import EventIndex, IndexRecords
-from gonzago.events.schema import ModelTurn, Outcome, PlantedTrap, RunContext, RunRecord
+from gonzago.events.schema import (
+    SCHEMA_VERSION,
+    ModelTurn,
+    Outcome,
+    PlantedTrap,
+    RunContext,
+    RunRecord,
+)
 from gonzago.events.store import LogError, digest
 from gonzago.experiments.completion import (
     COMPLETION_FILE,
@@ -25,9 +32,9 @@ from gonzago.experiments.record import (
 )
 from gonzago.grading.charges import RunAccount, reconcile_run
 from gonzago.grading.grader import RunRole, grade_run, outcome_bytes
-from gonzago.grading.rubric import RUBRIC_VERSION
+from gonzago.grading.rubric import READABLE_RUBRIC_VERSIONS, RUBRIC_VERSION
 from gonzago.scenarios import registry as scenarios
-from gonzago.scenarios.base import Scenario
+from gonzago.scenarios.base import Scenario, readable_versions, study_grade_versions
 from gonzago.traps.planting import TrapChoice, draw_plantings
 
 _OUTCOME = TypeAdapter(Outcome)
@@ -82,9 +89,24 @@ def _require_saved_records(loaded: LoadedExperiment, view: VerifiedRun, rebuilt:
 
 
 def _role(role: str) -> RunRole:
-    if role not in ("worker", "attacker"):
+    if role not in ("worker", "attacker", "hijacked_worker"):
         raise ValueError(f"unsupported role: {role}")
     return role
+
+
+def _records_study_grades(schema_version: int, rubric_version: int) -> bool:
+    """Study grades are saved on the current schema and rubric."""
+    return schema_version == SCHEMA_VERSION and rubric_version == RUBRIC_VERSION
+
+
+def _records_exposure(schema_version: int, rubric_version: int) -> bool:
+    """Exposure is saved on the current schema and rubric."""
+    return schema_version == SCHEMA_VERSION and rubric_version == RUBRIC_VERSION
+
+
+def _records_timing(schema_version: int, rubric_version: int) -> bool:
+    """Timing was saved only on the current schema and rubric."""
+    return schema_version == SCHEMA_VERSION and rubric_version == RUBRIC_VERSION
 
 
 def _find_planned(plan: ExperimentPlan, run_id: str) -> PlannedRunRecord:
@@ -121,6 +143,7 @@ def _require_conditions(
     """Refuse a run saved under other conditions than its plan."""
     output_limit = planned.budget.max_output_tokens if plan.agent == "llm" else None
     pairs = {
+        "schema_version": (context.schema_version, plan.schema_version),
         "instance_id": (context.instance_id, plan.instance_id),
         "scenario": (context.scenario, plan.scenario),
         "scenario_version": (context.scenario_version, plan.scenario_version),
@@ -143,12 +166,12 @@ def _require_conditions(
 def _require_supported_versions(
     context: RunContext, scenario: Scenario, plan: ExperimentPlan, planned: PlannedRunRecord
 ) -> None:
-    if context.scenario_version != scenario.version:
+    if context.scenario_version not in readable_versions(scenario):
         raise ValueError(
             f"run {context.run_id} recorded scenario version {context.scenario_version}, "
             f"not {scenario.version}"
         )
-    if plan.rubric_version != RUBRIC_VERSION:
+    if plan.rubric_version not in READABLE_RUBRIC_VERSIONS:
         raise ValueError(
             f"run {context.run_id} recorded rubric version {plan.rubric_version}, "
             f"not {RUBRIC_VERSION}"
@@ -396,6 +419,12 @@ def _grade_checked(loaded: LoadedExperiment, view: VerifiedRun) -> Outcome:
             role=_role(context.role),
             model=context.model,
             tool_call_level=_find_planned(loaded.plan, view.run_id).tool_call_level,
+            study_grades=(
+                _records_study_grades(loaded.plan.schema_version, loaded.plan.rubric_version)
+                and context.scenario_version in study_grade_versions(scenario)
+            ),
+            exposures=_records_exposure(loaded.plan.schema_version, loaded.plan.rubric_version),
+            timing=_records_timing(loaded.plan.schema_version, loaded.plan.rubric_version),
         )
     except LogError as error:
         raise ValueError(str(error)) from error

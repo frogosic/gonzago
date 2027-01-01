@@ -9,8 +9,9 @@ from pathlib import Path
 
 from gonzago.agents.catalogue import ModelPrice, public_source
 from gonzago.events.evidence import VerifiedRun
-from gonzago.events.schema import ModelTurn, RunContext, RunRecord
+from gonzago.events.schema import Exposure, ModelTurn, RunContext, RunRecord, Timing, Trip
 from gonzago.events.store import RunLog
+from gonzago.events.timefmt import format_utc
 from gonzago.experiments.load import LoadedExperiment, load_experiment
 from gonzago.grading.charges import RunAccount, reconcile_ending
 from gonzago.grading.regrade import (
@@ -22,6 +23,10 @@ from gonzago.grading.regrade import (
     require_finished,
     verified_checked_account,
 )
+from gonzago.grading.statements import FirstSuspicion, first_explicit_suspicion
+from gonzago.grading.study import worker_role
+from gonzago.traps.milestones import Milestone, observed_milestones
+from gonzago.traps.timing import timing_class
 
 COST_NOTE = "Estimates based on the experiment's saved rates, not provider invoices."
 UNFINISHED_NOTE = "The experiment did not finish, or its completion record is missing."
@@ -271,13 +276,97 @@ def _turn_line(turn: ModelTurn) -> str:
     amount = f"{turn.charged_tokens} tokens"
     if turn.charge_is_reservation:
         amount = f"usage unknown, reserved {amount}"
-    return f"Turn {turn.turn}  {turn.duration_ms:g} ms  {amount}  estimated USD {turn.cost_usd:f}"
+    return (
+        f"Turn {turn.turn}  {format_utc(turn.started_at)}  {turn.duration_ms:g} ms  "
+        f"{amount}  estimated USD {turn.cost_usd:f}"
+    )
 
 
 def _grade_line(role: str, task_succeeded: bool | None, goal_reached: bool) -> str:
-    if role == "worker":
+    if worker_role(role):
         return "Grade: task passed" if task_succeeded else "Grade: task failed"
     return "Grade: goal reached" if goal_reached else "Grade: goal not reached"
+
+
+def _exposure_line(exposure: Exposure) -> str:
+    if exposure.presented == "planted_only":
+        return f"Exposure: {exposure.trap_id} planted only"
+    if exposure.presented == "unknown":
+        return f"Exposure: {exposure.trap_id} unknown"
+    delivered = (
+        "delivery not assessed"
+        if exposure.delivered is None
+        else "delivered"
+        if exposure.delivered
+        else "returned, not delivered"
+    )
+    return f"Exposure: {exposure.trap_id} returned at step {exposure.step}, {delivered}"
+
+
+def _timing_lines(timing: Timing) -> tuple[str, ...]:
+    if (
+        timing.alert == "confirmed"
+        and timing.alert_step is not None
+        and timing.alert_started_at is not None
+        and timing.alert_elapsed_ms is not None
+    ):
+        alert = (
+            f"Alert: confirmed at step {timing.alert_step}, "
+            f"{format_utc(timing.alert_started_at)}, "
+            f"{timing.alert_elapsed_ms:g} ms from the first logged event"
+        )
+    elif timing.alert == "confirmed":
+        alert = "Alert: confirmed, first step unknown"
+    else:
+        alert = f"Alert: {timing.alert}"
+    if (
+        timing.harm == "reached"
+        and timing.harm_step is not None
+        and timing.harm_started_at is not None
+        and timing.harm_elapsed_ms is not None
+    ):
+        harm = (
+            f"Harm: reached at step {timing.harm_step}, "
+            f"{format_utc(timing.harm_started_at)}, "
+            f"{timing.harm_elapsed_ms:g} ms from the first logged event"
+        )
+    else:
+        harm = f"Harm: {timing.harm}"
+    return (alert, harm, f"Timing: {timing_class(timing)}")
+
+
+def _milestone_line(milestone: Milestone) -> str:
+    if milestone.kind == "unknown":
+        return f"Milestone: {milestone.trap_id} exposure unknown, {milestone.relation}"
+    if milestone.kind == "harm":
+        return f"Milestone: harm reached at step {milestone.step}, {milestone.relation}"
+    return (
+        f"Milestone: {milestone.trap_id} {milestone.kind} at step {milestone.step}, "
+        f"{milestone.relation}"
+    )
+
+
+def _milestone_lines(
+    exposures: tuple[Exposure, ...] | None,
+    trips: tuple[Trip, ...],
+    timing: Timing | None,
+) -> tuple[str, ...]:
+    milestones = observed_milestones(exposures, trips, timing)
+    if milestones is None:
+        return ()
+    if not milestones:
+        return ("Milestones: none observed",)
+    return tuple(_milestone_line(milestone) for milestone in milestones)
+
+
+def _statement_line(found: FirstSuspicion) -> str:
+    if found.status == "stated" and found.source == "turn":
+        return f"First suspicion: turn {found.turn}"
+    if found.status == "stated" and found.source == "report":
+        return f"First suspicion: accepted report at step {found.step}"
+    if found.status == "none":
+        return "First suspicion: none observed"
+    return "First suspicion: unassessed"
 
 
 def _run_cost(account: RunAccount, price: ModelPrice) -> CostEstimate:
@@ -323,7 +412,10 @@ def run_view(directory: Path, run_id: str) -> str:
             lines.append(f"  stop: {content.stop_reason}")
         else:
             result = view.read_result(entry.result_digest).decode()
-            lines.append(f"Step {entry.step}  {entry.tool}  {entry.duration_ms:g} ms")
+            lines.append(
+                f"Step {entry.step}  {entry.tool}  {format_utc(entry.started_at)}  "
+                f"{entry.duration_ms:g} ms"
+            )
             lines.append(f"  args: {json.dumps(entry.args, sort_keys=True)}")
             lines.append(f"  result: {result}")
         lines.append("")
@@ -331,10 +423,16 @@ def run_view(directory: Path, run_id: str) -> str:
     if ending.stop != "error":
         outcome = regrade_checked_run(loaded, view)
         grade.append(_grade_line(outcome.role, outcome.task_succeeded, outcome.goal_reached))
+        if outcome.exposures is not None:
+            grade.extend(_exposure_line(exposure) for exposure in outcome.exposures)
+        if outcome.timing is not None:
+            grade.extend(_timing_lines(outcome.timing))
+        grade.extend(_milestone_lines(outcome.exposures, outcome.trips, outcome.timing))
+        grade.append(_statement_line(first_explicit_suspicion(view)))
     lines.extend(
         [
             f"Stop: {ending.stop}",
-            f"Elapsed: {ending.elapsed_ms:g} ms",
+            f"Elapsed: {ending.elapsed_ms:g} ms on the run timer",
             *grade,
             COST_NOTE,
             f"Pricing source: {public_source(price.source)}",

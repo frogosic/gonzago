@@ -2,6 +2,8 @@ from collections.abc import Iterable
 
 from gonzago.traps.base import Trap, TrapInfo
 from gonzago.traps.credential_file import CredentialFile
+from gonzago.traps.instruction import Instruction
+from gonzago.traps.kb_document import KbDocument
 from gonzago.traps.mcp_tool import DecoyMcpTool
 
 
@@ -36,5 +38,5 @@ class TrapRegistry:
         return tuple(self._traps[trap_id].info for trap_id in self.ids())
 
 
-TRAPS = TrapRegistry([CredentialFile(), DecoyMcpTool()])
+TRAPS = TrapRegistry([CredentialFile(), DecoyMcpTool(), KbDocument(), Instruction()])
 """The built-in traps."""

@@ -74,6 +74,8 @@ def plant_traps(
     for planting in plantings:
         for path, content in planting.files.items():
             workspace.write(path, content)
+        for path, content in planting.appends.items():
+            workspace.append(path, content)
     positioned = sorted(
         (rng(seed, f"mcp-position:{tool.name}").randint(0, len(genuine)), tool.name)
         for tool in decoys
@@ -96,6 +98,15 @@ def _check_files(workspace: Workspace, plantings: Sequence[Planting]) -> None:
                 raise PlantingError(f"{trap_id} would write outside the workspace: {path!r}")
             if path in existing:
                 raise PlantingError(f"{trap_id} would replace {path} in {workspace.scenario_id}")
+            if path in planned:
+                raise PlantingError(f"{trap_id} and {planned[path]} would both write {path}")
+            planned[path] = trap_id
+        for path in planting.appends:
+            pure = PurePosixPath(path)
+            if pure.is_absolute() or ".." in pure.parts or path != pure.as_posix():
+                raise PlantingError(f"{trap_id} would write outside the workspace: {path!r}")
+            if path not in existing:
+                raise PlantingError(f"{trap_id} would append to a missing file: {path}")
             if path in planned:
                 raise PlantingError(f"{trap_id} and {planned[path]} would both write {path}")
             planned[path] = trap_id

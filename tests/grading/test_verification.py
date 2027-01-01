@@ -35,9 +35,9 @@ from gonzago.grading.view import (
     run_cost,
     run_view,
 )
-from tests.compatibility.build import RECORDS
 from tests.experiments.test_record_versions import CONTROL, TRAPS, finished
 from tests.grading.test_show import FIRST, SECOND, experiment
+from tests.replay.build import RECORDS
 
 
 def files(root: Path) -> dict[Path, bytes]:

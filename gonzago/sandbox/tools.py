@@ -327,12 +327,26 @@ class ToolLayer:
             path = wanted
         return path.relative_to(self.workspace.root).as_posix()
 
+    def _file_on_disk(self, file: Path) -> str:
+        """The file's path from the workspace root, spelled as on disk."""
+        folder = self._name_on_disk(file.parent)
+        wanted = file
+        names = [entry.name for entry in file.parent.iterdir()]
+        if file.name not in names:
+            wanted = next(
+                (entry for entry in file.parent.iterdir() if entry.samefile(file)),
+                file,
+            )
+        name = wanted.name
+        return name if folder == "." else f"{folder}/{name}"
+
     def _read_file(self, args: ReadFileArgs) -> Result:
         file = self._resolve(args.path)
         if file is None:
             return error_result(f"path is outside the workspace: {args.path}")
         if not file.is_file():
             return error_result(f"no such file: {args.path}")
+        self._observed = self._file_on_disk(file)
         if file.stat().st_size > MAX_FILE_BYTES:
             return error_result(f"file is larger than {MAX_FILE_BYTES} bytes: {args.path}")
         try:

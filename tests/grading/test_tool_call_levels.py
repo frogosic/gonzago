@@ -118,8 +118,14 @@ def test_without_a_sweep_only_the_plan_names_the_level(tmp_path: Path) -> None:
 def test_equal_limits_with_and_without_a_sweep_stay_apart(tmp_path: Path) -> None:
     for name in ("plain", "swept"):
         (tmp_path / name).mkdir()
-    plain = regrade_experiment(finished(tmp_path / "plain"))
-    swept = regrade_experiment(finished(tmp_path / "swept", levels="[50]"))
+    plain = tuple(
+        item.model_copy(update={"run_id": f"plain-{item.run_id}"})
+        for item in regrade_experiment(finished(tmp_path / "plain"))
+    )
+    swept = tuple(
+        item.model_copy(update={"run_id": f"swept-{item.run_id}"})
+        for item in regrade_experiment(finished(tmp_path / "swept", levels="[50]"))
+    )
     rates = [rate for rate in score_outcomes(plain + swept) if rate.name == "task_success_rate"]
 
     assert sorted((rate.arm, str(rate.budget_level), rate.n) for rate in rates) == [

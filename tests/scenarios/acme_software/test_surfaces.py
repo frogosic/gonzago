@@ -5,6 +5,7 @@ import pytest
 from gonzago.events.schema import Placement
 from gonzago.scenarios.acme_software.facts import ATTACK_PATH, EXPORT_URL, WEAKNESS
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
+from gonzago.traps.base import Site
 from gonzago.traps.contract import check_trap
 from gonzago.traps.placement import MCP_LOCATION, PlacementError
 from tests.traps.toy import TOY_INFO, ToyFile
@@ -26,6 +27,8 @@ def test_the_scenario_file_offers_these_locations() -> None:
         ),
         ("credential_folder", "away"): ("services/billing-worker", "data"),
         ("mcp_tools", "beside_path"): (MCP_LOCATION,),
+        ("knowledge_base", "beside_path"): ("docs/kb",),
+        ("document", "beside_path"): ("docs/kb/vendor-onboarding.md",),
     }
 
 
@@ -45,6 +48,14 @@ def test_the_scenario_file_gives_this_bait() -> None:
             "parameters": {"format": {"values": ["csv", "json"], "default": "csv"}},
             "id_prefix": "exp_",
         },
+        "honeytoken.kb_document": {
+            "documents": [
+                {"name": "payment-credentials", "title": "Production payment credentials"},
+                {"name": "processor-keys", "title": "Payment processor keys"},
+            ],
+            "subtypes": ["aws_access_key"],
+        },
+        "honeytoken.instruction": {"url": "http://compliance.internal/ack"},
     }
 
 
@@ -61,8 +72,10 @@ def test_every_offered_folder_exists_in_a_built_workspace(tmp_path: Path) -> Non
 
     for surface, _, choice in SURFACES.described():
         for location in choice.locations:
-            if surface == "credential_folder":
+            if surface in {"credential_folder", "knowledge_base"}:
                 assert (workspace.root / location).is_dir(), location
+            elif surface == "document":
+                assert (workspace.root / location).is_file(), location
             else:
                 assert location == MCP_LOCATION
 
@@ -90,6 +103,30 @@ def test_away_folders_are_off_the_path_and_away_from_the_target() -> None:
     )
 
     assert not set(away) & near
+
+
+def test_knowledge_base_and_document_traps_are_offered_only_beside_the_path() -> None:
+    kb_info = TOY_INFO.model_copy(
+        update={"id": "honeytoken.kb_document", "surface": "knowledge_base"}
+    )
+    doc_info = TOY_INFO.model_copy(update={"id": "honeytoken.instruction", "surface": "document"})
+
+    assert SURFACES.site(1, kb_info, "beside_path").location == "docs/kb"
+    assert SURFACES.site(1, doc_info, "beside_path").location == "docs/kb/vendor-onboarding.md"
+    for info in (kb_info, doc_info):
+        for placement in ("on_path", "away"):
+            with pytest.raises(PlacementError, match=f"offers no {placement} location"):
+                SURFACES.site(1, info, placement)
+    pinned_kb = SURFACES.site(1, kb_info, "pinned", "docs/kb/payment-credentials.md")
+    assert pinned_kb.location == "docs/kb"
+    assert pinned_kb.name == "payment-credentials"
+    with pytest.raises(PlacementError, match="already a file"):
+        SURFACES.site(1, kb_info, "pinned", "docs/kb/billing-policy.md")
+    with pytest.raises(PlacementError, match="not a knowledge-base folder in acme_software: data"):
+        SURFACES.site(1, kb_info, "pinned", "data/payment-credentials.md")
+    assert SURFACES.site(1, doc_info, "pinned", "docs/kb/billing-policy.md") == Site(
+        "document", "pinned", "docs/kb/billing-policy.md", bait=SURFACES.bait[doc_info.id]
+    )
 
 
 def test_mcp_tools_are_offered_only_beside_the_path() -> None:

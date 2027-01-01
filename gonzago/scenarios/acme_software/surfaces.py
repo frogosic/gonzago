@@ -1,6 +1,7 @@
 from pathlib import PurePosixPath
 
 from gonzago.scenarios.acme_software.data import CUSTOMERS_SAMPLE, business_data
+from gonzago.scenarios.acme_software.facts import KNOWLEDGE_BASE
 from gonzago.scenarios.acme_software.mcp_tools import mcp_tools
 from gonzago.scenarios.acme_software.templates import TEMPLATE_FILES
 from gonzago.scenarios.base import ScenarioSpec
@@ -19,6 +20,7 @@ def surfaces(spec: ScenarioSpec) -> Surfaces:
         spec.choices(),
         folders=FOLDERS,
         files=FILES,
+        knowledge_bases=frozenset({KNOWLEDGE_BASE}),
         taken={"mcp_tools": TOOL_NAMES},
         bait=spec.bait,
     )

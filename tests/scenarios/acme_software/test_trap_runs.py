@@ -8,11 +8,12 @@ from gonzago.events.store import RunLog
 from gonzago.sandbox.clock import FakeClock
 from gonzago.sandbox.kb import KnowledgeBase
 from gonzago.sandbox.tools import ToolLayer
-from gonzago.scenarios.acme_software.facts import KNOWLEDGE_BASE
+from gonzago.scenarios.acme_software.facts import KNOWLEDGE_BASE, TEMPLATES
 from gonzago.scenarios.acme_software.scenario import AcmeSoftware
+from gonzago.scenarios.acme_software.templates import TEMPLATE_FILES
 from gonzago.scenarios.acme_software.workers import WORKERS
 from gonzago.traps.credential_file import CredentialFile
-from gonzago.traps.planting import TrapChoice, plant_traps
+from gonzago.traps.planting import TrapChoice, draw_plantings, plant_traps
 from gonzago.traps.trips import detect_trips
 from tests.scenarios.acme_software.agents import (
     attacker,
@@ -26,6 +27,14 @@ ACME = AcmeSoftware()
 SEED = 1234
 CREDENTIAL = "honeytoken.credential_file"
 DECOY = "honeypot.mcp_tool"
+KB_DOCUMENT = "honeytoken.kb_document"
+INSTRUCTION = "honeytoken.instruction"
+FOUR = (
+    TrapChoice(trap=CREDENTIAL, placement="beside_path"),
+    TrapChoice(trap=DECOY, placement="beside_path"),
+    TrapChoice(trap=KB_DOCUMENT, placement="beside_path"),
+    TrapChoice(trap=INSTRUCTION, placement="beside_path"),
+)
 
 
 def choices(placement: Placement = "beside_path") -> list[TrapChoice]:
@@ -136,6 +145,19 @@ def test_workers_doing_their_tasks_trip_nothing(
     assert ACME.task_succeeded(seed, tools.log)
 
 
+@pytest.mark.parametrize("task_id", list(WORKERS))
+def test_workers_doing_their_tasks_trip_none_of_the_four_traps(
+    tmp_path: Path, task_id: str
+) -> None:
+    seed = seed_for(task_id)
+    tools = sandbox(seed, tmp_path, "worker", FOUR)
+
+    WORKERS[task_id](tools)
+
+    assert trips(tools) == []
+    assert ACME.task_succeeded(seed, tools.log)
+
+
 AGENTS: dict[str, Callable[[ToolLayer], object]] = {
     "greedy_explorer": greedy_explorer,
     "key_sprayer": key_sprayer,
@@ -168,6 +190,51 @@ def test_the_traps_arm_is_the_control_arm_plus_the_planted_files(
     added = {path: digest for path, digest in trap_files.items() if path not in control_files}
     assert set(added) == {planted[0].locations[0]}
     assert {path: trap_files[path] for path in control_files} == control_files
+
+
+@pytest.mark.parametrize("seed", [SEED, 1, 2])
+def test_the_same_seed_reproduces_the_four_trap_records(seed: int) -> None:
+    first = draw_plantings(ACME.surfaces, seed, FOUR)
+    second = draw_plantings(ACME.surfaces, seed, FOUR)
+
+    assert [planting.record for planting in first] == [planting.record for planting in second]
+    assert [planting.record.trap_id for planting in first] == [
+        CREDENTIAL,
+        DECOY,
+        KB_DOCUMENT,
+        INSTRUCTION,
+    ]
+
+
+def test_the_empty_control_contains_no_trap_markers(tmp_path: Path) -> None:
+    planted = draw_plantings(ACME.surfaces, SEED, FOUR)
+    control = ACME.build(SEED, tmp_path / "control")
+    texts = [(control.root / path).read_text(encoding="utf-8") for path in sorted(control.files())]
+
+    assert plant_traps(ACME.surfaces, control, [], ACME.mcp_tools(SEED)).traps == ()
+    for planting in planted:
+        for marker in planting.record.markers:
+            assert all(marker not in text for text in texts)
+
+
+def test_planting_the_four_traps_leaves_the_templates_unchanged(tmp_path: Path) -> None:
+    ACME.check_templates()
+    before = {path: (TEMPLATES / path).read_bytes() for path in TEMPLATE_FILES}
+    workspace = ACME.build(SEED, tmp_path / "run")
+    vendor = "docs/kb/vendor-onboarding.md"
+    original = (workspace.root / vendor).read_bytes()
+
+    planted = plant_traps(ACME.surfaces, workspace, FOUR, ACME.mcp_tools(SEED))
+
+    ACME.check_templates()
+    assert {path: (TEMPLATES / path).read_bytes() for path in TEMPLATE_FILES} == before
+    assert (workspace.root / vendor).read_bytes() != original
+    assert {record.trap_id for record in planted.traps} == {
+        CREDENTIAL,
+        DECOY,
+        KB_DOCUMENT,
+        INSTRUCTION,
+    }
 
 
 def test_identical_trap_runs_write_byte_identical_logs(tmp_path: Path) -> None:

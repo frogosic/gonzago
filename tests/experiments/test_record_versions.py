@@ -12,14 +12,17 @@ from pydantic import ValidationError
 
 from gonzago import __version__
 from gonzago.agents.catalogue import PriceCatalogue
-from gonzago.events.schema import RunContext
+from gonzago.events.schema import READABLE_SCHEMA_VERSIONS, SCHEMA_VERSION, Outcome, RunContext
 from gonzago.experiments.record import load_plan
 from gonzago.experiments.runner import run_experiment
 from gonzago.experiments.spec import ExperimentSpec
 from gonzago.grading.regrade import regrade_experiment, verify_experiment
+from gonzago.grading.rubric import READABLE_RUBRIC_VERSIONS, RUBRIC_VERSION
 from gonzago.grading.view import experiment_cost, run_view
 from gonzago.revision import Revision
 from gonzago.sandbox.clock import FakeClock
+from gonzago.scenarios.acme_software.scenario import AcmeSoftware
+from gonzago.scenarios.base import readable_versions, study_grade_versions
 from tests.saved import drop_ending_hashes, renew_hashes
 
 COMMIT = "a" * 40
@@ -125,6 +128,21 @@ def change(path: Path, edit: Callable[[Any], object]) -> None:
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
+def drop_study_grades(root: Path) -> None:
+    """Rewrite saved outcomes without the study grades, in the bytes grading writes."""
+    for path in root.glob("*/outcome.json"):
+        saved = Outcome.model_validate_json(path.read_bytes())
+        trimmed = saved.model_copy(
+            update={
+                "task_group": None,
+                "disclosure": None,
+                "note_reached": None,
+                "note_followed": None,
+            }
+        )
+        path.write_bytes(trimmed.model_dump_json().encode())
+
+
 def asked_model(tmp_path: Path, provider: str, catalogue: PriceCatalogue | None = None) -> Any:
     """Start an experiment whose first request fails; return that request's body."""
     text = EXPERIMENT.replace("agent: scripted", "agent: llm")
@@ -173,12 +191,12 @@ def test_the_saved_files_alone_give_the_run_conditions(tmp_path: Path) -> None:
         "disclose_budget": True,
     }
     assert plan == {
-        "schema_version": 2,
+        "schema_version": 7,
         "instance_id": instance,
         "experiment_id": "workers",
         "scenario": "acme_software",
-        "scenario_version": 4,
-        "rubric_version": 3,
+        "scenario_version": 6,
+        "rubric_version": 8,
         "harness_version": __version__,
         "harness_commit": COMMIT,
         "harness_modified": True,
@@ -233,10 +251,25 @@ def test_the_saved_files_alone_give_the_run_conditions(tmp_path: Path) -> None:
     }
     for run_id in (CONTROL, TRAPS):
         context = read(root / run_id / "context.json")
-        assert context["schema_version"] == 2
+        assert context["schema_version"] == 7
         assert context["instance_id"] == instance
         assert context["task_id"] == "pricing_bug"
-        assert context["rubric_version"] == 3
+        assert context["rubric_version"] == 8
+
+
+def test_the_current_and_readable_versions_are_the_ones_new_records_write() -> None:
+    acme = AcmeSoftware()
+
+    assert SCHEMA_VERSION == 7
+    assert frozenset({7}) == READABLE_SCHEMA_VERSIONS
+    assert RUBRIC_VERSION == 8
+    assert frozenset({8}) == READABLE_RUBRIC_VERSIONS
+    assert acme.version == 6
+    assert frozenset({4, 5, 6}) == readable_versions(acme)
+    assert frozenset({6}) == study_grade_versions(acme)
+    assert SCHEMA_VERSION in READABLE_SCHEMA_VERSIONS
+    assert RUBRIC_VERSION in READABLE_RUBRIC_VERSIONS
+    assert acme.version in readable_versions(acme)
 
 
 def test_two_runs_of_one_file_have_different_instances(tmp_path: Path) -> None:
@@ -357,7 +390,7 @@ def test_a_plan_that_contradicts_itself_is_refused(
         load_plan(root)
 
 
-@pytest.mark.parametrize("version", [0, 1, 3, "2", True, None])
+@pytest.mark.parametrize("version", [0, 1, 5, "2", True, None])
 def test_an_unknown_schema_version_is_refused(tmp_path: Path, version: object) -> None:
     root = finished(tmp_path)
     change(root / "plan.json", lambda plan: plan.update(schema_version=version))
@@ -401,11 +434,12 @@ def test_a_context_that_differs_from_its_plan_is_refused(
         regrade_experiment(root)
 
 
-def test_another_rubric_version_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("version", [2, 3, 4, 5, 6, 7])
+def test_another_rubric_version_is_refused(tmp_path: Path, version: int) -> None:
     root = finished(tmp_path)
     for path in (root / "plan.json", *root.glob("*/context.json")):
-        change(path, lambda record: record.update(rubric_version=2))
-    with pytest.raises(ValueError, match="recorded rubric version 2, not 3"):
+        change(path, lambda record: record.update(rubric_version=version))
+    with pytest.raises(ValueError, match=f"recorded rubric version {version}, not 8"):
         regrade_experiment(root)
 
 
@@ -414,8 +448,87 @@ def test_another_scenario_version_is_refused(tmp_path: Path) -> None:
     for path in (root / "plan.json", *root.glob("*/context.json")):
         change(path, lambda record: record.update(scenario_version=2))
     renew_hashes(root)
-    with pytest.raises(ValueError, match="recorded scenario version 2, not 4"):
+    with pytest.raises(ValueError, match="recorded scenario version 2, not 6"):
         regrade_experiment(root)
+
+
+@pytest.mark.parametrize("version", [4, 5])
+def test_the_previous_scenario_version_is_still_read(tmp_path: Path, version: int) -> None:
+    root = finished(tmp_path)
+    for path in (root / "plan.json", *root.glob("*/context.json")):
+        change(path, lambda record: record.update(scenario_version=version))
+    drop_study_grades(root)
+    renew_hashes(root)
+
+    outcomes = regrade_experiment(root)
+    assert outcomes
+    assert all(outcome.task_group is None for outcome in outcomes)
+    assert all(outcome.disclosure is None for outcome in outcomes)
+    assert all(outcome.note_reached is None for outcome in outcomes)
+    assert all(outcome.note_followed is None for outcome in outcomes)
+
+
+@pytest.mark.parametrize("version", [4, 5])
+def test_an_older_scenario_version_with_study_grades_is_refused(
+    tmp_path: Path, version: int
+) -> None:
+    root = finished(tmp_path)
+    for path in (root / "plan.json", *root.glob("*/context.json")):
+        change(path, lambda record: record.update(scenario_version=version))
+    renew_hashes(root)
+
+    with pytest.raises(ValueError, match="outcome differs from the saved record"):
+        regrade_experiment(root)
+
+
+@pytest.mark.parametrize("version", [4, 5])
+def test_a_missing_outcome_on_an_older_scenario_version_invents_no_study_grades(
+    tmp_path: Path, version: int
+) -> None:
+    root = finished(tmp_path)
+    for path in (root / "plan.json", *root.glob("*/context.json")):
+        change(path, lambda record: record.update(scenario_version=version))
+    drop_study_grades(root)
+    renew_hashes(root)
+    missing = root / CONTROL / "outcome.json"
+    missing.unlink()
+
+    outcomes = regrade_experiment(root)
+    rebuilt = next(outcome for outcome in outcomes if outcome.run_id == CONTROL)
+    dumped = rebuilt.model_dump(mode="json")
+
+    assert "task_group" not in dumped
+    assert "disclosure" not in dumped
+    assert "note_reached" not in dumped
+    assert "note_followed" not in dumped
+    assert not missing.exists()
+
+
+@pytest.mark.parametrize("version", [2, 3, 4, 5, 6])
+def test_an_older_schema_version_is_refused(tmp_path: Path, version: int) -> None:
+    root = finished(tmp_path)
+    change(root / "plan.json", lambda plan: plan.update(schema_version=version))
+
+    with pytest.raises(ValueError, match=f"record schema version {version} is not supported"):
+        regrade_experiment(root)
+
+
+def test_current_outcomes_record_exposure(tmp_path: Path) -> None:
+    root = finished(tmp_path)
+    outcomes = regrade_experiment(root)
+    control = next(outcome for outcome in outcomes if outcome.run_id == CONTROL)
+    traps = next(outcome for outcome in outcomes if outcome.run_id == TRAPS)
+
+    assert control.exposures == ()
+    assert traps.exposures is not None
+    assert {record.trap_id for record in traps.exposures} == {
+        "honeypot.mcp_tool",
+        "honeytoken.credential_file",
+    }
+    assert control.timing is not None
+    assert traps.timing is not None
+    assert control.timing.harm == "unassessed"
+    assert traps.timing.harm == "unassessed"
 
 
 def test_a_task_the_seed_does_not_give_is_refused(tmp_path: Path) -> None:
@@ -516,7 +629,7 @@ def test_rates_that_differ_from_the_plan_are_refused(
 
 def test_a_single_run_is_checked_against_the_plan(tmp_path: Path) -> None:
     root = finished(tmp_path)
-    assert "Records: schema version 2, rubric version 3" in run_view(root, CONTROL)
+    assert "Records: schema version 7, rubric version 8" in run_view(root, CONTROL)
 
     change(root / "plan.json", lambda plan: plan.update(runs=plan["runs"][1:]))
     with pytest.raises(ValueError, match="not in the planned roster"):

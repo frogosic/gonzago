@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from gonzago.events.index import EventIndex
-from gonzago.events.schema import SCHEMA_VERSION, InstanceId, Sha256Hex
+from gonzago.events.schema import READABLE_SCHEMA_VERSIONS, InstanceId, Sha256Hex
 from gonzago.events.store import digest
 from gonzago.experiments.record import ExperimentPlan
 
@@ -33,7 +33,7 @@ class SealedRun(BaseModel):
 class CompletionRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: Literal[2]
+    schema_version: Literal[7]
     instance_id: InstanceId
     plan: Sha256Hex
     pricing: Sha256Hex
@@ -68,7 +68,7 @@ def save_completion(directory: Path, plan: ExperimentPlan, index: EventIndex) ->
     if path.exists():
         raise ValueError(f"experiment {plan.experiment_id} already records its completion")
     record = CompletionRecord(
-        schema_version=SCHEMA_VERSION,
+        schema_version=plan.schema_version,
         instance_id=plan.instance_id,
         plan=_file_digest(directory / "plan.json"),
         pricing=_file_digest(directory / "pricing.json"),
@@ -79,11 +79,24 @@ def save_completion(directory: Path, plan: ExperimentPlan, index: EventIndex) ->
     partial.replace(path)
 
 
+class _SchemaVersion(BaseModel):
+    """Only the version, read first so that another version is refused by name."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    schema_version: Annotated[int, Field(strict=True)] | None = None
+
+
 def completion_from_bytes(data: bytes, path: Path) -> CompletionRecord:
     try:
-        return CompletionRecord.model_validate_json(data)
+        version = _SchemaVersion.model_validate_json(data).schema_version
+        if version in READABLE_SCHEMA_VERSIONS:
+            return CompletionRecord.model_validate_json(data)
     except ValidationError as error:
         raise ValueError(f"{path}: invalid completion record") from error
+    if version is None:
+        raise ValueError(f"{path}: invalid completion record")
+    raise ValueError(f"{path}: record schema version {version} is not supported")
 
 
 def load_completion(directory: Path) -> CompletionRecord | None:
@@ -121,7 +134,11 @@ def require_sealed(
     path = directory / COMPLETION_FILE
     sealed = {run.run_id: run for run in record.runs}
     roster = [run.run_id for run in plan.runs]
-    if record.instance_id != plan.instance_id or [run.run_id for run in record.runs] != roster:
+    if (
+        record.schema_version != plan.schema_version
+        or record.instance_id != plan.instance_id
+        or [run.run_id for run in record.runs] != roster
+    ):
         raise ValueError(f"{path}: the completion record does not match the plan")
     run = sealed[run_id]
     changed = [

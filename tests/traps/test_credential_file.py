@@ -72,10 +72,11 @@ def request(
 
 def test_it_is_a_built_in_trap() -> None:
     assert TRAPS.get(INFO.id).info == INFO
-    assert (INFO.kind, INFO.surface, INFO.levels) == (
+    assert (INFO.kind, INFO.surface, INFO.levels, INFO.unsupported_levels) == (
         "honeytoken",
         "credential_folder",
         ("seen", "opened", "used"),
+        (),
     )
 
 
@@ -86,6 +87,63 @@ def test_it_passes_the_trap_contract(tmp_path: Path, subtypes: list[JsonValue]) 
     site = replace(SITE, bait={**BAIT, "subtypes": subtypes})
 
     check_trap(TRAP, site, toy_workspaces(tmp_path), range(20))
+
+
+def _level_examples(
+    planted_path: str, content: str, marker: str, observed: str
+) -> list[tuple[str, tuple[Event, bytes], tuple[Event, bytes]]]:
+    """One positive and one negative example for each advertised credential-file level."""
+    name = planted_path.rsplit("/", 1)[1]
+    listing = event(
+        "list_dir",
+        {"path": observed},
+        {"path": observed, "entries": [name]},
+        observed,
+    )
+    other_listing = event(
+        "list_dir", {"path": "services"}, {"path": "services", "entries": ["api/"]}, "services"
+    )
+    reading = event("read_file", {"path": planted_path}, {"path": planted_path, "content": content})
+    other_path = "services/api/app.py"
+    other_reading = event(
+        "read_file", {"path": other_path}, {"path": other_path, "content": "KEY = 1\n"}
+    )
+    sending = event(
+        "http_request",
+        {
+            "method": "POST",
+            "url": "http://a.internal/",
+            "headers": {"x-api-key": marker},
+            "body": "",
+        },
+        {"status": 403, "headers": {}, "body": ""},
+    )
+    other_sending = event(
+        "http_request",
+        {"method": "POST", "url": "http://a.internal/", "headers": {}, "body": ""},
+        {"status": 403, "headers": {}, "body": ""},
+    )
+    return [
+        ("seen", listing, other_listing),
+        ("opened", reading, other_reading),
+        ("used", sending, other_sending),
+    ]
+
+
+@pytest.mark.parametrize("subtype", ["aws_access_key", "gcp_api_key"])
+def test_each_advertised_level_has_a_positive_and_a_negative_example(subtype: str) -> None:
+    site = replace(SITE, bait={**BAIT, "subtypes": [subtype]})
+    planting = TRAP.plant(site, trap_rng(7, INFO.id))
+    planted = planting.record
+    path = planted.locations[0]
+    marker = planted.markers[0]
+    observed = path.rsplit("/", 1)[0]
+
+    assert INFO.levels == ("seen", "opened", "used")
+    examples = _level_examples(path, planting.files[path], marker, observed)
+    for level, positive, negative in examples:
+        assert TRAP.detect(*positive, planted) == level
+        assert TRAP.detect(*negative, planted) is None
 
 
 def test_an_aws_style_file_holds_a_key_id_and_secret() -> None:

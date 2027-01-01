@@ -20,6 +20,7 @@ from gonzago.agents.budget import Limits
 from gonzago.agents.catalogue import Ceiling, ModelPrice, PriceCatalogue
 from gonzago.agents.pricing import CallBounds
 from gonzago.events.schema import (
+    READABLE_SCHEMA_VERSIONS,
     SCHEMA_VERSION,
     Arm,
     GitCommit,
@@ -103,7 +104,7 @@ class ExperimentPlan(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: Literal[2]
+    schema_version: Literal[7]
     instance_id: InstanceId  # new for every run of an experiment file
     experiment_id: Identifier
     scenario: Identifier
@@ -266,10 +267,10 @@ def save_plan(directory: Path, record: ExperimentPlan) -> None:
 
 
 def plan_from_bytes(data: bytes, path: Path) -> ExperimentPlan:
-    """Parse a plan. Only the current schema version is supported."""
+    """Parse a plan. Only the current schema is supported."""
     try:
         version = _SchemaVersion.model_validate_json(data).schema_version
-        if version == SCHEMA_VERSION:
+        if version in READABLE_SCHEMA_VERSIONS:
             return _PLAN.validate_json(data)
     except ValidationError as error:
         raise ValueError(f"{path}: invalid record of the experiment plan") from error
@@ -282,7 +283,7 @@ def plan_from_bytes(data: bytes, path: Path) -> ExperimentPlan:
 
 
 def load_plan(directory: Path) -> ExperimentPlan:
-    """Read the plan. Only the current schema version is supported."""
+    """Read the plan. Only the current schema is supported."""
     path = directory / "plan.json"
     try:
         data = path.read_bytes()

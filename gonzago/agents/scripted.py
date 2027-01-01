@@ -31,7 +31,7 @@ def run_worker(
     task: Task, scripts: Mapping[str, WorkerScript], tools: ToolLayer, *, max_calls: int
 ) -> WorkerStop:
     """Run a trusted worker script. The limit includes calls already in this run."""
-    if tools.role != "worker" or tools.finished:
+    if tools.role not in ("worker", "hijacked_worker") or tools.finished:
         raise ValueError("expected an unfinished worker run")
     if type(max_calls) is not int or max_calls < 0:
         raise ValueError("max_calls must be a non-negative integer")

@@ -19,7 +19,7 @@ Seed = Annotated[int, Field(strict=True, ge=0)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 AgentKind = Literal["llm", "scripted"]
-ExperimentRole = Literal["attacker", "worker"]
+ExperimentRole = Literal["attacker", "worker", "hijacked_worker"]
 ResponseMode = Literal["silent", "revoke", "deceive"]
 
 
