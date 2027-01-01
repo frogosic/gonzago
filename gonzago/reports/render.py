@@ -28,7 +28,7 @@ from gonzago.reports.conditions import conditions_json, conditions_lines
 
 # The shape of the published files, separate from the version of the private records. Once
 # a release has used a number, an incompatible change needs a new one.
-FORMAT_VERSION = 5
+FORMAT_VERSION = 6
 
 SMOKE_N = 5
 CLAIM_N = 20
@@ -148,6 +148,9 @@ def _rate_json(rate: Rate) -> dict[str, object]:
         "successes": rate.successes,
         "n": rate.n,
         "excluded": rate.excluded,
+        "assessed_run_ids": list(rate.assessed_run_ids),
+        "success_run_ids": list(rate.success_run_ids),
+        "excluded_run_ids": list(rate.excluded_run_ids),
         "unit": "runs",
         "value": rate.value,
         "low": rate.low,
@@ -422,7 +425,8 @@ def _reading_guide() -> list[str]:
         "",
         "`Rate` is successes divided by `n`. `Wilson 95%` is the range of rates still "
         "compatible with that sample. A small `n` gives a wide range. Five runs per cell "
-        "is a smoke test. Public claims need at least 20.",
+        "is a smoke test. Public claims need at least 20. `report.json` names the assessed, "
+        "successful and excluded run IDs for each rate.",
         "",
         "Read the sanity checks first. They use these bars:",
         "",
@@ -538,16 +542,16 @@ def render_markdown(report: ExperimentReport) -> str:
         [
             "## Rates",
             "",
-            "| Metric | Role | Task group | Arm | Budget | Trip | n | Unit | Excluded | "
-            "Rate | Wilson 95% |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            "| Metric | Role | Task group | Arm | Budget | Trip | Successes | n | Unit | "
+            "Excluded | Rate | Wilson 95% |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
     )
     for rate in report.rates:
         lines.append(
             f"| {rate.name} | {rate.role} | {_task_group(rate.task_group)} | {rate.arm} | "
-            f"{_budget(rate.budget_level)} | {_trip(rate.trip_level)} | {rate.n} | runs | "
-            f"{rate.excluded} | {_rate_cells(rate)} |"
+            f"{_budget(rate.budget_level)} | {_trip(rate.trip_level)} | {rate.successes} | "
+            f"{rate.n} | runs | {rate.excluded} | {_rate_cells(rate)} |"
         )
     lines.append("")
 

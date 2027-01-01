@@ -291,7 +291,7 @@ def test_a_scripted_experiment_report_includes_rates_intervals_and_costs(
     assert (report.smallest_n, report.smallest_label) == min(samples)
     assert report.smallest_label is not None
     assert f"Smallest sample size is {report.smallest_n}, on {report.smallest_label}." in markdown
-    assert "| n | Unit |" in markdown
+    assert "| Successes | n | Unit |" in markdown
     assert "| 1 | runs |" in markdown
     assert "| 1 | pairs |" in markdown
     assert saved_task["unit"] == "runs"
@@ -609,7 +609,7 @@ def test_the_report_shows_what_was_not_assessed(tmp_path: Path) -> None:
     payload = json.loads(render_json(report))
 
     assert (
-        "| suspicion_rate | worker | overlapping | control | — | — | 0 | runs | 1 | "
+        "| suspicion_rate | worker | overlapping | control | — | — | 0 | 0 | runs | 1 | "
         "not assessed | — |"
     ) in markdown
     assert (
@@ -832,7 +832,7 @@ def test_runs_json_publishes_exposure_and_timing_without_locations(tmp_path: Pat
     payload = json.loads(published)
     locations = planted_locations(root)
 
-    assert payload["format_version"] == 5
+    assert payload["format_version"] == 6
     assert locations
     for location in locations:
         assert location not in published
