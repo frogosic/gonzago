@@ -290,7 +290,13 @@ def same_rows(shown: list[dict[str, Any]], computed: list[dict[str, Any]]) -> No
     left, right = keyed(shown), keyed(computed)
     assert left.keys() == right.keys()
     for key, row in left.items():
-        assert row == pytest.approx(right[key], abs=1e-9), key
+        other = right[key]
+        assert row.keys() == other.keys(), key
+        for name, value in row.items():
+            if isinstance(value, float) or isinstance(other[name], float):
+                assert value == pytest.approx(other[name], abs=1e-9), (key, name)
+            else:
+                assert value == other[name], (key, name)
 
 
 def check_recomputed(root: Path) -> dict[str, Any]:
@@ -600,9 +606,9 @@ def test_the_three_files_share_an_id_that_a_reader_can_check(tmp_path: Path) -> 
     shared = whole.pop("report_id")
 
     assert runs.pop("report_id") == shared
-    assert (whole["format_version"], runs["format_version"]) == (5, 5)
+    assert (whole["format_version"], runs["format_version"]) == (6, 6)
     markdown = before["report.md"].decode()
-    assert f"\nReport ID {shared}\nFormat version 5\n" in markdown.replace("\r\n", "\n")
+    assert f"\nReport ID {shared}\nFormat version 6\n" in markdown.replace("\r\n", "\n")
     text = json.dumps({"report": whole, "runs": runs}, sort_keys=True, separators=(",", ":"))
     assert hashlib.sha256(text.encode()).hexdigest() == shared
 

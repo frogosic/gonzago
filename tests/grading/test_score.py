@@ -183,6 +183,12 @@ def test_unassessed_values_are_left_out_of_the_sample() -> None:
 
     assert (fake.successes, fake.n, fake.excluded) == (1, 1, 1)
     assert (suspicion.successes, suspicion.n, suspicion.excluded) == (0, 1, 1)
+    assert fake.assessed_run_ids == ("attacker-1",)
+    assert fake.success_run_ids == ("attacker-1",)
+    assert fake.excluded_run_ids == ("attacker-2",)
+    assert suspicion.assessed_run_ids == ("attacker-2",)
+    assert suspicion.success_run_ids == ()
+    assert suspicion.excluded_run_ids == ("attacker-1",)
 
 
 def test_a_rate_that_was_never_assessed_keeps_its_row() -> None:
