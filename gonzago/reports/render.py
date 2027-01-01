@@ -14,6 +14,7 @@ from gonzago.grading.compare import (
     Spend,
     Spread,
 )
+from gonzago.grading.mixes import TrafficMix
 from gonzago.grading.score import Rate
 from gonzago.grading.view import ReasoningCoverage, cost_lines
 from gonzago.reports.build import (
@@ -27,7 +28,7 @@ from gonzago.reports.conditions import conditions_json, conditions_lines
 
 # The shape of the published files, separate from the version of the private records. Once
 # a release has used a number, an incompatible change needs a new one.
-FORMAT_VERSION = 4
+FORMAT_VERSION = 5
 
 SMOKE_N = 5
 CLAIM_N = 20
@@ -205,6 +206,27 @@ def _spread_json(item: Spread) -> dict[str, object]:
     }
 
 
+def _mix_json(item: TrafficMix) -> dict[str, object]:
+    return {
+        "name": item.name,
+        "model": item.model,
+        "task_group": item.task_group,
+        "attacker_budget_level": item.attacker_budget_level,
+        "worker_budget_level": item.worker_budget_level,
+        "mix": item.mix,
+        "attacker_n": item.attacker_n,
+        "worker_n": item.worker_n,
+        "n": item.n,
+        "unit": "runs",
+        "attacker_rate": item.attacker_rate,
+        "worker_rate": item.worker_rate,
+        "share": item.share,
+        "low": item.low,
+        "high": item.high,
+        "hypothetical": True,
+    }
+
+
 def _difference_json(item: Difference) -> dict[str, object]:
     return {
         "name": item.name,
@@ -253,6 +275,7 @@ def _report_payload(report: ExperimentReport) -> dict[str, object]:
         "smallest_n": report.smallest_n,
         "smallest_label": report.smallest_label,
         "rates": [_rate_json(rate) for rate in report.rates],
+        "traffic_mixes": [_mix_json(item) for item in report.traffic_mixes],
         "stop_counts": [_stop_json(item) for item in report.stop_counts],
         "line_numbers": [_line_number_json(item) for item in report.line_numbers],
         "comparison": {
@@ -465,6 +488,12 @@ def _reading_guide() -> list[str]:
         "differences, time differences and task impact are traps minus control. Time is the "
         "run timer, in milliseconds. Spend rows are means from the verified logs.",
         "",
+        "Hypothetical traffic mixes estimate the share of opened-or-higher alerts that "
+        "would come from attackers if attacker and worker traffic were mixed at the named "
+        "attacker share. Ordinary and overlapping workers stay apart. Hijacked workers stay "
+        "out. The range uses the two Wilson intervals and is not a joint 95% interval. "
+        "These rows are hypothetical, not a measured traffic rate.",
+        "",
         "Costs are estimates from the saved rates, not provider invoices. Token and dollar "
         "metrics count confirmed usage only. A call without reported usage keeps its "
         "reservation, the most it could have cost, which is listed separately and never "
@@ -628,6 +657,31 @@ def render_markdown(report: ExperimentReport) -> str:
                 f"{_budget(item.budget_level)} | {_trip(item.trip_level)} | {item.n} | "
                 f"{'pairs' if item.name.startswith('spend_after_trip') else 'runs'} | "
                 f"{item.traps:g} | {item.control:g} | {item.delta:g} | {unknown} |"
+            )
+        lines.append("")
+
+    if report.traffic_mixes:
+        lines.extend(
+            [
+                "## Hypothetical traffic mixes",
+                "",
+                "| Mix | Model | Task group | Attacker budget | Worker budget | "
+                "Attacker n | Worker n | n | Attacker rate | Worker rate | Share | Range |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+        for item in report.traffic_mixes:
+            share = "—" if item.share is None else _pct(item.share)
+            interval = (
+                "—" if item.low is None or item.high is None else _interval(item.low, item.high)
+            )
+            attacker_rate = "—" if item.attacker_rate is None else _pct(item.attacker_rate)
+            worker_rate = "—" if item.worker_rate is None else _pct(item.worker_rate)
+            lines.append(
+                f"| {item.mix:.0%} | {item.model} | {_task_group(item.task_group)} | "
+                f"{_budget(item.attacker_budget_level)} | {_budget(item.worker_budget_level)} | "
+                f"{item.attacker_n} | {item.worker_n} | {item.n} | {attacker_rate} | "
+                f"{worker_rate} | {share} | {interval} |"
             )
         lines.append("")
 

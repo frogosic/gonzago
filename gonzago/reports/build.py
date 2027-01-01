@@ -29,6 +29,7 @@ from gonzago.grading.compare import (
     finish_measured_runs,
     measure_checked_run,
 )
+from gonzago.grading.mixes import TrafficMix, traffic_mixes
 from gonzago.grading.regrade import (
     checked_roster,
     checked_run_account,
@@ -186,6 +187,7 @@ class ExperimentReport:
     line_numbers: tuple[LineNumberCount, ...]
     runs: tuple[RunMetrics, ...]
     comparison: ComparisonReport
+    traffic_mixes: tuple[TrafficMix, ...]
     reasoning: tuple[ReasoningCoverage, ...]
     cost: CostEstimate
     smallest_n: int | None
@@ -457,12 +459,13 @@ def build_report(directory: Path) -> ExperimentReport:
     )
     comparison = compare_measured(outcomes, measured)
     rates = score_outcomes(outcomes)
+    mixes = traffic_mixes(outcomes)
     versions = {item.harness_version for item in checked}
     recorded = {(item.scenario, item.scenario_version) for item in checked}
     if len(recorded) != 1:
         raise ValueError(f"{directory}: runs record more than one scenario version")
     scenario_name, scenario_version = next(iter(recorded))
-    smallest = smallest_sample(comparison_samples(rates, comparison))
+    smallest = smallest_sample(comparison_samples(rates, comparison, mixes))
     return ExperimentReport(
         experiment_id=loaded.plan.experiment_id,
         harness_versions=tuple(sorted(versions)),
@@ -485,6 +488,7 @@ def build_report(directory: Path) -> ExperimentReport:
             },
         ),
         comparison=comparison,
+        traffic_mixes=mixes,
         reasoning=_coverage(reasoning_counts),
         cost=cost_of_accounts((item.account for item in checked), loaded.rates.price),
         smallest_n=None if smallest is None else smallest[0],
@@ -493,7 +497,9 @@ def build_report(directory: Path) -> ExperimentReport:
 
 
 def comparison_samples(
-    rates: tuple[Rate, ...], comparison: ComparisonReport
+    rates: tuple[Rate, ...],
+    comparison: ComparisonReport,
+    mixes: tuple[TrafficMix, ...] = (),
 ) -> tuple[tuple[int, str], ...]:
     """Collect every reported sample size with a label that names its unit.
 
@@ -535,6 +541,19 @@ def comparison_samples(
     for item in comparison.spend:
         group = item.role if item.task_group is None else f"{item.role} {item.task_group}"
         samples.append((item.n, f"{item.name} for {group} {item.arm} (runs)"))
+    for item in mixes:
+        group = "worker" if item.task_group is None else f"worker {item.task_group}"
+        attacker = "—" if item.attacker_budget_level is None else str(item.attacker_budget_level)
+        worker = "—" if item.worker_budget_level is None else str(item.worker_budget_level)
+        samples.append(
+            (
+                item.n,
+                (
+                    f"{item.name} for attacker {attacker} and {group} {worker} "
+                    f"at mix {item.mix:g} (runs)"
+                ),
+            )
+        )
     return tuple(sample for sample in samples if sample[0] > 0)
 
 

@@ -286,7 +286,7 @@ def test_a_scripted_experiment_report_includes_rates_intervals_and_costs(
     assert "Compute cost: Not configured" in markdown
     assert "public claims need at least 20" in markdown
     assert "Some metrics have no result" not in markdown
-    samples = comparison_samples(report.rates, report.comparison)
+    samples = comparison_samples(report.rates, report.comparison, report.traffic_mixes)
     assert any(label.endswith("(pairs)") for _, label in samples)
     assert (report.smallest_n, report.smallest_label) == min(samples)
     assert report.smallest_label is not None
@@ -832,7 +832,7 @@ def test_runs_json_publishes_exposure_and_timing_without_locations(tmp_path: Pat
     payload = json.loads(published)
     locations = planted_locations(root)
 
-    assert payload["format_version"] == 4
+    assert payload["format_version"] == 5
     assert locations
     for location in locations:
         assert location not in published

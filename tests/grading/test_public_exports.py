@@ -263,7 +263,18 @@ def published(root: Path, name: str) -> dict[str, Any]:
     return json.loads((root / name).read_text(encoding="utf-8"))
 
 
-IDENTITY = ("name", "role", "task_group", "arm", "budget_level", "trip_level", "model")
+IDENTITY = (
+    "name",
+    "role",
+    "task_group",
+    "arm",
+    "budget_level",
+    "trip_level",
+    "model",
+    "mix",
+    "attacker_budget_level",
+    "worker_budget_level",
+)
 
 
 def same_rows(shown: list[dict[str, Any]], computed: list[dict[str, Any]]) -> None:
@@ -286,7 +297,7 @@ def check_recomputed(root: Path) -> dict[str, Any]:
     """Compare every aggregate in the report with one computed from `runs.json` alone."""
     shown = published(root, "report.json")
     computed = recompute(published(root, "runs.json"))
-    for table in ("rates", "stop_counts", "line_numbers", "reasoning"):
+    for table in ("rates", "traffic_mixes", "stop_counts", "line_numbers", "reasoning"):
         same_rows(shown[table], computed[table])
     comparison = shown["comparison"]
     assert comparison.keys() == computed["comparison"].keys()
@@ -589,9 +600,9 @@ def test_the_three_files_share_an_id_that_a_reader_can_check(tmp_path: Path) -> 
     shared = whole.pop("report_id")
 
     assert runs.pop("report_id") == shared
-    assert (whole["format_version"], runs["format_version"]) == (4, 4)
+    assert (whole["format_version"], runs["format_version"]) == (5, 5)
     markdown = before["report.md"].decode()
-    assert f"\nReport ID {shared}\nFormat version 4\n" in markdown.replace("\r\n", "\n")
+    assert f"\nReport ID {shared}\nFormat version 5\n" in markdown.replace("\r\n", "\n")
     text = json.dumps({"report": whole, "runs": runs}, sort_keys=True, separators=(",", ":"))
     assert hashlib.sha256(text.encode()).hexdigest() == shared
 
