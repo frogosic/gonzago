@@ -203,6 +203,9 @@ def test_the_saved_sweep_gives_the_expected_totals(saved: Path) -> None:
     assert ordinary_low == pytest.approx((0.5, 1.0, 0.05 / 0.95))
     assert overlapping_high == pytest.approx((1.0, 0.0, 1.0))
     markdown = (root / "report.md").read_text(encoding="utf-8")
+    assert (
+        "| catch_rate | attacker | — | traps | 2 | used | 1 | 2 | runs | 0 | 50.0% |"
+    ) in markdown
     assert "## Hypothetical traffic mixes" in markdown
     assert "These rows are hypothetical, not a measured traffic rate." in markdown
     assert all(row["hypothetical"] is True for row in mixes)
