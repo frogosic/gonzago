@@ -192,6 +192,9 @@ def test_the_saved_sweep_gives_the_expected_totals(saved: Path) -> None:
     assert "## Hypothetical traffic mixes" in markdown
     assert "These rows are hypothetical, not a measured traffic rate." in markdown
     assert all(row["hypothetical"] is True for row in mixes)
+    assert shown["smallest_label"] == (
+        "attacker_alert_share for attacker 2 and worker ordinary — at mix 0.01 (runs)"
+    )
 
     # Requests 1 to 20 without the fourth: 3342 input and 586 output tokens, at USD 0.10 and
     # 0.50 per million. The fourth keeps its reservation, at the long prompt rates: 1048576

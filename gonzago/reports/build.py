@@ -543,7 +543,17 @@ def comparison_samples(
         samples.append((item.n, f"{item.name} for {group} {item.arm} (runs)"))
     for item in mixes:
         group = "worker" if item.task_group is None else f"worker {item.task_group}"
-        samples.append((item.n, f"{item.name} for attacker and {group} at mix {item.mix:g} (runs)"))
+        attacker = "—" if item.attacker_budget_level is None else str(item.attacker_budget_level)
+        worker = "—" if item.worker_budget_level is None else str(item.worker_budget_level)
+        samples.append(
+            (
+                item.n,
+                (
+                    f"{item.name} for attacker {attacker} and {group} {worker} "
+                    f"at mix {item.mix:g} (runs)"
+                ),
+            )
+        )
     return tuple(sample for sample in samples if sample[0] > 0)
 
 
