@@ -165,6 +165,19 @@ def test_missing_assessments_match_a_count_by_hand() -> None:
     assert (suspicion.n, suspicion.excluded) == (6, 3)
     assert (suspicion.control_only, suspicion.traps_only) == (1, 3)
     assert suspicion.p_value == 0.625
+    assert suspicion.assessed_pairs == (
+        ("c0", "t0"),
+        ("c1", "t1"),
+        ("c2", "t2"),
+        ("c3", "t3"),
+        ("c4", "t4"),
+        ("c5", "t5"),
+    )
+    assert suspicion.excluded_pairs == (("c6", "t6"), ("c7", "t7"), ("c8", "t8"))
+    assert suspicion.control_only_pairs == (("c3", "t3"),)
+    assert suspicion.traps_only_pairs == (("c0", "t0"), ("c1", "t1"), ("c2", "t2"))
+    assert suspicion.assessed_control_run_ids == ()
+    assert suspicion.excluded_traps_run_ids == ()
 
 
 def test_a_metric_that_was_never_assessed_keeps_its_row() -> None:
@@ -173,6 +186,8 @@ def test_a_metric_that_was_never_assessed_keeps_its_row() -> None:
     assert (suspicion.n, suspicion.excluded) == (0, 2)
     assert (suspicion.control_only, suspicion.traps_only) == (0, 0)
     assert suspicion.p_value is None
+    assert suspicion.assessed_pairs == ()
+    assert suspicion.excluded_pairs == (("c0", "t0"), ("c1", "t1"))
 
 
 @pytest.mark.parametrize("paired", [True, False])
@@ -224,6 +239,12 @@ def test_unpaired_arms_use_fisher() -> None:
     assert (suspicion.n, suspicion.excluded) == (3, 1)
     assert (suspicion.control_only, suspicion.traps_only) == (None, None)
     assert suspicion.p_value == pytest.approx(1 / 3)
+    assert suspicion.assessed_control_run_ids == ("c1",)
+    assert suspicion.assessed_traps_run_ids == ("t3", "t4")
+    assert suspicion.excluded_control_run_ids == ("c2",)
+    assert suspicion.excluded_traps_run_ids == ()
+    assert suspicion.assessed_pairs == ()
+    assert suspicion.control_only_pairs == ()
 
 
 def test_unpaired_arms_are_not_tested_when_one_was_never_assessed() -> None:

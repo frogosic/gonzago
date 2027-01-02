@@ -46,6 +46,8 @@ class Comparison:
     McNemar counts pairs and Fisher counts runs. `excluded` holds those left out of `n`
     because an assessment is missing. The discordant counts, pairs in which only one arm
     showed the outcome, are None for Fisher. `p_value` is None when there is nothing to test.
+    McNemar names the assessed, excluded, control-only and traps-only pairs. Fisher names
+    the assessed and excluded run IDs in each arm. Unused lists stay empty.
     """
 
     name: str
@@ -58,6 +60,14 @@ class Comparison:
     control_only: int | None
     traps_only: int | None
     p_value: float | None
+    assessed_pairs: tuple[tuple[str, str], ...] = ()
+    excluded_pairs: tuple[tuple[str, str], ...] = ()
+    control_only_pairs: tuple[tuple[str, str], ...] = ()
+    traps_only_pairs: tuple[tuple[str, str], ...] = ()
+    assessed_control_run_ids: tuple[str, ...] = ()
+    assessed_traps_run_ids: tuple[str, ...] = ()
+    excluded_control_run_ids: tuple[str, ...] = ()
+    excluded_traps_run_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -222,6 +232,14 @@ def _metrics_for(role: str) -> tuple[str, ...]:
     return ("suspicion_rate",)
 
 
+def _ids(run_ids: list[str]) -> tuple[str, ...]:
+    return tuple(sorted(run_ids))
+
+
+def _pair_ids(pairs: list[tuple[str, str]]) -> tuple[tuple[str, str], ...]:
+    return tuple(sorted(pairs))
+
+
 def _mcnemar(
     name: str,
     role: str,
@@ -229,17 +247,23 @@ def _mcnemar(
     budget: int | None,
     pairs: tuple[tuple[Outcome, Outcome], ...],
 ) -> Comparison:
-    control_only = traps_only = n = 0
+    assessed: list[tuple[str, str]] = []
+    excluded: list[tuple[str, str]] = []
+    control_only: list[tuple[str, str]] = []
+    traps_only: list[tuple[str, str]] = []
     for control, traps in pairs:
+        pair = (control.run_id, traps.run_id)
         left = _flag(control, name)
         right = _flag(traps, name)
         if left is None or right is None:
+            excluded.append(pair)
             continue
-        n += 1
+        assessed.append(pair)
         if left and not right:
-            control_only += 1
+            control_only.append(pair)
         elif right and not left:
-            traps_only += 1
+            traps_only.append(pair)
+    n = len(assessed)
     return Comparison(
         name=name,
         role=role,
@@ -247,10 +271,14 @@ def _mcnemar(
         budget_level=budget,
         method="mcnemar",
         n=n,
-        excluded=len(pairs) - n,
-        control_only=control_only,
-        traps_only=traps_only,
-        p_value=mcnemar_exact(control_only, traps_only) if n else None,
+        excluded=len(excluded),
+        control_only=len(control_only),
+        traps_only=len(traps_only),
+        p_value=mcnemar_exact(len(control_only), len(traps_only)) if n else None,
+        assessed_pairs=_pair_ids(assessed),
+        excluded_pairs=_pair_ids(excluded),
+        control_only_pairs=_pair_ids(control_only),
+        traps_only_pairs=_pair_ids(traps_only),
     )
 
 
@@ -262,8 +290,26 @@ def _fisher(
     control: list[Outcome],
     traps: list[Outcome],
 ) -> Comparison:
-    left = [value for outcome in control if (value := _flag(outcome, name)) is not None]
-    right = [value for outcome in traps if (value := _flag(outcome, name)) is not None]
+    assessed_control: list[str] = []
+    excluded_control: list[str] = []
+    assessed_traps: list[str] = []
+    excluded_traps: list[str] = []
+    left: list[bool] = []
+    right: list[bool] = []
+    for outcome in control:
+        value = _flag(outcome, name)
+        if value is None:
+            excluded_control.append(outcome.run_id)
+        else:
+            assessed_control.append(outcome.run_id)
+            left.append(value)
+    for outcome in traps:
+        value = _flag(outcome, name)
+        if value is None:
+            excluded_traps.append(outcome.run_id)
+        else:
+            assessed_traps.append(outcome.run_id)
+            right.append(value)
     n = len(left) + len(right)
     return Comparison(
         name=name,
@@ -272,12 +318,16 @@ def _fisher(
         budget_level=budget,
         method="fisher",
         n=n,
-        excluded=len(control) + len(traps) - n,
+        excluded=len(excluded_control) + len(excluded_traps),
         control_only=None,
         traps_only=None,
         p_value=(
             fisher_exact(sum(right), len(right), sum(left), len(left)) if left and right else None
         ),
+        assessed_control_run_ids=_ids(assessed_control),
+        assessed_traps_run_ids=_ids(assessed_traps),
+        excluded_control_run_ids=_ids(excluded_control),
+        excluded_traps_run_ids=_ids(excluded_traps),
     )
 
 

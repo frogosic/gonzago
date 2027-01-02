@@ -645,6 +645,19 @@ def test_the_report_shows_what_was_not_assessed(tmp_path: Path) -> None:
         "control_only": 0,
         "traps_only": 0,
         "p_value": None,
+        "assessed_pairs": [],
+        "excluded_pairs": [
+            {
+                "control_run_id": "livecheck-control-worker-0",
+                "traps_run_id": "livecheck-traps-worker-0",
+            }
+        ],
+        "control_only_pairs": [],
+        "traps_only_pairs": [],
+        "assessed_control_run_ids": [],
+        "assessed_traps_run_ids": [],
+        "excluded_control_run_ids": [],
+        "excluded_traps_run_ids": [],
     }
 
 
@@ -832,7 +845,7 @@ def test_runs_json_publishes_exposure_and_timing_without_locations(tmp_path: Pat
     payload = json.loads(published)
     locations = planted_locations(root)
 
-    assert payload["format_version"] == 6
+    assert payload["format_version"] == 7
     assert locations
     for location in locations:
         assert location not in published

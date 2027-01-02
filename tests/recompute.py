@@ -185,6 +185,10 @@ def line_numbers(runs: list[Row]) -> list[Row]:
     return rows
 
 
+def ordered_pairs(items: list[Row]) -> list[Row]:
+    return sorted(items, key=lambda pair: (pair["control_run_id"], pair["traps_run_id"]))
+
+
 def comparisons(runs: list[Row]) -> list[Row]:
     rows: list[Row] = []
     for (role, task_group, budget), group in groups(runs).items():
@@ -198,9 +202,21 @@ def comparisons(runs: list[Row]) -> list[Row]:
             else {"goal_rate": "goal_reached"}
         )
         for name, field in fields.items():
-            seen = [(left[field], right[field]) for left, right in twins]
-            known = [pair for pair in seen if None not in pair]
-            control_only, traps_only = known.count((True, False)), known.count((False, True))
+            assessed_pairs: list[Row] = []
+            excluded_pairs: list[Row] = []
+            control_only_pairs: list[Row] = []
+            traps_only_pairs: list[Row] = []
+            for left, right in twins:
+                pair = {"control_run_id": left["run_id"], "traps_run_id": right["run_id"]}
+                if left[field] is None or right[field] is None:
+                    excluded_pairs.append(pair)
+                    continue
+                assessed_pairs.append(pair)
+                if left[field] and not right[field]:
+                    control_only_pairs.append(pair)
+                elif right[field] and not left[field]:
+                    traps_only_pairs.append(pair)
+
             rows.append(
                 {
                     "name": name,
@@ -208,12 +224,24 @@ def comparisons(runs: list[Row]) -> list[Row]:
                     "task_group": task_group,
                     "budget_level": budget,
                     "method": "mcnemar",
-                    "n": len(known),
-                    "excluded": len(seen) - len(known),
+                    "n": len(assessed_pairs),
+                    "excluded": len(excluded_pairs),
                     "unit": "pairs",
-                    "control_only": control_only,
-                    "traps_only": traps_only,
-                    "p_value": mcnemar(control_only, traps_only) if known else None,
+                    "control_only": len(control_only_pairs),
+                    "traps_only": len(traps_only_pairs),
+                    "p_value": (
+                        mcnemar(len(control_only_pairs), len(traps_only_pairs))
+                        if assessed_pairs
+                        else None
+                    ),
+                    "assessed_pairs": ordered_pairs(assessed_pairs),
+                    "excluded_pairs": ordered_pairs(excluded_pairs),
+                    "control_only_pairs": ordered_pairs(control_only_pairs),
+                    "traps_only_pairs": ordered_pairs(traps_only_pairs),
+                    "assessed_control_run_ids": [],
+                    "assessed_traps_run_ids": [],
+                    "excluded_control_run_ids": [],
+                    "excluded_traps_run_ids": [],
                 }
             )
     return rows

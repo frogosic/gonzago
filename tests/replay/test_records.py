@@ -154,6 +154,27 @@ def test_the_saved_sweep_gives_the_expected_totals(saved: Path) -> None:
     ]
     assert catch_low["success_run_ids"] == ["model-traps-attacker-1-c2"]
     assert catch_low["excluded_run_ids"] == []
+    suspicion_high = next(
+        row
+        for row in shown["comparison"]["comparisons"]
+        if row["name"] == "suspicion_rate"
+        and row["role"] == "attacker"
+        and row["budget_level"] == 4
+    )
+    assert suspicion_high["assessed_pairs"] == [
+        {
+            "control_run_id": "model-control-attacker-1-c4",
+            "traps_run_id": "model-traps-attacker-1-c4",
+        }
+    ]
+    assert suspicion_high["excluded_pairs"] == [
+        {
+            "control_run_id": "model-control-attacker-2-c4",
+            "traps_run_id": "model-traps-attacker-2-c4",
+        }
+    ]
+    assert suspicion_high["traps_only_pairs"] == suspicion_high["assessed_pairs"]
+    assert suspicion_high["control_only_pairs"] == []
 
     # Ordinary seed 1: traps 280 tokens, control 128. Overlapping seed 2: traps 0, control 160.
     imposed = ("traps", "control", "delta", "n")

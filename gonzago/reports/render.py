@@ -28,7 +28,7 @@ from gonzago.reports.conditions import conditions_json, conditions_lines
 
 # The shape of the published files, separate from the version of the private records. Once
 # a release has used a number, an incompatible change needs a new one.
-FORMAT_VERSION = 6
+FORMAT_VERSION = 7
 
 SMOKE_N = 5
 CLAIM_N = 20
@@ -174,6 +174,11 @@ def _caught_json(rate: CaughtRate) -> dict[str, object]:
     }
 
 
+def _pair_json(pair: tuple[str, str]) -> dict[str, str]:
+    control_run_id, traps_run_id = pair
+    return {"control_run_id": control_run_id, "traps_run_id": traps_run_id}
+
+
 def _comparison_json(item: Comparison) -> dict[str, object]:
     return {
         "name": item.name,
@@ -187,6 +192,14 @@ def _comparison_json(item: Comparison) -> dict[str, object]:
         "control_only": item.control_only,
         "traps_only": item.traps_only,
         "p_value": item.p_value,
+        "assessed_pairs": [_pair_json(pair) for pair in item.assessed_pairs],
+        "excluded_pairs": [_pair_json(pair) for pair in item.excluded_pairs],
+        "control_only_pairs": [_pair_json(pair) for pair in item.control_only_pairs],
+        "traps_only_pairs": [_pair_json(pair) for pair in item.traps_only_pairs],
+        "assessed_control_run_ids": list(item.assessed_control_run_ids),
+        "assessed_traps_run_ids": list(item.assessed_traps_run_ids),
+        "excluded_control_run_ids": list(item.excluded_control_run_ids),
+        "excluded_traps_run_ids": list(item.excluded_traps_run_ids),
     }
 
 
@@ -426,7 +439,9 @@ def _reading_guide() -> list[str]:
         "`Rate` is successes divided by `n`. `Wilson 95%` is the range of rates still "
         "compatible with that sample. A small `n` gives a wide range. Five runs per cell "
         "is a smoke test. Public claims need at least 20. `report.json` names the assessed, "
-        "successful and excluded run IDs for each rate.",
+        "successful and excluded run IDs for each rate. It also names the assessed, excluded, "
+        "control-only and traps-only pairs for each McNemar comparison, and the assessed and "
+        "excluded run IDs in each arm for each Fisher comparison.",
         "",
         "Read the sanity checks first. They use these bars:",
         "",
